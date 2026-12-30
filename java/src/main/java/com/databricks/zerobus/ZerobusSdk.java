@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.apache.arrow.vector.types.pojo.Schema;
@@ -686,11 +688,12 @@ public class ZerobusSdk implements AutoCloseable {
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel} or {@code orTimeout})
    * before the new stream opens. Completing the future after replay starts does not stop replay.
-   * Recreate the source again to learn the outcome. If the error says "the stream is already being
-   * recreated", try again later. If it says "the stream was already recreated", replay and flush
-   * succeeded, and the SDK closed the new stream, so create a new stream for later records.
-   * Otherwise, the call can replay the records; some may be written twice if the first replay sent
-   * them before failing.
+   * Recreate the source again to learn the outcome. If {@code get(timeout, unit)} times out, cancel
+   * the future; if {@code cancel} returns false, join it and close the stream. If the error says
+   * "the stream is already being recreated", try again later. If it says "the stream was already
+   * recreated", replay and flush succeeded, and the SDK closed the new stream, so create a new
+   * stream for later records. Otherwise, the call can replay the records; some may be written twice
+   * if the first replay sent them before failing.
    *
    * @param closedStream the closed stream to recreate
    * @return a future that completes with the new stream after unacked records are re-ingested
@@ -976,11 +979,12 @@ public class ZerobusSdk implements AutoCloseable {
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel} or {@code orTimeout})
    * before the new stream opens. Completing the future after replay starts does not stop replay.
-   * Recreate the source again to learn the outcome. If the error says "the stream is already being
-   * recreated", try again later. If it says "the stream was already recreated", replay and flush
-   * succeeded, and the SDK closed the new stream, so create a new stream for later records.
-   * Otherwise, the call can replay the records; some may be written twice if the first replay sent
-   * them before failing.
+   * Recreate the source again to learn the outcome. If {@code get(timeout, unit)} times out, cancel
+   * the future; if {@code cancel} returns false, join it and close the stream. If the error says
+   * "the stream is already being recreated", try again later. If it says "the stream was already
+   * recreated", replay and flush succeeded, and the SDK closed the new stream, so create a new
+   * stream for later records. Otherwise, the call can replay the records; some may be written twice
+   * if the first replay sent them before failing.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1098,11 +1102,12 @@ public class ZerobusSdk implements AutoCloseable {
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel} or {@code orTimeout})
    * before the new stream opens. Completing the future after replay starts does not stop replay.
-   * Recreate the source again to learn the outcome. If the error says "the stream is already being
-   * recreated", try again later. If it says "the stream was already recreated", replay and flush
-   * succeeded, and the SDK closed the new stream, so create a new stream for later records.
-   * Otherwise, the call can replay the records; some may be written twice if the first replay sent
-   * them before failing.
+   * Recreate the source again to learn the outcome. If {@code get(timeout, unit)} times out, cancel
+   * the future; if {@code cancel} returns false, join it and close the stream. If the error says
+   * "the stream is already being recreated", try again later. If it says "the stream was already
+   * recreated", replay and flush succeeded, and the SDK closed the new stream, so create a new
+   * stream for later records. Otherwise, the call can replay the records; some may be written twice
+   * if the first replay sent them before failing.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1218,11 +1223,12 @@ public class ZerobusSdk implements AutoCloseable {
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel} or {@code orTimeout})
    * before the new stream opens. Completing the future after replay starts does not stop replay.
-   * Recreate the source again to learn the outcome. If the error says "the stream is already being
-   * recreated", try again later. If it says "the stream was already recreated", replay and flush
-   * succeeded, and the SDK closed the new stream, so create a new stream for later records.
-   * Otherwise, the call can replay the batches; some may be written twice if the first replay sent
-   * them before failing.
+   * Recreate the source again to learn the outcome. If {@code get(timeout, unit)} times out, cancel
+   * the future; if {@code cancel} returns false, join it and close the stream. If the error says
+   * "the stream is already being recreated", try again later. If it says "the stream was already
+   * recreated", replay and flush succeeded, and the SDK closed the new stream, so create a new
+   * stream for later records. Otherwise, the call can replay the batches; some may be written twice
+   * if the first replay sent them before failing.
    *
    * @param closedStream the closed Arrow stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked batches are
@@ -1336,11 +1342,12 @@ public class ZerobusSdk implements AutoCloseable {
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel} or {@code orTimeout})
    * before the new stream opens. Completing the future after replay starts does not stop replay.
-   * Recreate the source again to learn the outcome. If the error says "the stream is already being
-   * recreated", try again later. If it says "the stream was already recreated", replay and flush
-   * succeeded, and the SDK closed the new stream, so create a new stream for later records.
-   * Otherwise, the call can replay the records; some may be written twice if the first replay sent
-   * them before failing.
+   * Recreate the source again to learn the outcome. If {@code get(timeout, unit)} times out, cancel
+   * the future; if {@code cancel} returns false, join it and close the stream. If the error says
+   * "the stream is already being recreated", try again later. If it says "the stream was already
+   * recreated", replay and flush succeeded, and the SDK closed the new stream, so create a new
+   * stream for later records. Otherwise, the call can replay the records; some may be written twice
+   * if the first replay sent them before failing.
    *
    * @param closedStream the closed stream to recreate
    * @param <RecordType> the Protocol Buffer message type
@@ -1494,27 +1501,48 @@ public class ZerobusSdk implements AutoCloseable {
    * claim so a later recreate can replay them. If the replay already started, it goes on; when it
    * succeeds, nobody can get the new stream, so this closes it instead of leaking its handle. If
    * the close fails, {@code discard} destroys what is left of the stream, because no caller can
-   * retry the close. Package-private for tests.
+   * retry the close. If the replay fails instead, this logs the error at warn level, because no
+   * caller sees the future fail. Package-private for tests.
    */
   static <T extends AutoCloseable> CompletableFuture<T> releaseIfAbandoned(
       RecreateGuard.Claim claim, CompletableFuture<T> recreate, Consumer<? super T> discard) {
+    return releaseIfAbandoned(claim, recreate, discard, logger::warn);
+  }
+
+  /** As above, with the warn log replaced. Package-private for tests. */
+  static <T extends AutoCloseable> CompletableFuture<T> releaseIfAbandoned(
+      RecreateGuard.Claim claim,
+      CompletableFuture<T> recreate,
+      Consumer<? super T> discard,
+      BiConsumer<String, Throwable> warn) {
     Objects.requireNonNull(discard);
+    Objects.requireNonNull(warn);
     CompletableFuture<T> result = new CompletableFuture<>();
     claim.track(result);
     result.whenComplete((stream, error) -> claim.abandon());
     recreate.whenComplete(
         (stream, error) -> {
           if (error != null) {
-            result.completeExceptionally(error);
+            if (!result.completeExceptionally(error)) {
+              logUnreturnedFailure(error, warn);
+            }
           } else if (!result.complete(stream)) {
-            closeUnreturnedStream(stream, discard);
+            closeUnreturnedStream(stream, discard, warn);
           }
         });
     return result;
   }
 
+  private static void logUnreturnedFailure(Throwable error, BiConsumer<String, Throwable> warn) {
+    Throwable cause =
+        error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
+    if (!(cause instanceof CancellationException)) {
+      warn.accept("A recreate that the caller no longer waits for failed", cause);
+    }
+  }
+
   private static <T extends AutoCloseable> void closeUnreturnedStream(
-      T stream, Consumer<? super T> discard) {
+      T stream, Consumer<? super T> discard, BiConsumer<String, Throwable> warn) {
     try {
       stream.close();
     } catch (Throwable e) {
@@ -1523,7 +1551,7 @@ public class ZerobusSdk implements AutoCloseable {
       } catch (Throwable discardError) {
         e.addSuppressed(discardError);
       }
-      logger.warn("Failed to close a recreated stream that the caller no longer waits for", e);
+      warn.accept("Failed to close a recreated stream that the caller no longer waits for", e);
     }
   }
 

@@ -4,9 +4,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import org.junit.jupiter.api.Test;
 
 class RecreateGuardTest {
@@ -192,6 +198,55 @@ class RecreateGuardTest {
     recreate.complete(stream);
 
     assertTrue(stream.discarded);
+  }
+
+  @Test
+  void replayFailureAfterTheCallerGaveUpIsLogged() {
+    RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
+    CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
+    List<Throwable> warnings = new ArrayList<>();
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.releaseIfAbandoned(
+            claim, recreate, FakeStream::discard, (message, error) -> warnings.add(error));
+
+    assertTrue(result.cancel(false));
+    ZerobusException failure = new ZerobusException("replay failed");
+    recreate.completeExceptionally(new CompletionException(failure));
+
+    assertEquals(1, warnings.size());
+    assertSame(failure, warnings.get(0));
+  }
+
+  @Test
+  void cancelledReplayAfterTheCallerGaveUpIsNotLogged() {
+    RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
+    CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
+    List<Throwable> warnings = new ArrayList<>();
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.releaseIfAbandoned(
+            claim, recreate, FakeStream::discard, (message, error) -> warnings.add(error));
+
+    assertTrue(result.cancel(false));
+    recreate.completeExceptionally(new CompletionException(new CancellationException()));
+
+    assertTrue(warnings.isEmpty());
+  }
+
+  @Test
+  void replayFailureTheCallerWaitsForIsNotLogged() {
+    RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
+    CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
+    List<Throwable> warnings = new ArrayList<>();
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.releaseIfAbandoned(
+            claim, recreate, FakeStream::discard, (message, error) -> warnings.add(error));
+
+    ZerobusException failure = new ZerobusException("replay failed");
+    recreate.completeExceptionally(failure);
+
+    ExecutionException thrown = assertThrows(ExecutionException.class, result::get);
+    assertSame(failure, thrown.getCause());
+    assertTrue(warnings.isEmpty());
   }
 
   private static final class FakeStream implements AutoCloseable {
