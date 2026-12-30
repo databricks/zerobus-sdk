@@ -1141,47 +1141,14 @@ func TestCompressedIPCOutputBoundsRetainedSize(t *testing.T) {
 	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
-func TestCompressedDictionaryIPCChargesDictionaryBatch(t *testing.T) {
-	const (
-		rows       = 4_096
-		distinct   = 64
-		valueBytes = 16 * 1024
-		valueTotal = int64(distinct) * valueBytes
-	)
-	schema, record := dictionaryBatch(
-		t,
-		memory.DefaultAllocator,
-		rows,
-		distinct,
-		valueBytes,
-	)
+func TestDictionarySchemaIsRejected(t *testing.T) {
+	schema, record := dictionaryBatch(t, memory.DefaultAllocator, 32, 4, 8)
 	defer record.Release()
-	protocol, err := New(schema, Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	_, err := New(schema, Options{})
+	want := "arrow protocol: dictionary fields are not supported by Flight encoding"
+	if err == nil || err.Error() != want {
+		t.Fatalf("New error = %v, want %q", err, want)
 	}
-
-	input := serializeRecordsWithOptions(
-		t,
-		schema,
-		[]ipc.Option{ipc.WithLZ4()},
-		record,
-	)
-	estimate, err := protocol.EstimateIPCRetainedSize(input)
-	if err != nil {
-		t.Fatalf("EstimateIPCRetainedSize: %v", err)
-	}
-	if estimate < valueTotal {
-		t.Fatalf("estimate %d is below dictionary bytes %d", estimate, valueTotal)
-	}
-	payload, err := protocol.EncodeIPC(input)
-	if err != nil {
-		t.Fatalf("EncodeIPC: %v", err)
-	}
-	if estimate < payload.RetainedSize() {
-		t.Fatalf("estimate %d under-reserves payload size %d", estimate, payload.RetainedSize())
-	}
-	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
 func TestCompressedIPCDeclaredSizeOverflowIsRejected(t *testing.T) {
@@ -1299,22 +1266,21 @@ func TestExactSchemaMatchIncludesMetadata(t *testing.T) {
 }
 
 func TestProtocolOwnsPointerBackedSchemaTypes(t *testing.T) {
-	dictionaryType := &arrow.DictionaryType{
-		IndexType: arrow.PrimitiveTypes.Int8,
-		ValueType: arrow.BinaryTypes.String,
-	}
+	listType := arrow.ListOfField(arrow.Field{
+		Name: "item", Type: arrow.BinaryTypes.String, Nullable: false,
+	})
 	schema := arrow.NewSchema([]arrow.Field{{
-		Name: "category", Type: dictionaryType, Nullable: false,
+		Name: "category", Type: listType, Nullable: false,
 	}}, nil)
 	protocol, err := New(schema, Options{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	dictionaryType.ValueType = arrow.BinaryTypes.Binary
-	owned := protocol.schema.Field(0).Type.(*arrow.DictionaryType)
-	if owned.ValueType.ID() != arrow.STRING {
-		t.Fatalf("owned dictionary value type = %v, want string", owned.ValueType)
+	listType.SetElemNullable(true)
+	owned := protocol.schema.Field(0).Type.(*arrow.ListType)
+	if owned.ElemField().Nullable {
+		t.Fatal("protocol schema shares the caller's list type")
 	}
 }
 
