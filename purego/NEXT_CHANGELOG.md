@@ -31,11 +31,12 @@
   pass an `https://` workspace URL, or an empty string for PAT and custom-header
   SDKs.
 - SDK-managed gRPC and HTTP requests use gRPC proxy variables in the documented
-  order. `New` checks selected proxy URLs for the Zerobus and non-empty workspace
-  hosts; schemes other than `http` and `https` make it fail permanently. Requests
-  from `GetToken` with such a proxy fail with a non-retryable error. Scheme-less
-  values use `http://`.
-  Migration: use an `http://` or `https://` proxy URL and review bypass variables.
+  order. `New` checks proxy URLs selected for the Zerobus host and any non-empty
+  workspace host. Other schemes make `New` fail permanently. `GetToken` requests
+  with such a proxy fail with a non-retryable error. Scheme-less values use
+  `http://`.
+  Migration: use an `http://` or `https://` proxy URL and review bypass
+  variables.
 - Stream connections send keepalive pings after 30 seconds without received
   traffic and close if they do not get a reply within 10 seconds. On Linux,
   grpc-go also sets `TCP_USER_TIMEOUT` to 10 seconds, so data without an

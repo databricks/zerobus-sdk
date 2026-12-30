@@ -120,21 +120,23 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 //
 // zerobusEndpoint is the Zerobus gRPC endpoint. ucEndpoint is the Databricks
 // workspace URL used to mint OAuth tokens and fetch Unity Catalog schemas.
-// OAuth streams and OAuth unary clients derive a workspace ID from the Zerobus host.
-// Custom headers and streams created with CreateStreamWithPersonalAccessToken
-// (zerobus_pat build tag) do not use that ID. The workspace URL may be empty for
-// custom-header or PAT streams. OAuth and FetchProtoDescriptorFromUC need it.
-// See the [connection URL table] for cloud-specific formats.
+// OAuth streams and OAuth unary clients derive a workspace ID from the
+// Zerobus host. Custom headers and streams created with
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag) do not use it.
+// The workspace URL may be empty for custom-header or PAT streams. OAuth and
+// FetchProtoDescriptorFromUC need it. See the [connection URL table] for
+// cloud-specific formats.
 //
 // New validates both endpoint shapes and returns a non-retryable error for
-// invalid values. A non-empty workspace URL must use https; http is allowed only
-// for loopback hosts. The URL must not include userinfo, a query, or a fragment.
+// invalid values. A non-empty workspace URL must use https. The http scheme is
+// allowed only for loopback hosts. The URL must not include userinfo, a query,
+// or a fragment.
 // These checks also apply to PAT and custom-header SDKs. Pass an https://
-// workspace URL, or an empty string for PAT and custom-header SDKs. TLS uses host
-// root CAs unless overridden by WithTLSConfig.
-// Network dialing is lazy. It starts on the first stream open or unary call. Open
-// streams send a keepalive ping after 30 seconds without received traffic and
-// wait 10 seconds for a reply.
+// workspace URL, or an empty string for PAT and custom-header SDKs. TLS uses
+// host root CAs unless overridden by WithTLSConfig.
+// Network dialing is lazy. It starts on the first stream open or unary call.
+// Open streams send an HTTP/2 keepalive ping after 30 seconds without received
+// traffic. They close the connection if no reply arrives within 10 seconds.
 // By default each stream has a dedicated connection;
 // WithConnectionPerStream(false) shares one.
 //
