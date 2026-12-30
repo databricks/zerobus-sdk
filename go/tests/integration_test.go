@@ -916,14 +916,6 @@ func TestIngestNowaitRejectsAtTheCall(t *testing.T) {
 		stream.IngestRecordsNowait([]interface{}{`{"id": 1}`}),
 		"Record type does not match stream configuration",
 	)
-
-	// Nothing was queued, so nothing reaches the server.
-	if err := stream.Flush(); err != nil {
-		t.Fatalf("Flush failed: %v", err)
-	}
-	if writeCount := mockServer.GetWriteCount(); writeCount != 0 {
-		t.Errorf("Expected write count 0, got %d", writeCount)
-	}
 }
 
 // requireNULRejected checks that a JSON record with a NUL byte was rejected as

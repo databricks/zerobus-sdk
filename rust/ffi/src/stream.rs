@@ -2310,8 +2310,10 @@ fn finish_nowait(
 ///
 /// Checks the record at the call, as `zerobus_stream_ingest_proto_record` does, then
 /// spawns a background task to queue it and returns. The result reports the
-/// argument checks, a closed stream, and a record over the payload limit
-/// (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`); errors after that are dropped.
+/// argument checks, a record that does not match the stream's record type, and a
+/// record over the payload limit (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`).
+/// On a closed or failed stream it reports the same error as the blocking ingest.
+/// Errors after that are dropped.
 ///
 /// # Safety
 /// Keep the handle valid until this call returns. The task retains its own
@@ -2350,8 +2352,10 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_nowait(
 ///
 /// Checks the record at the call, as `zerobus_stream_ingest_json_record` does, then
 /// spawns a background task to queue it and returns. The result reports the
-/// argument checks, a closed stream, and a record over the payload limit
-/// (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`); errors after that are dropped.
+/// argument checks, a record that does not match the stream's record type, and a
+/// record over the payload limit (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`).
+/// On a closed or failed stream it reports the same error as the blocking ingest.
+/// Errors after that are dropped.
 ///
 /// # Safety
 /// Keep the handle valid until this call returns. The task retains its own
@@ -2386,9 +2390,10 @@ pub extern "C" fn zerobus_stream_ingest_json_record_nowait(
 ///
 /// Checks the batch at the call, as `zerobus_stream_ingest_proto_records` does,
 /// then spawns a background task to queue it and returns. The result reports the
-/// argument checks, a closed stream, and a batch over the payload limit
-/// (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; nothing is queued); errors
-/// after that are dropped. Copies all record data before it returns, so the
+/// argument checks, records that do not match the stream's record type, and a
+/// batch over the payload limit (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`;
+/// nothing is queued). On a closed or failed stream it reports the same error as
+/// the blocking ingest. Errors after that are dropped. Copies all record data before it returns, so the
 /// caller's memory is safe to release immediately after this function returns.
 ///
 /// # Safety
@@ -2443,9 +2448,10 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
 ///
 /// Checks the batch at the call, as `zerobus_stream_ingest_json_records` does,
 /// then spawns a background task to queue it and returns. The result reports the
-/// argument checks, a closed stream, and a batch over the payload limit
-/// (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; nothing is queued); errors
-/// after that are dropped. Copies all strings before it returns, so the caller's
+/// argument checks, records that do not match the stream's record type, and a
+/// batch over the payload limit (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`;
+/// nothing is queued). On a closed or failed stream it reports the same error as
+/// the blocking ingest. Errors after that are dropped. Copies all strings before it returns, so the caller's
 /// memory is safe to release immediately after this function returns.
 ///
 /// # Safety

@@ -198,12 +198,16 @@ if err := stream.Flush(); err != nil {
 ### Fire-and-Forget Ingestion
 
 Use `IngestRecordNowait` when you want to queue a record without blocking at all.
-Ingestion errors from the background task are silently ignored.
+The call checks the record first. It returns a non-retryable error, and queues nothing,
+for a payload of the wrong type, a payload that does not match the stream's record type,
+or a record or batch over the payload limit (10,420,224 bytes). For a size error, split
+the batch and send the parts again. On a closed or failed stream it returns the same error
+as `IngestRecordOffset`. Errors after the call returns are dropped.
 
 Nothing reports when the background task has queued the record. `Flush()` and `Close()` cover only records that are already queued, so they can return before a nowait record is queued and then do not cover it. When records must be durable, call `IngestRecordOffset` or `IngestRecordsOffset` in a loop, then call `Flush()` once, as shown above.
 
 ```go
-// Only argument-validation errors (nil stream, wrong type) are returned here.
+// An error here means nothing was queued.
 // A nil error does not mean the record is durable: it can still be lost.
 
 // Single record
