@@ -89,8 +89,8 @@ stream is unchanged.
 The SDK uses proxy environment variables for gRPC and SDK-managed HTTP requests.
 It checks `grpc_proxy`, `GRPC_PROXY`, `https_proxy`, `HTTPS_PROXY`, `http_proxy`,
 then `HTTP_PROXY`. It checks bypass variables in this order:
-`no_grpc_proxy`, `NO_GRPC_PROXY`, `no_proxy`, then `NO_PROXY`. A `*` bypasses
-all hosts. Other entries match a host or its subdomains. CIDR and port entries
+`no_grpc_proxy`, `NO_GRPC_PROXY`, `no_proxy`, then `NO_PROXY`. A value of `*`
+bypasses all hosts. Other entries match a host or its subdomains. CIDR and port entries
 do not match. `localhost` and loopback IPs always connect directly. Proxy URLs
 must use `http://` or `https://`; a value without a scheme uses `http://`. `New`
 rejects a selected proxy URL with another scheme for the Zerobus or workspace
