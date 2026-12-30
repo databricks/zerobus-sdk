@@ -449,6 +449,36 @@ func TestEncodeIPCCanonicalizesOneBatch(t *testing.T) {
 	}
 }
 
+func TestIPCBodyLimitAppliesToInputAndCanonicalReads(t *testing.T) {
+	schema := idSchema(nil)
+	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1, 2, 3, 4, 5})
+	defer record.Release()
+	input := serializeRecords(t, schema, record)
+	limited, err := New(schema, Options{MaxBufferedPayloadBytes: 8})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = limited.EncodeIPC(input)
+	assertInvalidIPC(t, err, "arrow protocol: IPC: record batch read failed: arrow/ipc: message body length 24 exceeds limit 8")
+	_, err = limited.decodeCanonicalIPC(input)
+	if err == nil || err.Error() != "arrow protocol: IPC: record batch read failed: arrow/ipc: message body length 24 exceeds limit 8" {
+		t.Fatalf("decodeCanonicalIPC error = %v", err)
+	}
+	allowed, err := New(schema, Options{MaxBufferedPayloadBytes: 24})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	payload, err := allowed.EncodeIPC(input)
+	if err != nil {
+		t.Fatalf("EncodeIPC at limit: %v", err)
+	}
+	decoded, err := allowed.decodeCanonicalIPC(payload.IPCBytes())
+	if err != nil {
+		t.Fatalf("decodeCanonicalIPC at limit: %v", err)
+	}
+	decoded.Release()
+}
+
 func TestEncodeIPCInputValidation(t *testing.T) {
 	schema := idSchema(nil)
 	allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)

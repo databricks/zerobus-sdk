@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
+
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/flight"
@@ -51,6 +53,10 @@ type Options struct {
 
 	// Allocator is mainly a test seam. Nil uses Arrow's default.
 	Allocator memory.Allocator
+
+	// MaxBufferedPayloadBytes bounds each IPC message body. Zero uses the
+	// stream default.
+	MaxBufferedPayloadBytes int64
 }
 
 // Payload is one eagerly materialized, non-empty Arrow RecordBatch held as a
@@ -98,6 +104,7 @@ type Protocol struct {
 	allocator          memory.Allocator
 	schemaFrame        *flight.FlightData
 	admissionBaseBytes int64
+	maxBodyBytes       int64
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -120,10 +127,15 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 	if err != nil {
 		return nil, err
 	}
+	maxBodyBytes := options.MaxBufferedPayloadBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = stream.DefaultMaxBufferedPayloadBytes
+	}
 	p := &Protocol{
-		schema:      ownedSchema,
-		compression: options.Compression,
-		allocator:   allocator,
+		schema:       ownedSchema,
+		compression:  options.Compression,
+		allocator:    allocator,
+		maxBodyBytes: maxBodyBytes,
 	}
 	frame, err := p.makeSchemaFrame()
 	if err != nil {
@@ -800,8 +812,13 @@ func (p *Protocol) decodeIPCWithValidation(
 	}
 
 	source := bytes.NewReader(data)
-	reader, err := ipc.NewReader(source, ipc.WithAllocator(p.allocator))
+	// In arrow-go v18.7.0, NewReader does not pass size limits to its message
+	// reader. Construct it separately so the configured body limit is enforced.
+	messages := ipc.NewMessageReader(source,
+		ipc.WithAllocator(p.allocator), ipc.WithBodySizeLimit(p.maxBodyBytes))
+	reader, err := ipc.NewReaderFromMessageReader(messages, ipc.WithAllocator(p.allocator))
 	if err != nil {
+		messages.Release()
 		return nil, fmt.Errorf("arrow protocol: IPC: invalid Arrow IPC stream: %w", err)
 	}
 	defer reader.Release()
