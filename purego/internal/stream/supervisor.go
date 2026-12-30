@@ -84,7 +84,9 @@ superviseLoop:
 				// actually made and the real maximum: a first-open budget
 				// counts retries, so the first try makes budget+1 attempts;
 				// after a lost stream the loss itself is not an attempt, so a
-				// reconnect run has made failedAttempts-1.
+				// reconnect run has made failedAttempts-1; after a pause with
+				// no earlier loss, every failedAttempts is a failed reopen and
+				// the pause spends no retry, so the run gets budget+1.
 				switch {
 				case !allowed:
 					// Recovery disabled allows one attempt and no reconnects.
@@ -96,9 +98,13 @@ superviseLoop:
 						"table", cs.params.TableName, "stream_id", cs.clientID,
 						"attempt", failedAttempts, "max_attempts", budget+1)
 				default:
+					attempts, maxAttempts := failedAttempts-1, budget
+					if !afterLostStream {
+						attempts, maxAttempts = failedAttempts, budget+1
+					}
 					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream recovery exhausted",
 						"table", cs.params.TableName, "stream_id", cs.clientID,
-						"attempt", failedAttempts-1, "max_attempts", budget)
+						"attempt", attempts, "max_attempts", maxAttempts)
 				}
 				if !openedOnce && cs.cfg.CreateRetries != nil {
 					err = fmt.Errorf("stream: first open failed after %d attempt(s): %w",

@@ -3350,6 +3350,54 @@ func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
 	}
 }
 
+// A pause spends no retry: with no earlier failure, every failed reopen after
+// the pause is an attempt, so with RecoveryRetries=1 two failed reopens log
+// "2 of 2", not the lost-stream accounting "1 of 1".
+func TestCoreStreamLogsExhaustionAfterPause(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.RecoveryRetries = 1
+	cfg.RecoveryBackoff = 10 * time.Millisecond
+	first := newFakeRPC()
+	openErr := errors.New("fakeOpener: open failed after the pause")
+	opener := &scriptedOpenOpener{
+		steps: []openStep{
+			{rpc: first},
+			{err: openErr},
+			{err: openErr},
+		},
+	}
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first.closeSignal() // no duration: the pause itself adds no wait
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var pauses, exhausted int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		switch event["msg"] {
+		case "server requested stream reconnect":
+			pauses++
+		case "stream recovery exhausted":
+			exhausted++
+			// Two failed reopens made, two allowed.
+			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
+				t.Fatalf("exhausted event = %v", event)
+			}
+		}
+	}
+	if pauses != 1 || exhausted != 1 {
+		t.Fatalf("pauses = %d, exhausted = %d", pauses, exhausted)
+	}
+}
+
 // First-open retries log their own message, not "reconnecting stream", and an
 // exhausted first-open budget logs its own case with the real attempt counts.
 func TestCoreStreamLogsFirstOpenRetryAndFailure(t *testing.T) {
@@ -3428,7 +3476,7 @@ func TestCoreStreamLogsDisabledRecovery(t *testing.T) {
 	}
 }
 
-// A successful reconnect logs the outcome, matching Stats.Reconnects.
+// A successful reconnect logs the outcome.
 func TestCoreStreamLogsSuccessfulReconnect(t *testing.T) {
 	var logs bytes.Buffer
 	cfg := testConfig()
@@ -3731,9 +3779,10 @@ func TestCoreStreamCloseWaitsWithoutLimitWhenUnbounded(t *testing.T) {
 
 // A second Close must not wait for callbacks again: both waits share the
 // deadline recorded at the first Close, so an explicit Close plus a deferred
-// Close never block twice.
+// Close never block twice. The wait is 1 s and the second guard is 500 ms, so
+// a fresh full wait for the still-blocked callback would fail the guard.
 func TestCoreStreamSecondCloseSharesCallbackWaitDeadline(t *testing.T) {
-	cs, cb := startBlockedCallbackStream(t, 100*time.Millisecond)
+	cs, cb := startBlockedCallbackStream(t, time.Second)
 	first := make(chan struct{})
 	go func() {
 		cs.Close()
@@ -3755,14 +3804,16 @@ func TestCoreStreamSecondCloseSharesCallbackWaitDeadline(t *testing.T) {
 	}()
 	select {
 	case <-second:
-	case <-time.After(2 * time.Second):
+	case <-time.After(500 * time.Millisecond):
 		t.Fatal("second Close waited for callbacks again past the shared deadline")
 	}
 	close(cb.release)
 }
 
 func TestCoreStreamCloseFromCallbackDoesNotDeadlock(t *testing.T) {
-	for _, maxWait := range []time.Duration{5 * time.Second, CallbackWaitUnbounded} {
+	// The bounded wait is short so the 1 s guards prove the skip: a broken
+	// skip would block for the whole 2 s wait and fail them.
+	for _, maxWait := range []time.Duration{2 * time.Second, CallbackWaitUnbounded} {
 		t.Run(maxWait.String(), func(t *testing.T) {
 			cfg := testConfig()
 			cfg.CallbackMaxWait = &maxWait
@@ -3798,7 +3849,7 @@ func TestCoreStreamCloseFromCallbackDoesNotDeadlock(t *testing.T) {
 						if err != nil {
 							t.Fatalf("Close: %v", err)
 						}
-					case <-time.After(5 * time.Second):
+					case <-time.After(time.Second):
 						t.Fatal("Close deadlocked with a callback that also calls Close")
 					}
 				}
@@ -3807,5 +3858,5 @@ func TestCoreStreamCloseFromCallbackDoesNotDeadlock(t *testing.T) {
 	}
 }
 
-// RecordsInFlight keeps the never-acknowledged records of a terminal failure,
+// GetUnacked keeps the never-acknowledged records of a terminal failure,
 // before and after Close, not only on an empty stream.
