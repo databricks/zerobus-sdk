@@ -29,3 +29,6 @@
 ### Deprecations
 
 ### API Changes
+
+- Added the `arrow_array`, `arrow_schema` and `arrow_ipc` re-exports (behind the
+  `arrow-flight` feature).
