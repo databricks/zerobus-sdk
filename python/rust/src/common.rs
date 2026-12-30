@@ -16,10 +16,7 @@ use databricks_zerobus_ingest_sdk::{
 /// Only `close()` takes the lock for writing. A lock that can't be read means a
 /// close holds it or waits for it, so it counts as closed. Never waits, so the
 /// getter answers at once while another call (such as `flush()`) runs.
-pub(crate) fn closed_or_closing<T>(
-    lock: &RwLock<T>,
-    is_closed: impl FnOnce(&T) -> bool,
-) -> bool {
+pub(crate) fn closed_or_closing<T>(lock: &RwLock<T>, is_closed: impl FnOnce(&T) -> bool) -> bool {
     match lock.try_read() {
         Ok(guard) => is_closed(&guard),
         Err(_) => true,
