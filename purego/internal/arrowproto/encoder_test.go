@@ -1362,12 +1362,91 @@ func TestNonNullableFieldRejectsNulls(t *testing.T) {
 	record := array.NewRecordBatch(schema, []arrow.Array{column}, 2)
 	defer record.Release()
 	protocol := newProtocol(t, schema, Options{})
-	want := `arrow protocol: column 0 ("id") is non-nullable but has 1 nulls`
+	want := `arrow protocol: column 0 ("id") is non-nullable but has a null`
 
 	_, err := protocol.EncodeRecordBatch(record)
 	assertInvalidIPC(t, err, want)
 	_, err = protocol.EncodeIPC(serializeRecords(t, schema, record))
 	assertInvalidIPC(t, err, want)
+}
+
+// A nested non-nullable field may hold a null only under a null parent slot.
+func TestNonNullableNestedFieldRejectsNulls(t *testing.T) {
+	structType := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32})
+	listType := arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32)
+	for _, tc := range []struct {
+		name string
+		typ  arrow.DataType
+		fill func(array.Builder)
+		want string
+	}{
+		{"struct child under valid slot", structType, func(b array.Builder) {
+			b.(*array.StructBuilder).Append(true)
+			b.(*array.StructBuilder).FieldBuilder(0).AppendNull()
+		}, `arrow protocol: column 0 ("v") field "v.a" is non-nullable but has a null`},
+		{"struct child under null slot", structType, func(b array.Builder) {
+			b.(*array.StructBuilder).AppendNull() // also appends a child null
+			b.(*array.StructBuilder).Append(true)
+			b.(*array.StructBuilder).FieldBuilder(0).(*array.Int32Builder).Append(1)
+		}, ""},
+		{"list item in valid slot", listType, func(b array.Builder) {
+			b.(*array.ListBuilder).Append(true)
+			b.(*array.ListBuilder).ValueBuilder().AppendNull()
+		}, `arrow protocol: column 0 ("v") field "v.item" is non-nullable but has a null`},
+		{"list item in null slot", listType, func(b array.Builder) {
+			b.(*array.ListBuilder).Append(false)
+			b.(*array.ListBuilder).ValueBuilder().AppendNull()
+			b.(*array.ListBuilder).Append(true)
+			b.(*array.ListBuilder).ValueBuilder().(*array.Int32Builder).Append(1)
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: tc.typ, Nullable: true}}, nil)
+			builder := array.NewBuilder(memory.DefaultAllocator, tc.typ)
+			defer builder.Release()
+			tc.fill(builder)
+			column := builder.NewArray()
+			defer column.Release()
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(column.Len()))
+			defer record.Release()
+			protocol := newProtocol(t, schema, Options{})
+			input := serializeRecords(t, schema, record)
+			_, typedErr := protocol.EncodeRecordBatch(record)
+			_, ipcErr := protocol.EncodeIPC(input)
+			for _, err := range []error{typedErr, ipcErr} {
+				if tc.want == "" && err != nil {
+					t.Fatal(err)
+				} else if tc.want != "" {
+					assertInvalidIPC(t, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// extraColumnBatch returns the stream schema but one more column than it has
+// fields, as a caller's own RecordBatch implementation can.
+type extraColumnBatch struct {
+	arrow.RecordBatch
+	extra arrow.Array
+}
+
+func (b extraColumnBatch) Columns() []arrow.Array {
+	return append(append([]arrow.Array{}, b.RecordBatch.Columns()...), b.extra)
+}
+
+func TestRecordBatchRejectsExtraColumns(t *testing.T) {
+	schema := idSchema(nil)
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.Append(1)
+	column := builder.NewArray()
+	defer column.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+	defer record.Release()
+	protocol := newProtocol(t, schema, Options{})
+	_, err := protocol.EncodeRecordBatch(extraColumnBatch{RecordBatch: record, extra: column})
+	assertInvalidIPC(t, err, "arrow protocol: RecordBatch column count 2 does not match schema field count 1")
 }
 
 func TestIPCRetainedSizeCoversCanonicalPayload(t *testing.T) {
