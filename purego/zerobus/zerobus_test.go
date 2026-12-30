@@ -58,6 +58,10 @@ func TestGRPCTarget(t *testing.T) {
 		{name: "unix URI rejected", endpoint: "unix:/tmp/zerobus.sock", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
 		{name: "dns target", endpoint: "dns:///ws.zerobus.databricks.com:443", want: "dns:///ws.zerobus.databricks.com:443"},
 		{name: "trims whitespace", endpoint: "  https://ws.databricks.com  ", want: "ws.databricks.com:443"},
+		{name: "port 0 rejected", endpoint: "ws.zerobus.databricks.com:0", wantErr: true, wantError: "zerobusEndpoint port must be between 1 and 65535"},
+		{name: "port 65536 rejected", endpoint: "https://ws.zerobus.databricks.com:65536", wantErr: true, wantError: "zerobusEndpoint port must be between 1 and 65535"},
+		{name: "port 1 accepted", endpoint: "ws.zerobus.databricks.com:1", want: "ws.zerobus.databricks.com:1"},
+		{name: "port 65535 accepted", endpoint: "https://ws.zerobus.databricks.com:65535", want: "ws.zerobus.databricks.com:65535"},
 		{name: "empty", endpoint: "", wantErr: true},
 		{name: "empty host", endpoint: "https://", wantErr: true},
 	}
@@ -200,6 +204,18 @@ func TestNewRejectsMalformedEndpoints(t *testing.T) {
 			endpoint:     "unix:/tmp/zerobus.sock",
 			workspaceURL: "https://workspace.example.com",
 			wantError:    "zerobus: New: zerobusEndpoint must use an https:// URL or dns:/// target",
+		},
+		{
+			name:         "Zerobus port 0",
+			endpoint:     "https://workspace.example.com:0",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint port must be between 1 and 65535",
+		},
+		{
+			name:         "workspace port 65536",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://workspace.example.com:65536",
+			wantError:    `zerobus: New: ucEndpoint port must be between 1 and 65535: "https://workspace.example.com:65536"`,
 		},
 		{
 			name:         "empty workspace host",

@@ -710,6 +710,9 @@ func validateEndpoint(endpoint string) error {
 	if u.Fragment != "" {
 		return fmt.Errorf("ucEndpoint must not contain a fragment: %q", endpoint)
 	}
+	if port := u.Port(); port != "" && !proxy.ValidPort(port) {
+		return fmt.Errorf("ucEndpoint port must be between 1 and 65535: %q", endpoint)
+	}
 	switch u.Scheme {
 	case "https":
 		return nil

@@ -36,10 +36,11 @@
 ### Breaking Changes
 
 - `New` now rejects Zerobus endpoints with a non-root path, query, fragment, or
-  userinfo. It rejects resolver targets other than `dns:///` and HTTPS URLs. A
-  non-empty workspace URL must use `https://`; `http://` is allowed only for
-  loopback hosts. Workspace URLs must not include userinfo, a query, or a
-  fragment. These checks also apply to PAT and custom-header SDKs.
+  userinfo, or a port outside 1 to 65535. It rejects resolver targets other than
+  `dns:///` and HTTPS URLs. A non-empty workspace URL must use `https://`;
+  `http://` is allowed only for loopback hosts. Workspace URLs must not include
+  userinfo, a query, a fragment, or a port outside 1 to 65535. These checks also
+  apply to PAT and custom-header SDKs.
   Migration: use a bare host, `host:port`, an HTTPS URL, or `dns:///host:port`;
   pass an `https://` workspace URL, or an empty string for PAT and custom-header
   SDKs.
@@ -47,13 +48,26 @@
   order. `New` checks proxy URLs selected for the Zerobus host and any non-empty
   workspace host. Other schemes make `New` fail permanently. `GetToken` requests
   with such a proxy fail with a non-retryable error. Scheme-less values use
-  `http://`.
-  Migration: use an `http://` or `https://` proxy URL and review bypass
-  variables.
+  `http://`. A proxy port outside 1 to 65535 fails the same way.
+  Routing changes for users who already set proxy variables:
+  - For HTTPS requests, `grpc_proxy` and `GRPC_PROXY` now win over `https_proxy`.
+    Go's default client uses `https_proxy` and ignores `grpc_proxy`.
+  - `http_proxy` now applies to HTTPS and gRPC traffic when `https_proxy` is
+    unset, so a host with only `http_proxy` set no longer connects directly. Go's
+    default client uses `http_proxy` only for `http://` requests.
+  - `no_grpc_proxy` now wins over `no_proxy`. When it is set, `no_proxy` is
+    ignored.
+  - CIDR and `host:port` entries in the bypass variables no longer bypass the
+    proxy. Go's default client matches them.
+  Migration: use an `http://` or `https://` proxy URL. Make sure `grpc_proxy` and
+  `https_proxy` name the proxy you expect. Use host names in `no_proxy`, not CIDR
+  or port entries.
 - Stream connections send keepalive pings after 30 seconds without received
   traffic and close if they do not get a reply within 10 seconds. On Linux,
-  grpc-go also sets `TCP_USER_TIMEOUT` to 10 seconds, so data without an
-  acknowledgment for that long closes the connection.
+  grpc-go also sets `TCP_USER_TIMEOUT` to 10 seconds on a plain TCP connection
+  (a direct connection, or an `http://` proxy connection that sent no data after
+  its CONNECT reply), so data without an acknowledgment for that long closes the
+  connection. It does not apply through an `https://` proxy.
   Migration: allow this ping interval and timeout on the gRPC server.
 - A `HeadersProvider` value for a `-bin` key is now decoded from standard base64 (padded
   or unpadded) before it is sent, so the server gets the original bytes. Before, the

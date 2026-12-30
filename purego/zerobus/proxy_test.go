@@ -10,15 +10,38 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/proxy"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 	"github.com/databricks/zerobus-sdk/purego/zerobus"
 )
+
+func TestNewDefaultHTTPClientUsesProxyAwareTransport(t *testing.T) {
+	clearProxyEnvironment(t)
+	sdk, err := zerobus.New("https://workspace.example.com", "https://workspace.example.com")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sdk.Close()
+
+	got := zerobus.HTTPTransport(sdk)
+	if want := proxy.DefaultHTTPClient(0).Transport; got != want {
+		t.Fatalf("HTTP transport = %T, want the shared proxy-aware transport", got)
+	}
+	httpTransport, ok := got.(*http.Transport)
+	if !ok {
+		t.Fatalf("HTTP transport = %T, want *http.Transport", got)
+	}
+	if reflect.ValueOf(httpTransport.Proxy).Pointer() != reflect.ValueOf(proxy.HTTPProxy).Pointer() {
+		t.Error("HTTP transport does not select its proxy with proxy.HTTPProxy")
+	}
+}
 
 func TestNewStreamThroughProxyResolvesAtProxy(t *testing.T) {
 	clearProxyEnvironment(t)

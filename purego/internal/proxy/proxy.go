@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,21 @@ func FromEnvironment(host string) (*url.URL, error) {
 	if (proxyURL.Scheme != "http" && proxyURL.Scheme != "https") || proxyURL.Hostname() == "" {
 		return nil, fmt.Errorf("proxy URL in %s must use http or https and have a host", name)
 	}
+	if proxyURL.Port() != "" && !ValidPort(proxyURL.Port()) {
+		return nil, fmt.Errorf("proxy URL in %s port must be between 1 and 65535", name)
+	}
 	return proxyURL, nil
+}
+
+// ValidPort reports whether port is a decimal TCP port from 1 to 65535.
+func ValidPort(port string) bool {
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 func firstEnvironmentEntry(names []string) (name, value string) {

@@ -100,10 +100,20 @@ proxy settings. For HTTPS proxies, the TLS hop uses system root CAs;
 `WithTLSConfig` does not change that. See the
 [top-level proxy guide](../README.md#http-proxy-support).
 
+gRPC keeps the proxy chosen when `New` runs. SDK-managed HTTP requests read the
+proxy variables again on each request, so a change after `New` affects them only.
+
+The Rust SDK's own HTTP requests (OAuth and schema fetch) do not use this order.
+They read `https_proxy`, `http_proxy`, `all_proxy`, and `NO_PROXY` through their
+HTTP client, and ignore `grpc_proxy` and `no_grpc_proxy`. With only `grpc_proxy`
+set, Pure Go sends token requests through the proxy, and Rust sends them directly.
+
 On an open stream, the SDK sends an HTTP/2 keepalive ping after 30 seconds
 without received traffic. It waits 10 seconds for a reply before it closes the
-connection. On Linux, grpc-go also sets `TCP_USER_TIMEOUT` to 10 seconds, so
-data without an acknowledgment for that long closes the connection.
+connection. On Linux, grpc-go also sets `TCP_USER_TIMEOUT` to 10 seconds on a
+plain TCP connection: a direct connection, or an `http://` proxy connection that
+sent no data after its CONNECT reply. It does not apply through an `https://`
+proxy, so only the ping and reply timeout apply there.
 
 ## Producer id
 

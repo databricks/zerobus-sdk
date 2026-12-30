@@ -106,6 +106,40 @@ func TestFromEnvironmentParsesSchemeLessProxy(t *testing.T) {
 	}
 }
 
+func TestFromEnvironmentChecksProxyPortRange(t *testing.T) {
+	tests := []struct {
+		value   string
+		wantErr bool
+	}{
+		{value: "http://proxy.example:0", wantErr: true},
+		{value: "proxy.example:0", wantErr: true},
+		{value: "https://proxy.example:65536", wantErr: true},
+		{value: "http://proxy.example:1"},
+		{value: "https://proxy.example:65535"},
+		{value: "http://proxy.example"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.value, func(t *testing.T) {
+			clearProxyEnvironment(t)
+			t.Setenv("grpc_proxy", tc.value)
+
+			proxyURL, err := FromEnvironment("service.example.com")
+			if tc.wantErr {
+				if err == nil || proxyURL != nil {
+					t.Fatalf("FromEnvironment = %v, %v; want error", proxyURL, err)
+				}
+				if got, want := err.Error(), "proxy URL in grpc_proxy port must be between 1 and 65535"; got != want {
+					t.Errorf("error = %q, want %q", got, want)
+				}
+				return
+			}
+			if err != nil || proxyURL == nil {
+				t.Fatalf("FromEnvironment = %v, %v; want proxy", proxyURL, err)
+			}
+		})
+	}
+}
+
 func TestFromEnvironmentBypassesLoopbackHosts(t *testing.T) {
 	clearProxyEnvironment(t)
 	t.Setenv("grpc_proxy", "invalid-proxy-value")

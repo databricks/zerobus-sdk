@@ -1,6 +1,7 @@
 package zerobus
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
@@ -10,6 +11,10 @@ import (
 
 // GRPCTarget exposes grpcTarget for endpoint-normalization tests.
 func GRPCTarget(endpoint string) (string, error) { return grpcTarget(endpoint) }
+
+// HTTPTransport returns the transport of the HTTP client that s uses for OAuth
+// and schema requests.
+func HTTPTransport(s *SDK) http.RoundTripper { return s.httpClient.Transport }
 
 // UserAgentPrefix exposes userAgentPrefix for exact user-agent assertions.
 const UserAgentPrefix = userAgentPrefix

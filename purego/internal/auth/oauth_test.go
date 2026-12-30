@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -193,6 +194,27 @@ func TestOAuthTokenProviderUsesGRPCProxy(t *testing.T) {
 		t.Fatalf("proxy: %v", err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("proxy received no CONNECT request")
+	}
+}
+
+func TestNewOAuthTokenProviderUsesProxyAwareDefaultClient(t *testing.T) {
+	p, err := NewOAuthTokenProvider("id", "secret", "https://ws123.zerobus.databricks.com",
+		"https://workspace.example.com")
+	if err != nil {
+		t.Fatalf("NewOAuthTokenProvider: %v", err)
+	}
+	if p.client.Timeout != defaultHTTPTimeout {
+		t.Errorf("client timeout = %v, want %v", p.client.Timeout, defaultHTTPTimeout)
+	}
+	if want := proxy.DefaultHTTPClient(defaultHTTPTimeout).Transport; p.client.Transport != want {
+		t.Fatalf("client transport = %T, want the shared proxy-aware transport", p.client.Transport)
+	}
+	httpTransport, ok := p.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("client transport = %T, want *http.Transport", p.client.Transport)
+	}
+	if reflect.ValueOf(httpTransport.Proxy).Pointer() != reflect.ValueOf(proxy.HTTPProxy).Pointer() {
+		t.Error("client transport does not select its proxy with proxy.HTTPProxy")
 	}
 }
 
@@ -1283,6 +1305,8 @@ func TestValidateEndpoint(t *testing.T) {
 		"http://localhost.:8080", // a trailing dot is ignored for loopback hosts
 		"http://127.0.0.1:1234",
 		"http://[::1]:9000",
+		"https://workspace.databricks.com:1",
+		"https://workspace.databricks.com:65535",
 	}
 	for _, e := range ok {
 		if err := validateEndpoint(e); err != nil {
@@ -1299,6 +1323,9 @@ func TestValidateEndpoint(t *testing.T) {
 		"https://workspace.databricks.com?tenant=x",  // query would swallow the /oidc/v1/token suffix
 		"https://workspace.databricks.com#frag",      // fragment would drop the suffix
 		"https://user:pass@workspace.databricks.com", // userinfo would collide with basic-auth creds
+		"https://workspace.databricks.com:0",         // port 0 is not a usable TCP port
+		"https://workspace.databricks.com:65536",     // port above the TCP range
+		"http://localhost:65536",                     // the range applies to loopback too
 	}
 	for _, e := range bad {
 		if err := validateEndpoint(e); err == nil {

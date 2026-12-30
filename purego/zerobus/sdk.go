@@ -74,8 +74,8 @@ type SDK struct {
 	conn                *transport.Conn
 	connectionPerStream bool
 	dialConn            func() (*transport.Conn, error)
-	// dialUnaryConn dials the connection shared by unary clients. It differs from
-	// dialConn because unary clients have separate lifecycle state.
+	// dialUnaryConn dials the connection shared by unary clients. New sets it to
+	// dialConn; tests may inject a separate dialer.
 	dialUnaryConn func() (*transport.Conn, error)
 	// unaryConn is shared by every unary client, dialed on first use and never
 	// used by streams. Guarded by mu.
@@ -143,9 +143,11 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // By default each stream has a dedicated connection;
 // WithConnectionPerStream(false) shares one.
 //
-// gRPC and SDK-managed HTTP requests use proxy environment variables in gRPC's
-// precedence order. An HTTP client passed with WithHTTPClient keeps its proxy
-// settings. See the top-level README's HTTP Proxy Support section.
+// gRPC uses the proxy chosen when New runs. SDK-managed HTTP requests read the
+// proxy environment variables again on each request, in gRPC's precedence
+// order. An HTTP client passed with WithHTTPClient keeps its proxy settings.
+// See the README's Proxies and keepalive section and the top-level README's
+// HTTP Proxy Support section.
 //
 // [connection URL table]: https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id
 func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
@@ -230,9 +232,7 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	}
 	sdk := newSDK(conn, authEndpoint, ucEndpoint, cfg)
 	sdk.dialConn = dialConn
-	sdk.dialUnaryConn = func() (*transport.Conn, error) {
-		return transport.Dial(target, dialOpts...)
-	}
+	sdk.dialUnaryConn = dialConn
 	return sdk, nil
 }
 
@@ -689,6 +689,8 @@ func grpcTarget(endpoint string) (string, error) {
 	port := u.Port()
 	if port == "" {
 		port = "443"
+	} else if !proxy.ValidPort(port) {
+		return "", fmt.Errorf("zerobusEndpoint port must be between 1 and 65535")
 	}
 	return prefix + net.JoinHostPort(host, port), nil
 }
