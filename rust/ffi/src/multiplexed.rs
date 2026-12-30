@@ -786,12 +786,8 @@ pub extern "C" fn zerobus_multiplexed_stream_close(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        let stream = match validate_mux_ptr(mux) {
-            Ok(handle) => Arc::clone(&handle.stream),
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(stream) = mux_stream(mux, result, false) else {
+            return false;
         };
         let res = RUNTIME.block_on(async { stream.write().await.close().await });
         complete(result, res.map(|()| true), false)
