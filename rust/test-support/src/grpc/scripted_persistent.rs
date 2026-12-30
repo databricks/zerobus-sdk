@@ -179,10 +179,27 @@ impl ResponsePolicy for PersistentScriptedPolicy {
             let _ = tx.send(Err(status)).await;
             return false;
         }
-        self.offsets
-            .lock()
-            .await
-            .insert(stream_id.clone(), Some(offset));
+        // A resumed connection can share this watermark. Check and advance it
+        // under one lock, then release the lock before sending any response.
+        let committed = {
+            let mut offsets = self.offsets.lock().await;
+            offsets.get_mut(stream_id).is_some_and(|watermark| {
+                let expected = watermark.map_or(Some(0), |last| last.checked_add(1));
+                if expected != Some(offset) {
+                    return false;
+                }
+                *watermark = Some(offset);
+                true
+            })
+        };
+        if !committed {
+            let _ = tx
+                .send(Err(Status::invalid_argument(
+                    "unexpected persistent stream offset",
+                )))
+                .await;
+            return false;
+        }
         *self.write_count.lock().await += records as u64;
         if self.fail_ack_once.swap(false, Ordering::SeqCst) {
             let _ = tx
@@ -224,10 +241,17 @@ mod tests {
     }
 
     fn create(config: CreateIngestStreamRequest) -> StreamEvent<PersistentStreamRequest> {
+        create_with_seed(config, None)
+    }
+
+    fn create_with_seed(
+        config: CreateIngestStreamRequest,
+        offset_id_seed: Option<i64>,
+    ) -> StreamEvent<PersistentStreamRequest> {
         message(PersistentRequestPayload::CreateStream(
             CreatePersistentStreamRequest {
                 create_stream: Some(config),
-                offset_id_seed: None,
+                offset_id_seed,
             },
         ))
     }
@@ -271,23 +295,28 @@ mod tests {
 
     async fn opened(
         server: &MockZerobusServer,
+        seed: Option<i64>,
     ) -> (
         PersistentScriptedPolicy,
         ResponseSender<PersistentStreamResponse>,
         Receiver,
+        String,
     ) {
         let mut policy = PersistentScriptedPolicy::new(server);
         let (tx, mut rx) = mpsc::channel(100);
-        assert!(
-            policy
-                .on_event(create(CreateIngestStreamRequest::default()), &tx)
-                .await
-        );
-        assert!(matches!(
-            payload(&mut rx),
-            PersistentResponsePayload::CreateStreamResponse(_)
-        ));
-        (policy, tx, rx)
+        let request = create_with_seed(Default::default(), seed);
+        assert!(policy.on_event(request, &tx).await);
+        let PersistentResponsePayload::CreateStreamResponse(open) = payload(&mut rx) else {
+            panic!("expected create")
+        };
+        (policy, tx, rx, open.stream_id.unwrap())
+    }
+
+    fn assert_invalid_offset(rx: &mut Receiver) {
+        let err = rx.try_recv().unwrap().unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert_eq!(err.message(), "unexpected persistent stream offset");
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -300,7 +329,11 @@ mod tests {
         };
         let (tx, mut rx) = mpsc::channel(100);
         let mut first = PersistentScriptedPolicy::new(&server);
-        assert!(first.on_event(create(config.clone()), &tx).await);
+        assert!(
+            first
+                .on_event(create_with_seed(config.clone(), Some(7)), &tx)
+                .await
+        );
         let PersistentResponsePayload::CreateStreamResponse(open) = payload(&mut rx) else {
             panic!("expected create")
         };
@@ -406,32 +439,134 @@ mod tests {
     #[tokio::test]
     async fn ack_each_offset_and_ignore_offsetless_writes() {
         let server = MockZerobusServer::new();
-        let (mut policy, tx, mut rx) = opened(&server).await;
+        let (mut policy, tx, mut rx, id) = opened(&server, None).await;
         assert!(policy.on_event(record(None), &tx).await);
         assert!(policy.on_event(batch(None), &tx).await);
         assert!(rx.try_recv().is_err());
         assert_eq!(server.get_write_count().await, 0);
-        for (event, offset) in [(record(Some(4)), 4), (batch(Some(6)), 6)] {
+        for (event, offset) in [(record(Some(0)), 0), (batch(Some(1)), 1)] {
             assert!(policy.on_event(event, &tx).await);
             assert!(
                 matches!(payload(&mut rx), PersistentResponsePayload::IngestRecordResponse(response) if response.durability_ack_up_to_offset == Some(offset))
             );
         }
         assert_eq!(server.get_write_count().await, 3);
-        assert_eq!(
-            server
-                .persistent_committed_offset("persistent_stream_1")
-                .await,
-            Some(6)
-        );
+        assert_eq!(server.persistent_committed_offset(&id).await, Some(1));
         assert!(policy.on_event(create(Default::default()), &tx).await);
         assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
+    async fn rejects_an_invalid_first_offset_without_committing() {
+        for (seed, offset, watermark) in
+            [(None, -1, None), (Some(0), 1, None), (Some(7), 8, Some(6))]
+        {
+            let server = MockZerobusServer::new();
+            let (mut policy, tx, mut rx, id) = opened(&server, seed).await;
+            assert!(!policy.on_event(record(Some(offset)), &tx).await);
+            assert_invalid_offset(&mut rx);
+            assert_eq!(server.persistent_committed_offset(&id).await, watermark);
+            assert_eq!(server.get_write_count().await, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_replays_and_gaps_then_resumes_at_the_next_offset() {
+        let server = MockZerobusServer::new();
+        let (mut policy, tx, mut rx, id) = opened(&server, Some(7)).await;
+        assert!(policy.on_event(record(Some(7)), &tx).await);
+        assert!(
+            matches!(payload(&mut rx), PersistentResponsePayload::IngestRecordResponse(r)
+            if r.durability_ack_up_to_offset == Some(7))
+        );
+
+        for event in [
+            record(Some(7)),
+            batch(Some(9)),
+            batch(Some(7)),
+            record(Some(9)),
+        ] {
+            assert!(!policy.on_event(event, &tx).await);
+            assert_invalid_offset(&mut rx);
+            assert_eq!(server.get_write_count().await, 1);
+            assert_eq!(server.persistent_committed_offset(&id).await, Some(7));
+
+            policy = PersistentScriptedPolicy::new(&server);
+            let request = resume(Some(&id), &Default::default());
+            assert!(policy.on_event(request, &tx).await);
+            assert!(
+                matches!(payload(&mut rx), PersistentResponsePayload::ResumeStreamResponse(r)
+                if r.last_committed_offset == Some(7))
+            );
+        }
+        assert!(policy.on_event(batch(Some(8)), &tx).await);
+        assert!(
+            matches!(payload(&mut rx), PersistentResponsePayload::IngestRecordResponse(r)
+            if r.durability_ack_up_to_offset == Some(8))
+        );
+        assert_eq!(server.get_write_count().await, 3);
+        assert_eq!(server.persistent_committed_offset(&id).await, Some(8));
+    }
+
+    #[tokio::test]
+    async fn resumed_writer_checks_the_live_watermark() {
+        let server = MockZerobusServer::new();
+        let (mut first, tx, mut rx, id) = opened(&server, Some(0)).await;
+        let mut second = PersistentScriptedPolicy::new(&server);
+        let request = resume(Some(&id), &Default::default());
+        assert!(second.on_event(request, &tx).await);
+        assert!(
+            matches!(payload(&mut rx), PersistentResponsePayload::ResumeStreamResponse(r)
+            if r.last_committed_offset.is_none())
+        );
+        assert!(first.on_event(record(Some(0)), &tx).await);
+        assert!(
+            matches!(payload(&mut rx), PersistentResponsePayload::IngestRecordResponse(r)
+            if r.durability_ack_up_to_offset == Some(0))
+        );
+        assert!(!second.on_event(batch(Some(0)), &tx).await);
+        assert_invalid_offset(&mut rx);
+        assert_eq!(server.get_write_count().await, 1);
+    }
+
+    #[tokio::test]
+    async fn rejects_offset_after_maximum_without_wrapping() {
+        let server = MockZerobusServer::new();
+        let (mut policy, tx, mut rx, id) = opened(&server, Some(i64::MAX)).await;
+        assert!(policy.on_event(record(Some(i64::MAX)), &tx).await);
+        assert!(
+            matches!(payload(&mut rx), PersistentResponsePayload::IngestRecordResponse(r)
+            if r.durability_ack_up_to_offset == Some(i64::MAX))
+        );
+        assert!(!policy.on_event(record(Some(i64::MIN)), &tx).await);
+        assert_invalid_offset(&mut rx);
+        assert_eq!(
+            server.persistent_committed_offset(&id).await,
+            Some(i64::MAX)
+        );
+        assert_eq!(server.get_write_count().await, 1);
+    }
+
+    #[tokio::test]
+    async fn injected_write_error_precedes_commit() {
+        let server = MockZerobusServer::new();
+        let (mut policy, tx, mut rx, id) = opened(&server, None).await;
+        server
+            .reject_next_persistent_write(Status::unavailable("injected"))
+            .await;
+        assert!(!policy.on_event(batch(Some(0)), &tx).await);
+        assert_eq!(
+            rx.try_recv().unwrap().unwrap_err().code(),
+            tonic::Code::Unavailable
+        );
+        assert_eq!(server.persistent_committed_offset(&id).await, None);
+        assert_eq!(server.get_write_count().await, 0);
+    }
+
+    #[tokio::test]
     async fn batch_variants_and_empty_batch_advance_offsets() {
         let server = MockZerobusServer::new();
-        let (mut policy, tx, mut rx) = opened(&server).await;
+        let (mut policy, tx, mut rx, id) = opened(&server, None).await;
         let batches = [
             Some(Batch::ProtoEncodedBatch(ProtoEncodedRecordBatch {
                 records: vec![vec![1], vec![2]],
@@ -461,49 +596,36 @@ mod tests {
             );
         }
         assert_eq!(server.get_write_count().await, 3);
-        assert_eq!(
-            server
-                .persistent_committed_offset("persistent_stream_1")
-                .await,
-            Some(2)
-        );
+        assert_eq!(server.persistent_committed_offset(&id).await, Some(2));
     }
 
     #[tokio::test]
     async fn injected_ack_failure_follows_commit_and_is_one_shot() {
         let server = MockZerobusServer::new();
-        let (mut policy, tx, mut rx) = opened(&server).await;
+        let (mut policy, tx, mut rx, id) = opened(&server, None).await;
         server.fail_next_persistent_ack_after_commit();
         assert!(policy.on_event(record(None), &tx).await);
-        assert!(!policy.on_event(batch(Some(9)), &tx).await);
+        assert!(!policy.on_event(batch(Some(0)), &tx).await);
         let error = rx.try_recv().unwrap().unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unavailable);
         assert_eq!(
             error.message(),
             "injected disconnect after persistent commit"
         );
-        assert_eq!(
-            server
-                .persistent_committed_offset("persistent_stream_1")
-                .await,
-            Some(9)
-        );
+        assert_eq!(server.persistent_committed_offset(&id).await, Some(0));
         assert_eq!(server.get_write_count().await, 2);
         let mut resume_policy = PersistentScriptedPolicy::new(&server);
         assert!(
             resume_policy
-                .on_event(
-                    resume(Some("persistent_stream_1"), &Default::default()),
-                    &tx
-                )
+                .on_event(resume(Some(&id), &Default::default()), &tx)
                 .await
         );
         assert!(
-            matches!(payload(&mut rx), PersistentResponsePayload::ResumeStreamResponse(response) if response.last_committed_offset == Some(9))
+            matches!(payload(&mut rx), PersistentResponsePayload::ResumeStreamResponse(response) if response.last_committed_offset == Some(0))
         );
-        assert!(resume_policy.on_event(record(Some(10)), &tx).await);
+        assert!(resume_policy.on_event(record(Some(1)), &tx).await);
         assert!(
-            matches!(payload(&mut rx), PersistentResponsePayload::IngestRecordResponse(response) if response.durability_ack_up_to_offset == Some(10))
+            matches!(payload(&mut rx), PersistentResponsePayload::IngestRecordResponse(response) if response.durability_ack_up_to_offset == Some(1))
         );
     }
 
@@ -533,7 +655,7 @@ mod tests {
                 .send(Ok(PersistentStreamRequest {
                     payload: Some(PersistentRequestPayload::IngestRecord(
                         IngestRecordRequest {
-                            offset_id: Some(1),
+                            offset_id: Some(0),
                             record: None,
                         },
                     )),
