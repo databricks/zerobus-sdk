@@ -297,6 +297,18 @@ public sealed class ArrowCDataBatchTests
         ("NullInNonNullableFixedSizeListItem", "column 0 child 0: non-nullable field 'item'", () => Batch(new FixedSizeListArray(
             new ArrayData(new FixedSizeListType(new Field("item", Int32Type.Default, false), 2), 1, 0, 0, [ArrowBuffer.Empty],
                 [new Int32Array.Builder().Append(1).AppendNull().Build().Data]))), null),
+        // Row 1 of [[1], [null]], so the item offsets must be read at the slice's row.
+        ("NullItemInSlicedList", "column 0 child 0: non-nullable field 'item'", () => Batch(new ListArray(new ArrayData(
+            new ListType(new Field("item", Int32Type.Default, false)), 1, 0, 1, [ArrowBuffer.Empty, Int32Offsets(0, 1, 2)],
+            [new Int32Array.Builder().Append(1).AppendNull().Build().Data]))), null),
+        // Rows 1 and 2 of [1, 2, null] with an unknown null count; the null is in the slice's last row.
+        ("NullInSlicedColumnUnknownNullCount", "column 0: non-nullable field 'c'", () => new RecordBatch(
+            SchemaOf(new Field("c", Int64Type.Default, false)), [Int64s(2, -1, 1, NativeBytes(0x03), Int64Buffers(1, 2, 3)[1])], 2), null),
+        // The native import does not check dictionary values; the IPC reader of IngestBatch does.
+        ("NullInNestedDictionaryValues", "column 0 dictionary child 0: non-nullable field 'a'", () => DictionaryBatch(
+            new StructType([new Field("a", Int32Type.Default, false)]), new StructArray(
+                new StructType([new Field("a", Int32Type.Default, false)]), 1,
+                [new Int32Array.Builder().AppendNull().Build()], ArrowBuffer.Empty).Data), null),
         ("OffsetPlusLengthBeyondInt32", "column 0 buffer 1", () => Batch(Int64s(2, 0, int.MaxValue, Int64Buffers(17))), null),
         ("NegativeOffset", "column 0", () => Batch(Int64s(1, 0, -1, Int64Buffers(17))), null),
         ("UnsupportedSizeCheck", "column 0", () => Batch(new ListViewArray(new ArrayData(
@@ -432,6 +444,10 @@ public sealed class ArrowCDataBatchTests
         yield return Shape("NullItemsUnderNullFixedSizeList", () => new FixedSizeListArray(new ArrayData(
             new FixedSizeListType(new Field("item", Int32Type.Default, false), 2), 2, 1, 0, [NativeBytes(0x02)],
             [new Int32Array.Builder().AppendNull().AppendNull().Append(1).Append(2).Build().Data])));
+        // Struct rows 1 and 2, where row 1 is null; 'a' is also null under the valid row 0, outside the slice.
+        yield return Shape("SlicedStructNullChildUnderNullRow", () => new StructArray(
+            new StructType([new Field("a", Int32Type.Default, false)]), 3,
+            [new Int32Array.Builder().AppendNull().AppendNull().Append(3).Build()], NativeBytes(0x05), nullCount: 1).Slice(1, 2));
         yield return Shape("FixedSizeList", () =>
         {
             var builder = new FixedSizeListArray.Builder(Int32Type.Default, 2);
