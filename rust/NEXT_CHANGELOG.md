@@ -6,6 +6,12 @@
 
 ### New Features and Improvements
 
+- With the `arrow-flight` feature, the crate re-exports the Arrow crates it is built
+  against as `arrow_array`, `arrow_schema` and `arrow_ipc`. Import Arrow types from
+  these paths to stay on the SDK's Arrow version without an Arrow dependency of your
+  own. The Arrow example now uses them
+  ([#914](https://github.com/databricks/zerobus-sdk/issues/914)).
+
 ### Bug Fixes
 
 - `ZerobusStream::close()` called again after an earlier `close()` was cancelled

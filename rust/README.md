@@ -344,6 +344,14 @@ Recovery reconnects and replays only unacknowledged batch suffixes. After a fail
 `close()`, call `get_unacked_batches()` to inspect the retained work; the returned
 set can be empty when every record was already durable.
 
+With `arrow-flight`, the crate re-exports the Arrow crates it is built against:
+`databricks_zerobus_ingest_sdk::arrow_array` (array builders and `RecordBatch`),
+`arrow_schema` (`Schema`, `Field`, `DataType`) and `arrow_ipc` (`CompressionType`).
+Import Arrow types from these paths and you don't need an Arrow dependency of your
+own, so an SDK upgrade to a new Arrow major doesn't make you upgrade Arrow by hand.
+If you keep your own `arrow-array` dependency, it must use the SDK's Arrow major, or
+the compiler reports errors such as "expected `RecordBatch`, found `RecordBatch`".
+
 #### Telemetry *(Beta)*
 
 Arrow Flight streams do not support `ack_callback`, but you can register a
