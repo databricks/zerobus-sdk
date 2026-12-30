@@ -5,6 +5,7 @@ use prost::Message;
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
+use pyo3::{PyTraverseError, PyVisit};
 
 use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, EncodedRecord, OffsetId, StreamBuilder, ZerobusError,
@@ -499,6 +500,18 @@ pub(crate) fn checked_create_retries(value: &Bound<'_, PyAny>) -> PyResult<Optio
 
 #[pymethods]
 impl StreamConfigurationOptions {
+    // A callback can retain its options, so the GC must see this reference.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(callback) = &self.ack_callback {
+            visit.call(callback)?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.ack_callback = None;
+    }
+
     /// Maximum retries for a first open, including creation and recreation.
     /// `None` follows `recovery_retries` when `recovery` is enabled and otherwise
     /// means no retries. An integer in `0..=4294967295` permits up to that many

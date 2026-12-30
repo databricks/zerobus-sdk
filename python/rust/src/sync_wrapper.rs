@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
@@ -13,13 +14,35 @@ use databricks_zerobus_ingest_sdk::{
 
 use crate::arrow;
 use crate::arrow::{ArrowStreamConfigurationOptions, ZerobusArrowStream};
-use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
+use crate::auth::{HeadersProviderWrapper, IdpSupplier};
 use crate::common::{
     apply_grpc_options, encoded_record_to_pybytes, extract_record_payload, extract_record_payloads,
     map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
 use crate::unary::{build_unary_client, UnaryAuthArgs, UnaryClient, UnaryClientOptions};
+
+/// A Tokio runtime that is shut down in the background on its last drop, never joined:
+/// a joining drop panics on a runtime worker and can hang waiting for the GIL.
+pub(crate) struct OwnedRuntime(Option<Runtime>);
+
+impl Deref for OwnedRuntime {
+    type Target = Runtime;
+
+    fn deref(&self) -> &Runtime {
+        self.0.as_ref().expect("runtime exists until drop")
+    }
+}
+
+impl Drop for OwnedRuntime {
+    fn drop(&mut self) {
+        // A joining drop panics on a runtime worker (e.g. GC during a supplier call).
+        // It can also hang if a worker is waiting for the GIL held by this thread.
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
 
 // =============================================================================
 // STREAM-BUILDER HELPERS
@@ -49,25 +72,26 @@ fn apply_table_and_format<'a>(
 #[pyclass]
 pub struct RecordAcknowledgment {
     stream: Arc<RwLock<RustStream>>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     offset: i64,
     done: bool,
-    /// For a federated stream, a strong reference to the IdP callback holder,
-    /// carried from the originating `ZerobusStream`. The acknowledgment keeps the
-    /// native stream alive (via `stream` above) even after the caller releases the
-    /// Python stream, so it must also keep the callback reachable: `wait_for_ack`
-    /// can drive a recovery whose token mint needs a fresh IdP token. Exposed to
-    /// the cyclic GC via `__traverse__`/`__clear__` so an `owner -> acknowledgment
-    /// -> holder -> callback -> owner` cycle stays collectable. `None` for
-    /// OAuth / headers-provider streams.
-    idp_holder: Option<Py<IdpCallbackHolder>>,
+    /// For a federated or headers-provider stream, a strong reference to the
+    /// callback holder (`IdpCallbackHolder` or `HeadersProviderHolder`), carried
+    /// from the originating `ZerobusStream`. The acknowledgment keeps the native
+    /// stream alive (via `stream` above) even after the caller releases the Python
+    /// stream, so it must also keep the callback reachable: `wait_for_ack` can
+    /// drive a recovery that needs fresh headers or a fresh IdP token. Exposed to
+    /// the cyclic GC via `__traverse__`/`__clear__` so an `owner -> acknowledgment -> holder ->
+    /// callback -> owner` cycle stays collectable. `None` for OAuth and PAT
+    /// streams.
+    auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl RecordAcknowledgment {
-    /// Let the cyclic GC see the strong reference to the IdP callback holder.
+    /// Let the cyclic GC see the strong reference to the callback holder.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if let Some(holder) = &self.idp_holder {
+        if let Some(holder) = &self.auth_holder {
             visit.call(holder)?;
         }
         Ok(())
@@ -75,7 +99,7 @@ impl RecordAcknowledgment {
 
     /// Drop the strong reference when the GC breaks a cycle.
     fn __clear__(&mut self) {
-        self.idp_holder = None;
+        self.auth_holder = None;
     }
 
     /// Wait for the acknowledgment and return the offset ID.
@@ -116,31 +140,32 @@ impl RecordAcknowledgment {
 #[pyclass]
 pub struct ZerobusStream {
     inner: Arc<RwLock<RustStream>>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     format: RecordFormat,
-    /// For a federated stream, a strong reference to the IdP callback holder (the
-    /// native supplier holds only a weak one). Exposed to the cyclic GC via
+    /// For a federated or headers-provider stream, a strong reference to the
+    /// callback holder (`IdpCallbackHolder` or `HeadersProviderHolder`; the
+    /// native side holds only a weak one). Exposed to the cyclic GC via
     /// `__traverse__`/`__clear__` so an `owner -> stream -> holder -> callback ->
-    /// owner` cycle is collectable. `None` for OAuth / headers-provider streams.
-    idp_holder: Option<Py<IdpCallbackHolder>>,
+    /// owner` cycle is collectable. `None` for OAuth and PAT streams.
+    auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 #[allow(deprecated)]
 impl ZerobusStream {
-    /// Let the cyclic GC see the strong reference to the IdP callback holder, so a
+    /// Let the cyclic GC see the strong reference to the callback holder, so a
     /// self-referential owner/stream/callback cycle can be collected.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if let Some(holder) = &self.idp_holder {
+        if let Some(holder) = &self.auth_holder {
             visit.call(holder)?;
         }
         Ok(())
     }
 
-    /// Drop the strong reference when the GC breaks a cycle (the native supplier's
+    /// Drop the strong reference when the GC breaks a cycle (the native side's
     /// weak reference then resolves to `None`; the stream is being torn down).
     fn __clear__(&mut self) {
-        self.idp_holder = None;
+        self.auth_holder = None;
     }
     /// Ingest a single record and return RecordAcknowledgment (legacy API)
     #[deprecated(
@@ -173,11 +198,12 @@ impl ZerobusStream {
             runtime: self.runtime.clone(),
             offset,
             done: false,
-            // Carry the callback holder so the acknowledgment keeps the IdP callback
-            // reachable for as long as it owns the native stream: `wait_for_ack` may
-            // drive a recovery whose token mint needs a fresh IdP token, even after
-            // the caller has released the Python stream.
-            idp_holder: self.idp_holder.as_ref().map(|h| h.clone_ref(py)),
+            // Carry the callback holder (IdP callback or headers provider) so the
+            // acknowledgment keeps it reachable for as long as it owns the native
+            // stream: `wait_for_ack` may drive a recovery that needs fresh headers
+            // or a fresh IdP token, even after the caller has released the Python
+            // stream.
+            auth_holder: self.auth_holder.as_ref().map(|h| h.clone_ref(py)),
         })
     }
 
@@ -346,15 +372,31 @@ impl ZerobusStream {
 #[pyclass(name = "PersistentStream")]
 pub struct PersistentStream {
     inner: Arc<RwLock<RustPersistentStream>>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     format: RecordFormat,
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
     resume_watermark: Option<i64>,
+    /// For a headers-provider stream, the strong reference to the provider's
+    /// holder (the native side holds only a weak one), visible to the cyclic GC.
+    auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl PersistentStream {
+    /// Let the cyclic GC see the strong reference to the provider's holder.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(holder) = &self.auth_holder {
+            visit.call(holder)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the strong reference when the GC breaks a cycle.
+    fn __clear__(&mut self) {
+        self.auth_holder = None;
+    }
+
     /// The durable stream identity. Persist it to resume the stream later.
     #[getter]
     fn stream_id(&self) -> Option<String> {
@@ -470,7 +512,7 @@ impl PersistentStream {
 #[pyclass]
 pub struct ZerobusSdk {
     pub(crate) inner: Arc<RwLock<RustSdk>>,
-    pub(crate) runtime: Arc<Runtime>,
+    pub(crate) runtime: Arc<OwnedRuntime>,
 }
 
 #[pymethods]
@@ -486,7 +528,7 @@ impl ZerobusSdk {
         no_tls: bool,
         producer_id: Option<Bound<'_, PyString>>,
     ) -> PyResult<Self> {
-        let runtime = Arc::new(
+        let runtime = Arc::new(OwnedRuntime(Some(
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -496,7 +538,7 @@ impl ZerobusSdk {
                         e
                     ))
                 })?,
-        );
+        )));
 
         let py_version = env!("CARGO_PKG_VERSION");
         let sdk_identifier = format!("{}/{}", SDK_IDENTIFIER_PREFIX, py_version);
@@ -560,8 +602,9 @@ impl ZerobusSdk {
         resume_stream_id: Option<String>,
     ) -> PyResult<PersistentStream> {
         crate::runtime::check_not_in_callback()?;
-        let config = PersistentConfig::resolve(py, settings, table_properties)?;
+        let mut config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
+        let auth_holder = config.take_auth_holder();
         let sdk = self.inner.clone();
         let runtime = self.runtime.clone();
 
@@ -581,6 +624,7 @@ impl ZerobusSdk {
             inner: Arc::new(RwLock::new(stream)),
             runtime: self.runtime.clone(),
             format,
+            auth_holder,
         })
     }
 
@@ -617,7 +661,7 @@ impl ZerobusSdk {
             inner: Arc::new(RwLock::new(stream)),
             runtime: runtime_for_stream,
             format,
-            idp_holder: None,
+            auth_holder: None,
         })
     }
 
@@ -635,7 +679,8 @@ impl ZerobusSdk {
         opts.validate()?;
 
         let format = table_properties.resolve_format(opts.record_type)?;
-        let provider = Arc::new(HeadersProviderWrapper::new(headers_provider));
+        let (provider, holder) = HeadersProviderWrapper::new(py, headers_provider)?;
+        let provider = Arc::new(provider);
         let sdk = self.inner.clone();
         let runtime = self.runtime.clone();
         let runtime_for_stream = self.runtime.clone();
@@ -654,7 +699,7 @@ impl ZerobusSdk {
             inner: Arc::new(RwLock::new(stream)),
             runtime: runtime_for_stream,
             format,
-            idp_holder: None,
+            auth_holder: Some(holder.into_any()),
         })
     }
 
@@ -690,7 +735,7 @@ impl ZerobusSdk {
             inner: Arc::new(RwLock::new(stream)),
             runtime: runtime_for_stream,
             format,
-            idp_holder: None,
+            auth_holder: None,
         })
     }
 
@@ -728,7 +773,7 @@ impl ZerobusSdk {
                 inner: Arc::new(RwLock::new(stream)),
                 runtime: runtime_for_stream,
                 format,
-                idp_holder: None,
+                auth_holder: None,
             })
         }
         #[cfg(not(feature = "testing"))]
@@ -767,7 +812,7 @@ impl ZerobusSdk {
         // supplier handle and move it onto the stream; the native supplier keeps
         // only its weak reference. `holder` is `Some` for any freshly built handle;
         // it is `None` only after the cyclic GC has cleared this handle.
-        let idp_holder = idp_supplier
+        let auth_holder = idp_supplier
             .holder
             .as_ref()
             .ok_or_else(|| {
@@ -775,7 +820,8 @@ impl ZerobusSdk {
                     "federated IdP supplier handle has already been cleared",
                 )
             })?
-            .clone_ref(py);
+            .clone_ref(py)
+            .into_any();
         let sdk = self.inner.clone();
         let runtime = self.runtime.clone();
         let runtime_for_stream = self.runtime.clone();
@@ -795,7 +841,7 @@ impl ZerobusSdk {
             inner: Arc::new(RwLock::new(stream)),
             runtime: runtime_for_stream,
             format,
-            idp_holder: Some(idp_holder),
+            auth_holder: Some(auth_holder),
         })
     }
 
@@ -921,8 +967,8 @@ impl ZerobusSdk {
             runtime: runtime_for_stream,
             format: old_stream.format,
             // Carry the strong holder reference across recovery, or the native
-            // supplier's weak reference would resolve to None on the new stream.
-            idp_holder: old_stream.idp_holder.as_ref().map(|h| h.clone_ref(py)),
+            // side's weak reference would resolve to None on the new stream.
+            auth_holder: old_stream.auth_holder.as_ref().map(|h| h.clone_ref(py)),
         })
     }
 }

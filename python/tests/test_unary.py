@@ -251,6 +251,16 @@ def test_federated_client_owner_cycle_is_collected():
     assert ref() is None
 
 
+def test_headers_provider_client_cycle_is_collected():
+    provider = Headers()
+    ref = weakref.ref(provider)
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    provider.client = sdk.create_unary_client(TABLE, provider)
+    del provider
+    gc.collect()
+    assert ref() is None
+
+
 def test_auth_headers_provider_dispatch():
     sdk, fake = _sdk_with_fake()
     provider = Headers()

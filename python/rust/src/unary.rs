@@ -8,15 +8,15 @@ use pyo3::prelude::*;
 use pyo3::types::PyBool;
 use pyo3::{PyTraverseError, PyVisit};
 use pyo3_async_runtimes::tokio::future_into_py;
-use tokio::runtime::Runtime;
 
 use databricks_zerobus_ingest_sdk::stream_options::defaults;
 use databricks_zerobus_ingest_sdk::{UnaryClient as RustUnaryClient, UnaryClientBuilder};
 
-use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
+use crate::auth::{HeadersProviderWrapper, IdpSupplier};
 use crate::common::{
     extract_record_payload, extract_record_payloads, map_error, RecordFormat, RecordType,
 };
+use crate::sync_wrapper::OwnedRuntime;
 
 /// `RecordType.JSON`; unary clients accept no other explicit format.
 const RECORD_TYPE_JSON: i32 = 2;
@@ -237,7 +237,7 @@ fn prepare_unary_client(
     auth: UnaryAuthArgs,
 ) -> PyResult<(
     impl Future<Output = PyResult<RustUnaryClient>> + Send + 'static,
-    Option<Py<IdpCallbackHolder>>,
+    Option<Py<PyAny>>,
 )> {
     let options = options.unwrap_or_default();
     let (retries, backoff_ms, timeout_ms, max_bytes) = options.validated()?;
@@ -254,14 +254,14 @@ fn prepare_unary_client(
         ));
     }
 
-    // Take the strong reference to the IdP callback holder before detaching; the
-    // native supplier holds only a weak one.
-    let mut idp_holder = None;
+    // Take the strong reference to the callback holder (IdP callback or headers
+    // provider) before detaching; the native side holds only a weak one.
+    let mut auth_holder = None;
     let mut supplier = None;
     if let Some(handle) = &auth.idp_supplier {
         let handle = handle.borrow(py);
         supplier = Some(handle.supplier.clone());
-        idp_holder = Some(
+        auth_holder = Some(
             handle
                 .holder
                 .as_ref()
@@ -270,12 +270,16 @@ fn prepare_unary_client(
                         "federated IdP supplier handle has already been cleared",
                     )
                 })?
-                .clone_ref(py),
+                .clone_ref(py)
+                .into_any(),
         );
     }
-    let provider = auth
-        .headers_provider
-        .map(|p| Arc::new(HeadersProviderWrapper::new(p)));
+    let mut provider = None;
+    if let Some(p) = auth.headers_provider {
+        let (wrapper, holder) = HeadersProviderWrapper::new(py, p)?;
+        provider = Some(Arc::new(wrapper));
+        auth_holder = Some(holder.into_any());
+    }
     let (client_id, client_secret) = (auth.client_id, auth.client_secret);
     let pat = auth.personal_access_token;
     let databricks_client_id = auth.databricks_client_id;
@@ -310,25 +314,25 @@ fn prepare_unary_client(
             .await
             .map_err(map_error)
     };
-    Ok((future, idp_holder))
+    Ok((future, auth_holder))
 }
 
 /// Build the synchronous client without holding the GIL.
 pub(crate) fn build_unary_client(
     py: Python<'_>,
     sdk: Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusSdk>>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     table_name: String,
     options: Option<UnaryClientOptions>,
     auth: UnaryAuthArgs,
 ) -> PyResult<UnaryClient> {
     crate::runtime::check_not_in_callback()?;
-    let (future, idp_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
+    let (future, auth_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
     let client = py.detach(|| crate::runtime::block_on(&runtime, future))?;
     Ok(UnaryClient {
         inner: Arc::new(client),
         runtime,
-        idp_holder,
+        auth_holder,
     })
 }
 
@@ -340,12 +344,12 @@ pub(crate) fn build_unary_client_async<'py>(
     options: Option<UnaryClientOptions>,
     auth: UnaryAuthArgs,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let (future, idp_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
+    let (future, auth_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
     future_into_py(py, async move {
         let client = future.await?;
         Ok(AsyncUnaryClient {
             inner: Arc::new(client),
-            idp_holder,
+            auth_holder,
         })
     })
 }
@@ -362,17 +366,18 @@ pub(crate) fn build_unary_client_async<'py>(
 #[pyclass]
 pub struct UnaryClient {
     inner: Arc<RustUnaryClient>,
-    runtime: Arc<Runtime>,
-    /// For a federated client, the strong reference to the IdP callback holder (the
-    /// native supplier holds only a weak one), visible to the cyclic GC.
-    idp_holder: Option<Py<IdpCallbackHolder>>,
+    runtime: Arc<OwnedRuntime>,
+    /// For a federated or headers-provider client, the strong reference to the
+    /// callback holder (the native side holds only a weak one), visible to the
+    /// cyclic GC.
+    auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl UnaryClient {
-    /// Let the cyclic GC see the strong reference to the IdP callback holder.
+    /// Let the cyclic GC see the strong reference to the callback holder.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if let Some(holder) = &self.idp_holder {
+        if let Some(holder) = &self.auth_holder {
             visit.call(holder)?;
         }
         Ok(())
@@ -380,7 +385,7 @@ impl UnaryClient {
 
     /// Drop the strong reference when the GC breaks a cycle.
     fn __clear__(&mut self) {
-        self.idp_holder = None;
+        self.auth_holder = None;
     }
 
     /// Send the records in one call and return once they are durable.
@@ -429,14 +434,14 @@ impl UnaryClient {
 #[pyclass(name = "UnaryClient")]
 pub struct AsyncUnaryClient {
     inner: Arc<RustUnaryClient>,
-    idp_holder: Option<Py<IdpCallbackHolder>>,
+    auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl AsyncUnaryClient {
-    /// Let the cyclic GC see the strong reference to the IdP callback holder.
+    /// Let the cyclic GC see the strong reference to the callback holder.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if let Some(holder) = &self.idp_holder {
+        if let Some(holder) = &self.auth_holder {
             visit.call(holder)?;
         }
         Ok(())
@@ -444,7 +449,7 @@ impl AsyncUnaryClient {
 
     /// Drop the strong reference when the GC breaks a cycle.
     fn __clear__(&mut self) {
-        self.idp_holder = None;
+        self.auth_holder = None;
     }
 
     /// Send the records in one call and resolve once they are durable. A retried
@@ -456,7 +461,7 @@ impl AsyncUnaryClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let records = extract_record_payloads(records, RecordFormat::Json)?;
         let client = self.inner.clone();
-        let holder = self.idp_holder.as_ref().map(|h| h.clone_ref(py));
+        let holder = self.auth_holder.as_ref().map(|h| h.clone_ref(py));
         future_into_py(py, async move {
             let _holder = holder;
             client.ingest_records(records).await.map_err(map_error)?;
@@ -472,7 +477,7 @@ impl AsyncUnaryClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let record = extract_record_payload(record, RecordFormat::Json)?;
         let client = self.inner.clone();
-        let holder = self.idp_holder.as_ref().map(|h| h.clone_ref(py));
+        let holder = self.auth_holder.as_ref().map(|h| h.clone_ref(py));
         future_into_py(py, async move {
             let _holder = holder;
             client.ingest_record(record).await.map_err(map_error)?;

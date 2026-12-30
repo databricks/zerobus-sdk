@@ -95,14 +95,72 @@ impl HeadersProvider {
 // HEADERS PROVIDER WRAPPER
 // =============================================================================
 
+/// GC-visible owner of one Python headers provider.
+///
+/// The Python object that uses the provider (a stream, an Arrow stream, a
+/// persistent stream or a unary client) keeps the strong reference to this
+/// holder and shows it to the cyclic GC. The native [`HeadersProviderWrapper`]
+/// keeps only a weak reference. So a provider that stores the object it
+/// authenticates (`provider -> stream -> holder -> provider`) stays collectable.
+/// The holder is always weakly referenceable, even when the provider is not.
+#[pyclass(weakref)]
+pub struct HeadersProviderHolder {
+    /// `None` only after the cyclic GC has cleared the holder.
+    provider: Option<Py<PyAny>>,
+}
+
+#[pymethods]
+impl HeadersProviderHolder {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(provider) = &self.provider {
+            visit.call(provider)?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.provider = None;
+    }
+}
+
+/// Error for a call after every owner of the provider's holder is gone, so the
+/// object that used the provider is being torn down. Retryable, like
+/// `idp_callback_dropped_error`.
+fn headers_provider_dropped_error() -> RustError {
+    RustError::TokenFetchError(
+        "Python HeadersProvider was released before the call (its stream or client was released)"
+            .to_string(),
+    )
+}
+
 /// Wrapper that bridges Python HeadersProvider to Rust SDK's HeadersProvider trait
 pub struct HeadersProviderWrapper {
-    py_obj: Py<PyAny>,
+    /// A `weakref.ref` to the [`HeadersProviderHolder`].
+    weak_holder: Py<PyAny>,
 }
 
 impl HeadersProviderWrapper {
-    pub fn new(py_obj: Py<PyAny>) -> Self {
-        Self { py_obj }
+    /// Returns the native provider and the strong holder reference. The caller
+    /// stores the holder on the Python object it returns, in a field that its
+    /// `__traverse__` visits.
+    pub fn new(py: Python<'_>, py_obj: Py<PyAny>) -> PyResult<(Self, Py<HeadersProviderHolder>)> {
+        let holder = Py::new(
+            py,
+            HeadersProviderHolder {
+                provider: Some(py_obj),
+            },
+        )?;
+        let weak_holder = py
+            .import("weakref")?
+            .call_method1("ref", (holder.bind(py).as_any(),))?
+            .unbind();
+        Ok((Self { weak_holder }, holder))
+    }
+
+    fn provider<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyAny>> {
+        let holder = self.weak_holder.bind(py).call0().ok()?;
+        let holder = holder.extract::<PyRef<HeadersProviderHolder>>().ok()?;
+        holder.provider.as_ref().map(|p| p.bind(py).clone())
     }
 }
 
@@ -111,14 +169,16 @@ impl RustHeadersProvider for HeadersProviderWrapper {
     async fn get_headers(&self) -> RustResult<HashMap<&'static str, String>> {
         // Call into Python to get headers
         let headers_vec: Vec<(String, String)> = Python::attach(|py| {
-            let method = self.py_obj.getattr(py, "get_headers")?;
-            let result = method.call0(py)?;
-            let headers: Vec<(String, String)> = result.extract(py)?;
-            Ok::<_, PyErr>(headers)
-        })
-        .map_err(|e: PyErr| {
-            let msg = format!("Python HeadersProvider error: {}", e);
-            RustError::CreateStreamError(GrpcStatus::new(GrpcCode::InvalidArgument, msg))
+            let Some(provider) = self.provider(py) else {
+                return Err(headers_provider_dropped_error());
+            };
+            provider
+                .call_method0("get_headers")
+                .and_then(|result| result.extract::<Vec<(String, String)>>())
+                .map_err(|e: PyErr| {
+                    let msg = format!("Python HeadersProvider error: {}", e);
+                    RustError::CreateStreamError(GrpcStatus::new(GrpcCode::InvalidArgument, msg))
+                })
         })?;
 
         // Convert Vec<(String, String)> to HashMap<&'static str, String>.
@@ -140,7 +200,9 @@ impl RustHeadersProvider for HeadersProviderWrapper {
         // no-op. Best-effort: any error is swallowed because `invalidate` is a
         // cache-drop hint with no return channel.
         let _ = Python::attach(|py| -> PyResult<()> {
-            let obj = self.py_obj.bind(py);
+            let Some(obj) = self.provider(py) else {
+                return Ok(());
+            };
             if let Ok(method) = obj.getattr("invalidate") {
                 method.call0()?;
             }

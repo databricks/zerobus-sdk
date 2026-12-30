@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::{PyTraverseError, PyVisit};
 
 use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, HeadersProvider as RustHeadersProvider, OffsetId,
@@ -107,6 +108,23 @@ impl PersistentStreamSettings {
             offset_id_seed,
         }
     }
+
+    /// Let the cyclic GC see the provider and the ack callback, so a provider
+    /// or callback that stores these settings stays collectable.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(provider) = &self.headers_provider {
+            visit.call(provider)?;
+        }
+        if let Some(callback) = &self.ack_callback {
+            visit.call(callback)?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.headers_provider = None;
+        self.ack_callback = None;
+    }
 }
 
 enum PersistentAuth {
@@ -122,6 +140,10 @@ enum PersistentAuth {
 /// need the GIL to read them.
 pub(crate) struct PersistentConfig {
     auth: PersistentAuth,
+    /// For headers-provider auth, the strong reference to the provider's holder;
+    /// the native provider holds only a weak one. The caller moves it onto the
+    /// stream with `take_auth_holder`.
+    auth_holder: Option<Py<PyAny>>,
     table_properties: TableProperties,
     format: RecordFormat,
     recovery: Option<bool>,
@@ -152,6 +174,7 @@ impl PersistentConfig {
         }
         let format = table_properties.resolve_format(Default::default())?;
 
+        let mut auth_holder = None;
         let auth = match (
             &settings.client_id,
             &settings.client_secret,
@@ -162,9 +185,11 @@ impl PersistentConfig {
                 client_id: client_id.clone(),
                 client_secret: client_secret.clone(),
             },
-            (None, None, Some(provider), None) => PersistentAuth::Headers(Arc::new(
-                HeadersProviderWrapper::new(provider.clone_ref(py)),
-            )),
+            (None, None, Some(provider), None) => {
+                let (wrapper, holder) = HeadersProviderWrapper::new(py, provider.clone_ref(py))?;
+                auth_holder = Some(holder.into_any());
+                PersistentAuth::Headers(Arc::new(wrapper))
+            }
             (None, None, None, Some(token)) => PersistentAuth::PersonalAccessToken(token.clone()),
             _ => {
                 return Err(PyValueError::new_err(
@@ -176,6 +201,7 @@ impl PersistentConfig {
 
         Ok(Self {
             auth,
+            auth_holder,
             table_properties: table_properties.clone(),
             format,
             recovery: settings.recovery,
@@ -199,6 +225,10 @@ impl PersistentConfig {
 
     pub(crate) fn format(&self) -> RecordFormat {
         self.format
+    }
+
+    pub(crate) fn take_auth_holder(&mut self) -> Option<Py<PyAny>> {
+        self.auth_holder.take()
     }
 
     fn apply<'a>(self, sdk: &'a RustSdk) -> PersistentStreamBuilder<'a> {

@@ -7,9 +7,11 @@ use a local gRPC endpoint that rejects stream-open requests to count attempts.
 """
 
 import asyncio
+import gc
 import inspect
 import json
 import re
+import weakref
 
 import pytest
 
@@ -366,6 +368,30 @@ class TestNativeValidation:
         ):
             with pytest.raises(ValueError, match="exactly one authentication method"):
                 sdk.open_persistent_stream(props, settings)
+
+    def test_settings_provider_cycle_is_collected(self):
+        provider = _Headers()
+        ref = weakref.ref(provider)
+        provider.settings = core.PersistentStreamSettings(headers_provider=provider)
+        del provider
+        gc.collect()
+        assert ref() is None
+
+    def test_settings_ack_callback_cycle_is_collected(self):
+        callback = _Ack()
+        ref = weakref.ref(callback)
+        callback.settings = core.PersistentStreamSettings(client_id="id", client_secret="secret", ack_callback=callback)
+        del callback
+        gc.collect()
+        assert ref() is None
+
+    def test_stream_options_ack_callback_cycle_is_collected(self):
+        callback = _Ack()
+        ref = weakref.ref(callback)
+        callback.options = core.StreamConfigurationOptions(ack_callback=callback)
+        del callback
+        gc.collect()
+        assert ref() is None
 
 
 class TestPublicSurface:
