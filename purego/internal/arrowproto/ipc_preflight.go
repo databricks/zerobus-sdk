@@ -80,6 +80,18 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 		var metadataLength uint32
 		switch indicator {
 		case 0:
+		case ipcContinuationToken:
+			lengthBytes, next, lengthErr := takeIPCBytes(data, position, 4)
+			if lengthErr != nil {
+				return 0, lengthErr
+			}
+			position = next
+			metadataLength = binary.LittleEndian.Uint32(lengthBytes)
+		default:
+			metadataLength = indicator
+		}
+		if indicator == 0 ||
+			(indicator == ipcContinuationToken && metadataLength == 0) {
 			if position != int64(len(data)) {
 				return 0, fmt.Errorf(
 					"arrow protocol: IPC stream contains %d trailing bytes",
@@ -88,25 +100,6 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 			}
 			position = int64(len(data))
 			continue
-		case ipcContinuationToken:
-			lengthBytes, next, lengthErr := takeIPCBytes(data, position, 4)
-			if lengthErr != nil {
-				return 0, lengthErr
-			}
-			position = next
-			metadataLength = binary.LittleEndian.Uint32(lengthBytes)
-			if metadataLength == 0 {
-				if position != int64(len(data)) {
-					return 0, fmt.Errorf(
-						"arrow protocol: IPC stream contains %d trailing bytes",
-						int64(len(data))-position,
-					)
-				}
-				position = int64(len(data))
-				continue
-			}
-		default:
-			metadataLength = indicator
 		}
 		if metadataLength < 4 {
 			return 0, fmt.Errorf(
