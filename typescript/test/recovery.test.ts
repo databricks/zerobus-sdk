@@ -3,7 +3,7 @@ import * as assert from 'node:assert';
 import * as http2 from 'node:http2';
 import type { AddressInfo } from 'node:net';
 import { RecordType, ZerobusSdk } from '../wrapper';
-import type { ZerobusSdkError } from '../wrapper';
+import type { StreamConfigurationOptions, ZerobusSdkError, ZerobusSdkOptions } from '../wrapper';
 import { ingestWithRecovery } from '../examples/json/recovery';
 
 // Drives the real SDK through ingestWithRecovery() against a mock gRPC server that injects
@@ -74,6 +74,7 @@ interface Mock {
     url: string;
     callCount: () => number;
     received: (callIndex: number) => number[]; // offset_ids the given call received
+    userAgent: (callIndex: number) => string | undefined; // the given call's user-agent header
     stop: () => void;
 }
 
@@ -86,10 +87,12 @@ async function startMock(plan: (callIndex: number) => (ingestIndex: number) => D
         s.on('close', () => sessions.delete(s));
     });
     const received: number[][] = [];
+    const userAgents: (string | undefined)[] = [];
     let calls = 0;
-    server.on('stream', (call) => {
+    server.on('stream', (call, headers) => {
         const callIndex = calls++;
         received[callIndex] = [];
+        userAgents[callIndex] = headers['user-agent'];
         const onIngest = plan(callIndex);
         let status = '0';
         let ingestIndex = 0;
@@ -132,6 +135,7 @@ async function startMock(plan: (callIndex: number) => (ingestIndex: number) => D
         url,
         callCount: () => calls,
         received: (i) => received[i] ?? [],
+        userAgent: (i) => userAgents[i],
         stop: () => {
             for (const s of sessions) s.destroy();
             server.close();
@@ -152,6 +156,32 @@ function newStream(mock: Mock, extraOptions: Record<string, unknown> = {}) {
 }
 
 const RECORDS = ['{"a":1}', '{"b":2}', '{"c":3}'];
+
+describe('applicationName', () => {
+    it('is appended to the user-agent header the server receives', { timeout: 15_000 }, async () => {
+        const mock = await startMock(() => () => 'ack');
+        try {
+            // `noTls` and `noAuth` exist only in the testing build, so they extend the public
+            // option types; `applicationName` is checked against `ZerobusSdkOptions`.
+            const sdkOptions: ZerobusSdkOptions & { noTls: boolean } = {
+                noTls: true,
+                applicationName: 'my-app/1.0',
+            };
+            const sdk = new ZerobusSdk(mock.url, mock.url, sdkOptions);
+            const streamOptions: StreamConfigurationOptions & { noAuth: boolean } = {
+                recordType: RecordType.Json,
+                noAuth: true,
+                recovery: false,
+            };
+            const stream = await sdk.createStream({ tableName: 'c.s.t' }, '', '', streamOptions);
+            await stream.close();
+            const userAgent = mock.userAgent(0) ?? '';
+            assert.match(userAgent, /^zerobus-sdk-ts\/\S+ my-app\/1\.0( |$)/, userAgent);
+        } finally {
+            mock.stop();
+        }
+    });
+});
 
 describe('ingestWithRecovery against a mock gRPC server', () => {
     it('requires a testing build', () => {
@@ -218,6 +248,33 @@ describe('ingestWithRecovery against a mock gRPC server', () => {
             assert.strictEqual(err.isRetryable, true);
             // 1 original stream + MAX_RECOVERY_ATTEMPTS (5) recreations.
             assert.strictEqual(mock.callCount(), 6);
+        } finally {
+            mock.stop();
+        }
+    });
+
+    it('rejects a second recreate of the same stream without opening one', { timeout: 15_000 }, async () => {
+        // Call 0 fails with UNAVAILABLE; the recreated call acks everything.
+        const mock = await startMock((call) => (call === 0 ? () => ({ fail: '14' }) : () => 'ack'));
+        try {
+            const { sdk, stream } = await newStream(mock);
+            await stream.ingestRecordOffset('{"a":1}');
+            await assert.rejects(stream.flush());
+            const recreated = await sdk.recreateStream(stream);
+            await recreated.flush();
+            // A second recreate would replay the same record again.
+            const err = await sdk.recreateStream(stream).then(
+                () => assert.fail('expected the second recreate to reject'),
+                (e) => e as ZerobusSdkError,
+            );
+            assert.strictEqual(err.isRetryable, false);
+            assert.match(
+                err.message,
+                /the stream was already recreated; recreate the stream that recreate returned instead/,
+            );
+            assert.strictEqual(mock.callCount(), 2, 'the rejected recreate must not open a stream');
+            assert.deepStrictEqual(mock.received(1), [0]);
+            await recreated.close();
         } finally {
             mock.stop();
         }

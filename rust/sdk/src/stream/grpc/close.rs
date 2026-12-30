@@ -268,6 +268,7 @@ mod tests {
             failed_records: Arc::new(RwLock::new(Vec::new())),
             is_closed: Arc::new(AtomicBool::new(false)),
             user_closed: AtomicBool::new(false),
+            recreate_state: Default::default(),
             user_close_token: CancellationToken::new(),
             sync_mutex: Arc::new(Mutex::new(())),
             terminal_token: CancellationToken::new(),

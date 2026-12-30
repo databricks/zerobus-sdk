@@ -307,9 +307,11 @@ callback; the pending recreate keeps its own reference. The caller must still fr
 source. The new stream uses the source's table, options, and auth callback with its
 `user_data`; `free_user_data` runs after the last of these streams is freed. Success means
 the re-sent batches are queued, not necessarily durable; flush the new stream to confirm
-durability. After success, recover from the new stream; recreating from the same source
-again re-sends its batches. A failed recreation can have re-sent batches already; a retry
-can send them twice. To retry after a failure, keep the source until the callback reports
+durability. Each stream can be recreated once: after success, recover from the new stream.
+Recreating the same source again, or while another recreate of it runs, fails with a
+non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A recreate whose new stream fails to open
+or to take the replay can be retried; a failed replay can have re-sent batches already, so
+a retry can send them twice. To retry after a failure, keep the source until the callback reports
 success. The callback runs on an SDK runtime thread. Blocking FFI calls, such as flush,
 close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand
 that work to another thread.
@@ -814,7 +816,10 @@ stream's saved retry options. For persistent streams, the limit applies to both
 create and resume. A retried create is not idempotent: the request carries no
 client-supplied ID, so a lost response can leave an orphaned stream. Set
 `has_create_retries = true` and `create_retries = 0` to keep create to one
-attempt; a resume retry reuses its stream ID and is safe.
+attempt; a resume retry reuses its stream ID and is safe. Each gRPC or Arrow stream
+can be recreated once; a second recreate of the same source fails with a
+non-retryable `ZEROBUS_ERROR_INVALID_STATE` error, so its records are not replayed
+twice.
 
 The `has_create_retries` and `create_retries` fields are appended to the
 configuration structs. A caller built against an older header continues to work

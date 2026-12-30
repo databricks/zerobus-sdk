@@ -65,6 +65,8 @@ type ArrowSupport<T> = T extends { createArrowStream: (...args: infer A) => infe
          * Creates an Arrow Flight stream using `ArrowTableProperties` with `schemaFields`, or
          * `ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
          * `arrowSchema` requires apache-arrow. Batches must have the same schema as the stream.
+         * `clientId` and `clientSecret` must be strings. Otherwise, the call rejects with
+         * `<name> must be a string`, without the value.
          */
         createArrowStream(tableProperties: ArrowTableProperties | ArrowSchemaTableProperties, ...args: Rest): R
       }
@@ -81,6 +83,12 @@ declare const SdkBase: new (...args: ConstructorParameters<typeof NativeZerobusS
  */
 export interface ZerobusSdkError extends Error {
   isRetryable?: boolean
+  /**
+   * The status of an error from the native binding, for example `StringExpected` for a
+   * non-string argument or `GenericFailure`. Errors that the JavaScript layer creates may not
+   * set it.
+   */
+  code?: string
 }
 
 /**
@@ -164,6 +172,10 @@ export interface UnaryHeadersProvider {
  * built with Arrow support.
  */
 export declare class ZerobusSdk extends SdkBase {
+  /**
+   * `clientId` and `clientSecret` must be strings, even with a headers provider. Otherwise,
+   * the call rejects with `<name> must be a string`, without the value.
+   */
   createStream(tableProperties: TableProperties, clientId: string, clientSecret: string, options?: StreamConfigurationOptions | undefined | null, headersProvider?: JsHeadersProvider | undefined | null): Promise<ZerobusStream>
   /**
    * Creates a stream authenticated with a Databricks personal access token (PAT).
@@ -217,6 +229,15 @@ export declare class ZerobusSdk extends SdkBase {
    * @param options - Optional stream configuration, as for `createStream`.
    */
   createStreamWithPersonalAccessToken(tableProperties: TableProperties, token: string, options?: StreamConfigurationOptions | undefined | null): Promise<ZerobusStream>
+  /**
+   * Recreates a failed stream and re-ingests its unacknowledged records.
+   *
+   * Each stream can be recreated once, so its records are not replayed twice: recreate the
+   * returned stream instead. A second recreate of the same stream rejects with
+   * `isRetryable: false`. A recreate that starts while another runs waits for it first. A
+   * recreate whose new stream fails to open or to take the replay can be retried; a failed
+   * replay may already have re-sent records, so a retry can write them twice.
+   */
   recreateStream(stream: ZerobusStream): Promise<ZerobusStream>
   /**
    * Creates a client that ingests JSON records into one table with one unary
@@ -240,8 +261,8 @@ export declare class ZerobusSdk extends SdkBase {
    * ```
    *
    * Rejects before anything is built for an empty table name, an auth object that does not
-   * set exactly one variant, an empty `clientId`, `clientSecret` or token, an option out of
-   * range (the message names the option), or a headers callback that throws or does not
+   * set exactly one variant, an empty or non-string `clientId`, `clientSecret` or token, an
+   * option out of range (the message names the option), or a headers callback that throws or does not
    * return `[name, value]` string pairs with the two required headers. Creation sends
    * nothing, so wrong credentials reject the first ingest call, not this one.
    *
@@ -264,6 +285,8 @@ export declare class OAuthToken {
 /**
  * Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka
  * client's SASL/OAUTHBEARER. Every call mints a new token.
+ * @param clientId - Must be a string, or rejects with `clientId must be a string` without the value.
+ * @param clientSecret - Must be a string, or rejects with `clientSecret must be a string` without the value.
  */
 export declare function getToken(workspaceUrl: string, tableName: string, clientId: string, clientSecret: string, workspaceId: string): Promise<OAuthToken>
 

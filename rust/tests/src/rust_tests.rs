@@ -10150,6 +10150,252 @@ mod create_retries_tests {
         Ok(())
     }
 
+    /// A recreate whose open fails leaves the source recreatable: it replayed nothing.
+    /// Once a recreate opens its stream and replays, any later recreate of the same
+    /// source fails without opening a stream, so no record is replayed twice.
+    #[tokio::test]
+    async fn test_recreate_stream_only_once_after_a_successful_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_original".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("recreate refused"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_recreated".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .create_retries(0)
+            .build()
+            .await?;
+        stream.close().await?;
+
+        assert!(
+            sdk.recreate_stream(&stream).await.is_err(),
+            "the refused open must fail the first recreate"
+        );
+        let mut recreated = sdk.recreate_stream(&stream).await?;
+        assert_eq!(mock_server.get_create_requests().await.len(), 3);
+
+        let error = match sdk.recreate_stream(&stream).await {
+            Ok(_) => panic!("a second recreate of the same stream must fail"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(_)),
+            "got: {error:?}"
+        );
+        assert!(!error.is_retryable());
+        assert_eq!(
+            error.to_string(),
+            "Stream is in invalid state: the stream was already recreated; \
+             recreate the stream that recreate returned instead"
+        );
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            3,
+            "the rejected recreate must not open a stream"
+        );
+
+        // The stream that recreate returned can still be recreated once.
+        recreated.close().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::CreateStream {
+                    stream_id: "test_stream_recreated_again".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        sdk.recreate_stream(&recreated).await?;
+
+        Ok(())
+    }
+
+    /// A recreate dropped before it returns leaves its source recreatable, and the
+    /// retry replays the source's unacknowledged records.
+    #[tokio::test]
+    async fn test_dropped_recreate_stream_leaves_source_recreatable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_original".to_string(),
+                        delay_ms: 0,
+                    },
+                    // The first record fails the stream, so both records stay unacknowledged.
+                    MockResponse::Error {
+                        status: tonic::Status::internal("source failed"),
+                        delay_ms: 0,
+                    },
+                    // The recreate's open never answers, so the recreate is still pending.
+                    MockResponse::StalledCreateStream,
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .build()
+            .await?;
+        let first = stream.ingest_record_offset(b"record-0".to_vec()).await?;
+        let second = stream.ingest_record_offset(b"record-1".to_vec()).await?;
+        assert!(stream.wait_for_offset(first).await.is_err());
+        assert!(stream.wait_for_offset(second).await.is_err());
+        assert!(stream.close().await.is_err());
+
+        // The stall notification is the point where the recreate is dropped. A timer
+        // would drop it at an arbitrary point, before or after the open.
+        let stalled_open = mock_server.delayed_setup_armed();
+        tokio::select! {
+            _ = sdk.recreate_stream(&stream) => {
+                panic!("the recreate must still be pending at the stalled open");
+            }
+            () = stalled_open.notified() => {}
+        }
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            2,
+            "the dropped recreate must have reached its open"
+        );
+
+        // The dropped recreate released the claim. The retry opens a stream and
+        // replays both records, which the new stream acknowledges.
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_recreated".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 1,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let mut recreated = sdk.recreate_stream(&stream).await?;
+        assert_eq!(mock_server.get_create_requests().await.len(), 3);
+        recreated.flush().await?;
+        let by_stream = mock_server.get_ingest_record_requests_by_stream().await;
+        assert_eq!(
+            by_stream.last().map(Vec::len),
+            Some(2),
+            "the retry must replay both records"
+        );
+        recreated.close().await?;
+
+        Ok(())
+    }
+
+    /// Two recreates of one source that run at the same time: one opens a stream,
+    /// the other fails at once.
+    #[tokio::test]
+    async fn test_concurrent_recreate_stream_has_one_winner(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_original".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_recreated".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .build()
+            .await?;
+        stream.close().await?;
+
+        // join! polls the first recreate first; it claims the source before it
+        // waits on the network, so the second one finds the claim held.
+        let (first, second) =
+            tokio::join!(sdk.recreate_stream(&stream), sdk.recreate_stream(&stream));
+        assert!(first.is_ok(), "the first recreate must open a stream");
+        let error = match second {
+            Ok(_) => panic!("the concurrent recreate must fail"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(_)),
+            "got: {error:?}"
+        );
+        assert!(!error.is_retryable());
+        assert_eq!(
+            error.to_string(),
+            "Stream is in invalid state: the stream is already being recreated; \
+             use the stream that recreate returns"
+        );
+        assert_eq!(mock_server.get_create_requests().await.len(), 2);
+
+        Ok(())
+    }
+
     /// Enables WARN and ERROR events on this thread for the rest of the test, whatever
     /// `RUST_LOG` says, so the stream-creation log fields that the overflow tests below
     /// depend on are evaluated. A current-thread `#[tokio::test]` runs the stream's

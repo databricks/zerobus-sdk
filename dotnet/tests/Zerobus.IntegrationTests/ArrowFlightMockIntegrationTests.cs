@@ -207,6 +207,82 @@ public class ArrowFlightMockIntegrationTests
         Assert.That(flight.MockServer.Batches, Is.Empty);
     }
 
+    // The acks for offset -1 confirm nothing, so every batch stays unacknowledged. The server fails
+    // at the last batch, which it reads only after the last ingest has returned.
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task RecreateStream_AfterCDataIngest_ReplaysEveryUnackedBatchOnce(bool useAsync, bool mixed)
+    {
+        var server = new MockFlightServer();
+        server.Enqueue(new BatchAck(-1, 0), new BatchAck(-1, 0), new FlightError(StatusCode.InvalidArgument));
+        await using var flight = await FlightFixture.StartAsync(server);
+        using var sdk = flight.CreateSdk();
+        var stream = CreateStream(sdk);
+        try
+        {
+            for (int rows = 1; rows <= 3; rows++)
+            {
+                using var batch = MakeBatch(rows, rows);
+                if (mixed && rows == 2) stream.IngestIpcBatch(ToIpc(batch)); else stream.IngestCDataBatch(batch);
+            }
+            try { stream.Close(); } catch (ZerobusException) { }
+            stream = useAsync ? await sdk.RecreateStreamAsync(stream) : sdk.RecreateStream(stream);
+            if (useAsync) await stream.FlushAsync(); else stream.Flush();
+        }
+        finally
+        {
+            stream.Dispose();
+        }
+
+        var sent = new[] { new long[] { 100 }, new long[] { 200, 201 }, new long[] { 300, 301, 302 } };
+        Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0, 1, 2, 0, 1, 2 }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(sent.Concat(sent)));
+        Assert.That(flight.MockServer.Tables, Is.EqualTo(new[] { Table, Table }));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task RecreateStream_AfterCDataIngest_ServerRejectsSetup_KeepsSourceForRetry(bool useAsync)
+    {
+        var server = new MockFlightServer();
+        server.Enqueue(new BatchAck(-1, 0), new FlightError(StatusCode.InvalidArgument),
+            new FailSetup(StatusCode.InvalidArgument));
+        await using var flight = await FlightFixture.StartAsync(server);
+        using var sdk = flight.CreateSdk();
+        var stream = CreateStream(sdk);
+        try
+        {
+            for (int rows = 1; rows <= 2; rows++)
+            {
+                using var batch = MakeBatch(rows, rows);
+                stream.IngestCDataBatch(batch);
+            }
+            try { stream.Close(); } catch (ZerobusException) { }
+
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(stream))
+                : Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+            Assert.That(error.GrpcCode, Is.EqualTo((int)StatusCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(stream.GetUnackedIpcBatches(), Has.Length.EqualTo(2));
+
+            stream = useAsync ? await sdk.RecreateStreamAsync(stream) : sdk.RecreateStream(stream);
+            if (useAsync) await stream.FlushAsync(); else stream.Flush();
+        }
+        finally
+        {
+            stream.Dispose();
+        }
+
+        // The failed recreate sent nothing, so the retry replays each batch once.
+        var sent = new[] { new long[] { 100 }, new long[] { 200, 201 } };
+        Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(sent.Concat(sent)));
+        Assert.That(flight.MockServer.Tables, Is.EqualTo(new[] { Table, Table, Table }));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task IngestIpcBatch_ValidIpc_FlushConfirmsReceipt(bool useAsync)

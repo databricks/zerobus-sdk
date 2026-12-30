@@ -1893,7 +1893,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Recreates a closed Arrow stream and replays its unacknowledged IPC batches.
+    /// Recreates a closed Arrow stream and replays its unacknowledged batches.
     /// </summary>
     /// <param name="stream">The closed Arrow source stream.</param>
     /// <returns>The replacement stream. Flush it to confirm the batches are durable.</returns>
@@ -1902,12 +1902,16 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
+    /// <para>If the source imported any C Data batch (<see cref="ZerobusArrowStream.IngestCDataBatch"/>
+    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/>), even one whose ingest then failed,
+    /// every unacknowledged batch is first copied into SDK-owned buffers. A source that never imported
+    /// a C Data batch is replayed without a copy. The copy needs memory for the unacknowledged data and
+    /// temporary IPC buffers, and more when batches share a dictionary. A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/>,
+    /// sends nothing and keeps the source. <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> and
+    /// <see cref="ZerobusArrowStream.GetUnackedBatches()"/> use the same IPC encoding and can fail the
+    /// same way; then rebuild the batches from your source data.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
-    /// <para>Beta: a source that ingested batches with <see cref="ZerobusArrowStream.IngestCDataBatch"/>
-    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/> can't be recreated yet; this call fails
-    /// with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>. Send its
-    /// <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> to a new stream instead.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged batches, so sending them again can duplicate them.</exception>
@@ -1972,12 +1976,16 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
+    /// <para>If the source imported any C Data batch (<see cref="ZerobusArrowStream.IngestCDataBatch"/>
+    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/>), even one whose ingest then failed,
+    /// every unacknowledged batch is first copied into SDK-owned buffers. A source that never imported
+    /// a C Data batch is replayed without a copy. The copy needs memory for the unacknowledged data and
+    /// temporary IPC buffers, and more when batches share a dictionary. A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/>,
+    /// sends nothing and keeps the source. <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> and
+    /// <see cref="ZerobusArrowStream.GetUnackedBatches()"/> use the same IPC encoding and can fail the
+    /// same way; then rebuild the batches from your source data.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
-    /// <para>Beta: a source that ingested batches with <see cref="ZerobusArrowStream.IngestCDataBatch"/>
-    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/> can't be recreated yet; this call fails
-    /// with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>. Send its
-    /// <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> to a new stream instead.</para>
     /// </remarks>
     /// <param name="stream">The closed Arrow source stream.</param>
     /// <param name="cancellationToken">Cancels only before native recreation is scheduled.</param>
