@@ -78,13 +78,13 @@ stream is unchanged.
 The SDK trusts the system root certificates by default. Add a CA certificate
 for a private server with `WithCACertificatePEM` or `WithCACertificateFile`.
 These options keep system roots and add the supplied CA. For mutual TLS, also
-set the client certificate and key with `WithClientCertificatePEM` or
-`WithClientCertificateFiles`:
+set the client certificate and key with `WithClientIdentityPEM` or
+`WithClientIdentityFiles`:
 
 ```go
 sdk, err := zerobus.New(serverEndpoint, workspaceURL,
     zerobus.WithCACertificateFile("/etc/zerobus/ca.pem"),
-    zerobus.WithClientCertificateFiles(
+    zerobus.WithClientIdentityFiles(
         "/etc/zerobus/client.crt",
         "/etc/zerobus/client.key",
     ),

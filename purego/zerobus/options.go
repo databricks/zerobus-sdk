@@ -70,18 +70,22 @@ func WithTLSConfig(tc *tls.Config) Option {
 	}
 }
 
-// WithCACertificatePEM adds a CA certificate in PEM format. The SDK uses it for
-// gRPC and SDK-managed HTTP requests, in addition to the system roots.
+// WithCACertificatePEM adds CA certificates in PEM format. The SDK uses them for
+// gRPC and SDK-managed HTTP requests, in addition to the system roots. The data
+// may hold several certificates and other PEM blocks, such as private keys,
+// which are skipped; it must hold at least one certificate.
 func WithCACertificatePEM(pem []byte) Option {
+	data := append([]byte(nil), pem...)
 	return func(c *sdkConfig) {
 		c.tlsConfig = nil
-		c.tlsSources.ca = append(c.tlsSources.ca, pemBytes("WithCACertificatePEM", pem))
+		c.tlsSources.ca = append(c.tlsSources.ca, pemBytes("WithCACertificatePEM", data))
 	}
 }
 
-// WithCACertificateFile adds a CA certificate from a PEM file. The SDK reads
-// the file for each new TLS connection, so replacing it affects later
-// connections. It applies to gRPC and SDK-managed HTTP requests.
+// WithCACertificateFile adds CA certificates from a PEM file, read as
+// WithCACertificatePEM reads its data. The SDK reads the file for each new TLS
+// connection, so replacing it affects later connections. It applies to gRPC and
+// SDK-managed HTTP requests.
 func WithCACertificateFile(path string) Option {
 	return func(c *sdkConfig) {
 		c.tlsConfig = nil
@@ -89,31 +93,34 @@ func WithCACertificateFile(path string) Option {
 	}
 }
 
-// WithClientCertificatePEM sets a client certificate chain and private key for
-// mutual TLS. Both arguments must contain PEM data. The SDK uses them for gRPC
-// and SDK-managed HTTP requests.
-func WithClientCertificatePEM(certPEM, keyPEM []byte) Option {
+// WithClientIdentityPEM sets a client certificate chain and private key for
+// mutual TLS. Both arguments must contain PEM data. Each may hold extra PEM
+// blocks, as a combined file does. The SDK uses them for gRPC and SDK-managed
+// HTTP requests.
+func WithClientIdentityPEM(certPEM, keyPEM []byte) Option {
+	certData := append([]byte(nil), certPEM...)
+	keyData := append([]byte(nil), keyPEM...)
 	return func(c *sdkConfig) {
 		c.tlsConfig = nil
 		c.tlsSources.identity = &clientIdentitySource{
-			option: "WithClientCertificatePEM",
-			cert:   pemBytes("WithClientCertificatePEM", certPEM),
-			key:    pemBytes("WithClientCertificatePEM", keyPEM),
+			option: "WithClientIdentityPEM",
+			cert:   pemBytes("WithClientIdentityPEM", certData),
+			key:    pemBytes("WithClientIdentityPEM", keyData),
 		}
 	}
 }
 
-// WithClientCertificateFiles sets a client certificate chain and private key
-// from PEM files. The SDK reads both files for each new TLS connection, so
-// replacing them affects later connections. It applies to gRPC and
-// SDK-managed HTTP requests.
-func WithClientCertificateFiles(certPath, keyPath string) Option {
+// WithClientIdentityFiles sets a client certificate chain and private key
+// from PEM files. Both paths may name the same file when it holds both. The SDK
+// reads both files for each new TLS connection, so replacing them affects
+// later connections. It applies to gRPC and SDK-managed HTTP requests.
+func WithClientIdentityFiles(certPath, keyPath string) Option {
 	return func(c *sdkConfig) {
 		c.tlsConfig = nil
 		c.tlsSources.identity = &clientIdentitySource{
-			option: "WithClientCertificateFiles",
-			cert:   pemFile("WithClientCertificateFiles", certPath),
-			key:    pemFile("WithClientCertificateFiles", keyPath),
+			option: "WithClientIdentityFiles",
+			cert:   pemFile("WithClientIdentityFiles", certPath),
+			key:    pemFile("WithClientIdentityFiles", keyPath),
 		}
 	}
 }

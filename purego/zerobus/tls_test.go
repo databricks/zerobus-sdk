@@ -229,9 +229,9 @@ func TestTLSHelpersAcceptPEMAndFiles(t *testing.T) {
 					keyPath := filepath.Join(t.TempDir(), "client-key.pem")
 					writeTLSFile(t, certPath, clientCert.certPEM)
 					writeTLSFile(t, keyPath, clientCert.keyPEM)
-					opts = append(opts, zerobus.WithClientCertificateFiles(certPath, keyPath))
+					opts = append(opts, zerobus.WithClientIdentityFiles(certPath, keyPath))
 				} else {
-					opts = append(opts, zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+					opts = append(opts, zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 				}
 				sdk, err := zerobus.New("https://"+addr, "https://workspace.example", opts...)
 				if err != nil {
@@ -253,7 +253,7 @@ func TestTLSConfigAndHelperOptionOrder(t *testing.T) {
 	t.Run("WithTLSConfig last clears earlier helpers", func(t *testing.T) {
 		sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
 			zerobus.WithCACertificatePEM(ca.certPEM),
-			zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM),
+			zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM),
 			zerobus.WithTLSConfig(&tls.Config{RootCAs: rootsFor(t, ca)}))
 		if err != nil {
 			t.Fatal(err)
@@ -273,13 +273,54 @@ func TestTLSConfigAndHelperOptionOrder(t *testing.T) {
 		sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
 			zerobus.WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
 			zerobus.WithCACertificatePEM(ca.certPEM),
-			zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+			zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer sdk.Close()
 		_ = openTLSStream(t, sdk, zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}))
 	})
+}
+
+// Files often hold text around the PEM blocks, such as a curl cacert.pem
+// header, or a certificate and its key in one file. Both are accepted.
+func TestTLSHelpersAcceptPEMBundleAndCombinedFile(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	other := newTestCA(t, "other-ca")
+	serverCert := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "client", false)
+	addr, _, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	dir := t.TempDir()
+	bundle := "# Issuer: test\n" + string(other.certPEM) + "\nBag Attributes\n" + string(ca.certPEM) + "# trailing text\n"
+	caPath := filepath.Join(dir, "bundle.pem")
+	writeTLSFile(t, caPath, []byte(bundle))
+	combined := append(append([]byte(nil), clientCert.certPEM...), clientCert.keyPEM...)
+	combinedPath := filepath.Join(dir, "combined.pem")
+	writeTLSFile(t, combinedPath, combined)
+	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+		zerobus.WithCACertificateFile(caPath),
+		zerobus.WithClientIdentityFiles(combinedPath, combinedPath))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sdk.Close()
+	_ = openTLSStream(t, sdk, zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}))
+}
+
+// New copies PEM bytes when the option is built, so later changes by the
+// caller do not reach the SDK.
+func TestPEMOptionCopiesBytesWhenBuilt(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	data := append([]byte(nil), ca.certPEM...)
+	opt := zerobus.WithCACertificatePEM(data)
+	for i := range data {
+		data[i] = 'x'
+	}
+	sdk, err := zerobus.New("https://localhost:443", "https://workspace.example", opt)
+	if err != nil {
+		t.Fatalf("New after the caller changed its PEM bytes: %v", err)
+	}
+	_ = sdk.Close()
 }
 
 func TestTLSHelpersRejectMissingClientCertificate(t *testing.T) {
@@ -331,7 +372,7 @@ func TestTLSHelpersRejectServerCertificateForIPEndpoint(t *testing.T) {
 			addr, _, _, _ := startMTLSGRPC(t, tc.server, rootsFor(t, ca))
 			sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
 				zerobus.WithCACertificatePEM(ca.certPEM),
-				zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+				zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -367,7 +408,7 @@ func TestTLSHelpersRejectServerCertificateForIPWorkspaceURL(t *testing.T) {
 
 	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
 		zerobus.WithCACertificatePEM(ca.certPEM),
-		zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +439,7 @@ func TestTLSFilesAreReloadedForNextConnection(t *testing.T) {
 	writeTLSFile(t, certPath, clientOne.certPEM)
 	writeTLSFile(t, keyPath, clientOne.keyPEM)
 	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
-		zerobus.WithCACertificateFile(caPath), zerobus.WithClientCertificateFiles(certPath, keyPath))
+		zerobus.WithCACertificateFile(caPath), zerobus.WithClientIdentityFiles(certPath, keyPath))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +491,7 @@ func TestTLSHelpersConfigureOAuthTokenHTTPClient(t *testing.T) {
 
 	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
 		zerobus.WithCACertificatePEM(ca.certPEM),
-		zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +540,7 @@ func TestWithHTTPClientKeepsItsTLSSettings(t *testing.T) {
 
 	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
 		zerobus.WithCACertificatePEM(ca.certPEM),
-		zerobus.WithClientCertificatePEM(helperClientCert.certPEM, helperClientCert.keyPEM),
+		zerobus.WithClientIdentityPEM(helperClientCert.certPEM, helperClientCert.keyPEM),
 		zerobus.WithHTTPClient(customClient))
 	if err != nil {
 		t.Fatal(err)
@@ -570,7 +611,7 @@ func TestCloseReleasesSDKHTTPConnections(t *testing.T) {
 
 	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
 		zerobus.WithCACertificatePEM(ca.certPEM),
-		zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +643,7 @@ func TestNewRejectsInvalidTLSOptions(t *testing.T) {
 	}{
 		{name: "bad CA PEM", opt: zerobus.WithCACertificatePEM([]byte("not PEM")), want: "WithCACertificatePEM: invalid PEM certificate"},
 		{name: "missing CA file", opt: zerobus.WithCACertificateFile(missingPath), want: "WithCACertificateFile: cannot read file " + fmt.Sprintf("%q", missingPath)},
-		{name: "mismatched client key", opt: zerobus.WithClientCertificatePEM(first.certPEM, second.keyPEM), want: "WithClientCertificatePEM: invalid client certificate or key: tls: private key does not match public key"},
+		{name: "mismatched client key", opt: zerobus.WithClientIdentityPEM(first.certPEM, second.keyPEM), want: "WithClientIdentityPEM: invalid client certificate or key: tls: private key does not match public key"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -630,7 +671,7 @@ func TestBinaryHeadersPreserveBytes(t *testing.T) {
 	addr, _, _, binaryValues := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
 	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
 		zerobus.WithCACertificatePEM(ca.certPEM),
-		zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +694,7 @@ func TestNonBinaryHeaderRejectsBinaryBytes(t *testing.T) {
 	addr, _, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
 	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
 		zerobus.WithCACertificatePEM(ca.certPEM),
-		zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 	if err != nil {
 		t.Fatal(err)
 	}

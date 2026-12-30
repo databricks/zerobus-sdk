@@ -29,8 +29,10 @@ type pemSource struct {
 	fromFile bool
 }
 
+// pemBytes keeps data as given. The option that calls it copies the caller's
+// slice when the option is built.
 func pemBytes(option string, data []byte) pemSource {
-	return pemSource{option: option, data: append([]byte(nil), data...)}
+	return pemSource{option: option, data: data}
 }
 
 func pemFile(option, path string) pemSource {
@@ -306,30 +308,30 @@ func newHTTPClient(m managedTLS) *http.Client {
 	}
 	return &http.Client{Timeout: sdkHTTPTimeout, Transport: tr}
 }
+
+// parseCertificates returns every CERTIFICATE block in data. Text outside PEM
+// blocks and blocks of other types, such as a private key, are skipped, so a
+// bundle or a combined certificate and key file is accepted. It fails when
+// data holds no certificate, or a certificate that does not parse.
 func parseCertificates(data []byte, option string) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
-	remaining := data
-	for len(bytes.TrimSpace(remaining)) != 0 {
-		remaining = bytes.TrimLeft(remaining, " \t\r\n")
-		if !bytes.HasPrefix(remaining, []byte("-----BEGIN ")) {
-			return nil, fmt.Errorf("%s: invalid PEM certificate", option)
-		}
-		block, rest := pem.Decode(remaining)
+	for rest := data; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
 		if block == nil {
-			return nil, fmt.Errorf("%s: invalid PEM certificate", option)
+			break
 		}
 		if block.Type != "CERTIFICATE" {
-			return nil, fmt.Errorf("%s: PEM block is %q, want CERTIFICATE", option, block.Type)
+			continue
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
 			return nil, fmt.Errorf("%s: invalid PEM certificate: %w", option, err)
 		}
 		certs = append(certs, cert)
-		remaining = rest
 	}
 	if len(certs) == 0 {
-		return nil, fmt.Errorf("%s: PEM contains no certificates", option)
+		return nil, fmt.Errorf("%s: invalid PEM certificate: no CERTIFICATE block", option)
 	}
 	return certs, nil
 }
