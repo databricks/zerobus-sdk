@@ -268,6 +268,53 @@ public class StreamLifetimeTests
         }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Close_ProbeFailureIsReportedBeforeNativeAdmission(bool async)
+    {
+        var fail = true;
+        var frees = 0;
+        var lifetime = new StreamLifetime(new object(), FakeHandle,
+            _ => fail ? throw new InvalidOperationException("probe failed") : true,
+            _ => { }, _ => Task.CompletedTask, _ => frees++, closeAlreadyClosed: false);
+        if (async)
+            Assert.ThrowsAsync<InvalidOperationException>(async () => await lifetime.CloseAsync(CancellationToken.None));
+        else
+            Assert.Throws<InvalidOperationException>(lifetime.Close);
+        fail = false;
+        await lifetime.DisposeAsync();
+        Assert.That(frees, Is.EqualTo(1));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task DisposeAsync_DoesNotBlockCallerWhileCloseIsRunning(bool arrow)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returned = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = false;
+        var frees = 0;
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => Volatile.Read(ref closed),
+            _ => { entered.TrySetResult(); release.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); Volatile.Write(ref closed, true); },
+            _ => Task.CompletedTask, _ => Interlocked.Increment(ref frees), closeAlreadyClosed: arrow);
+        var close = Task.Run(lifetime.Close);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var caller = Task.Run(() => returned.TrySetResult(lifetime.DisposeAsync().AsTask()));
+            var dispose = await returned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(dispose.IsCompleted, Is.False);
+            Assert.That(frees, Is.Zero);
+            release.TrySetResult();
+            await close.WaitAsync(TimeSpan.FromSeconds(5));
+            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+            await caller.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(frees, Is.EqualTo(1));
+        }
+        finally { release.TrySetResult(); }
+    }
+
     [Test]
     public void DisposeAsync_FreesOnlyAfterAsyncCloseEnds()
     {

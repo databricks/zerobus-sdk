@@ -233,18 +233,20 @@ public class ArrowRecreateTests
     }
 #endif
 
+#if DEBUG
     [Test]
     public void FinishRecreate_ZeroPointerAndFailedPendingClose_DisposesSource()
     {
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(IntPtr.Zero);
-        typeof(StreamLifetime).GetField("_pendingClose", flags)!
-            .SetValue(Lifetime(stream), Task.FromException(new InvalidOperationException("close failed")));
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending.SetException(new InvalidOperationException("close failed"));
+        Lifetime(stream).SetPendingCloseForTest(pending);
 
         Assert.DoesNotThrow(stream.FinishRecreate);
         Assert.Throws<ObjectDisposedException>(() => stream.IsClosed());
         Assert.Throws<ObjectDisposedException>(stream.FinishRecreate);
     }
+#endif
 
     [Test]
     public async Task ClaimedSource_CallsFailWithoutWaitingForBarrier()
@@ -281,15 +283,15 @@ public class ArrowRecreateTests
         }
     }
 
+#if DEBUG
     [Test]
     public async Task RecreateOperation_AfterFailedPendingClose_RunsOnce()
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
         var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
-        var closeField = typeof(StreamLifetime).GetField("_pendingClose", flags)!;
         var close = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        closeField.SetValue(Lifetime(stream), close.Task);
+        Lifetime(stream).SetPendingCloseForTest(close);
         var calls = 0;
         try
         {
@@ -309,12 +311,13 @@ public class ArrowRecreateTests
         finally
         {
             close.TrySetResult();
-            closeField.SetValue(Lifetime(stream), null);
+            Lifetime(stream).SetPendingCloseForTest(null);
             stream.ReleaseRecreate();
             ptr.SetValue(Lifetime(stream), IntPtr.Zero);
             await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
+#endif
 
     [Test]
     public void Recreate_NativeNullSdk_ReturnsInvalidPointer([Values] bool useAsync)

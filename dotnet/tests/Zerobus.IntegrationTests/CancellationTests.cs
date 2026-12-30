@@ -119,7 +119,7 @@ public class CancellationTests : IntegrationTestBase
         cts.Cancel();
         await flush.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.CatchAsync<OperationCanceledException>(async () => await close.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.That(typeof(StreamLifetime).GetField("_pendingClose", Private)!.GetValue(Lifetime(stream)), Is.Null,
+        Assert.That(typeof(StreamLifetime).GetField("_attempt", Private)!.GetValue(Lifetime(stream)), Is.Null,
             "cancellation while waiting for the lock must not start close");
     }
 
@@ -358,8 +358,7 @@ public class CancellationTests : IntegrationTestBase
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await stream.IngestRecordAsync("record"u8.ToArray());
         var close = Task.Run(stream.Close);
-        var pendingClose = typeof(StreamLifetime).GetField("_pendingClose", Private)!;
-        Assert.That(SpinWait.SpinUntil(() => pendingClose.GetValue(Lifetime(stream)) != null, TimeSpan.FromSeconds(3)), Is.True,
+        Assert.That(SpinWait.SpinUntil(() => typeof(StreamLifetime).GetField("_attempt", Private)!.GetValue(Lifetime(stream)) != null, TimeSpan.FromSeconds(3)), Is.True,
             "sync close must start");
         Assert.That(close.IsCompleted, Is.False, "sync close must be pending");
         var join = stream.CloseAsync();
@@ -393,6 +392,7 @@ public class CancellationTests : IntegrationTestBase
         Assert.That(target.IsClosed(), Is.True, "the retry must reach the native close");
     }
 
+#if DEBUG
     [Test]
     public async Task Dispose_LateWaiterOfFailedClose_StillReportsRetryFailure()
     {
@@ -405,18 +405,19 @@ public class CancellationTests : IntegrationTestBase
         await using var target = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
         await using var caller = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         Assert.That(await CloseOnNativeWorkerAsync(caller, target), Is.InstanceOf<ZerobusException>());
-        var failed = (Task)typeof(StreamLifetime).GetField("_pendingClose", Private)!.GetValue(Lifetime(target))!;
+        var observeOld = ((StreamLifetime)Lifetime(target)).CloseObserverForTest();
         await target.IngestRecordAsync("record"u8.ToArray());
         using var cts = new CancellationTokenSource();
         var retry = target.CloseAsync(cts.Token);
         cts.Cancel();
         Assert.CatchAsync<OperationCanceledException>(async () => await retry);
         // A waiter of the failed close that resumes only now must not mark the retry as observed.
-        var late = (Task)typeof(StreamLifetime).GetMethod("ObserveCloseAsync", Private)!.Invoke(Lifetime(target), [failed, CancellationToken.None])!;
-        Assert.CatchAsync<ZerobusException>(async () => await late);
+        await observeOld();
         Assert.Throws<ZerobusException>(target.Dispose, "the retry failed and no wait observed it");
     }
+#endif
 
+#if DEBUG
     [Test]
     public async Task CanceledIngest_AfterFailedCloseWait_DoesNotWrite()
     {
@@ -424,9 +425,8 @@ public class CancellationTests : IntegrationTestBase
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("cancel_after_close"), MockResponses.RecordAckResponse(0)]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
-        var close = new TaskCompletionSource(
-            new System.Runtime.CompilerServices.StrongBox<int>(1), TaskCreationOptions.RunContinuationsAsynchronously);
-        typeof(StreamLifetime).GetField("_pendingClose", Private)!.SetValue(Lifetime(stream), close.Task);
+        var close = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((StreamLifetime)Lifetime(stream)).SetPendingCloseForTest(close);
         var lifetimeLock = (ReaderWriterLockSlim)typeof(StreamLifetime).GetField("_lifetimeLock", Private)!.GetValue(Lifetime(stream))!;
         using var cts = new CancellationTokenSource();
         var canceled = stream.IngestRecordAsync("canceled"u8.ToArray(), cts.Token);
@@ -441,6 +441,7 @@ public class CancellationTests : IntegrationTestBase
             TimeSpan.FromSeconds(10)), Is.True);
         Assert.That(await stream.IngestRecordAsync("next"u8.ToArray()), Is.EqualTo(0), "the canceled record must not be queued");
     }
+#endif
 
     // Closes target inside a native async callback of caller. That callback runs on a native
     // runtime worker, where the native close fails before it starts. Returns the close error.
@@ -508,6 +509,7 @@ public class CancellationTests : IntegrationTestBase
         await close.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+#if DEBUG
     [Test]
     public async Task CloseAsync_Retry_DropsFinishedWaits()
     {
@@ -525,10 +527,11 @@ public class CancellationTests : IntegrationTestBase
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await close);
         }
-        var waits = (List<Task>)typeof(StreamLifetime).GetField("_closeWaits", Private)!.GetValue(Lifetime(stream))!;
-        Assert.That(waits, Has.Count.EqualTo(1), "finished close waits must not accumulate");
+        var waits = ((StreamLifetime)Lifetime(stream)).CloseHandoffCountForTest;
+        Assert.That(waits, Is.EqualTo(1), "finished close waits must not accumulate");
         await stream.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
     }
+#endif
 
     [Test]
     public async Task CanceledClose_LaterCallsWaitForClose()

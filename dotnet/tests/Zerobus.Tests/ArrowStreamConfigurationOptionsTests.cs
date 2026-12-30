@@ -325,6 +325,7 @@ public class ArrowStreamConfigurationOptionsTests
         }
     }
 
+#if DEBUG
     [Test]
     public async Task PendingClose_JoinsAndDelaysOtherCalls()
     {
@@ -332,8 +333,8 @@ public class ArrowStreamConfigurationOptionsTests
         var stream = new ZerobusArrowStream(new IntPtr(1));
         var lifetime = (StreamLifetime)typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
         var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
-        var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
-        typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(lifetime, pending.Task);
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((StreamLifetime)lifetime).SetPendingCloseForTest(pending);
         using var cts = new CancellationTokenSource();
         try
         {
@@ -353,6 +354,7 @@ public class ArrowStreamConfigurationOptionsTests
             await stream.DisposeAsync();
         }
     }
+#endif
 
     private static ArrowStreamConfigurationOptions OptionsWithNegative(string property)
     {

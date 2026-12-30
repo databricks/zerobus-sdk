@@ -90,7 +90,7 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
                 .And.Property(nameof(ZerobusException.GrpcCode)).EqualTo(13)
                 .And.Property(nameof(ZerobusException.IsRetryable)).True);
         Assert.That(await stream.GetUnackedRecordsAsync(), Is.EqualTo(new[] { record }));
-        stream.Dispose();
+        await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Test]
@@ -113,7 +113,7 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
     }
 
     // Shared tail of the async create-and-recovery tests: wait, flush, close, later async
-    // calls report a closed stream, recovery returns no records, Dispose frees.
+    // calls report a closed stream, recovery returns no records, DisposeAsync frees.
     private static async Task AssertAsyncLifecycleAsync(
         TypedZerobusMultiplexedStream stream, long id,
         Func<Task> batchAfterClose,
@@ -122,12 +122,12 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
     {
         await stream.WaitForMessageIdAsync(id).WaitAsync(TimeSpan.FromSeconds(10));
         await stream.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        stream.Close();
+        await stream.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
         if (singleAfterClose is not null)
             Assert.That(async () => await singleAfterClose(), ThrowsAfterClose());
         Assert.That(async () => await batchAfterClose(), ThrowsAfterClose());
         Assert.That(await unacked(), Is.Empty);
-        stream.Dispose();
+        await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.That(() => stream.IsClosed(), Throws.InstanceOf<ObjectDisposedException>());
     }
 
@@ -146,8 +146,8 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        Task[] calls = [stream.IngestRecordAsync("{}", cts.Token), stream.WaitForMessageIdAsync(1, cts.Token),
-            stream.FlushAsync(cts.Token), stream.GetUnackedRecordsAsync(cts.Token)];
+        Task[] calls = [stream.IngestRecordAsync("{}", cts.Token), stream.FlushAsync(cts.Token),
+            stream.CloseAsync(cts.Token), stream.GetUnackedRecordsAsync(cts.Token)];
         foreach (var call in calls)
             Assert.That(call.IsCanceled, Is.True);
         Assert.That(stream.IsClosed(), Is.False);
@@ -177,7 +177,7 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
 
         releaseAck.TrySetResult();
         await stream.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        stream.Dispose();
+        await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     // While a headers provider gates the async create, an SDK Dispose does not wait for
@@ -225,7 +225,7 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         else
         {
             var stream = await create.WaitAsync(TimeSpan.FromSeconds(10));
-            stream.Dispose();
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
 
@@ -348,6 +348,37 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Assert.That(stream.GetUnackedRecords(), Is.EqualTo(records));
         Assert.That(stream.GetUnackedRecords(), Is.EqualTo(records));
         AssertDisposeTracesCloseError(stream);
+    }
+
+    // A close failure is reported once across Close and CloseAsync: once a caller
+    // has received it, a later close call succeeds without a new native close.
+    [TestCase("closeThenCloseAsync")]
+    [TestCase("closeAsyncThenCloseAsync")]
+    [TestCase("closeAsyncThenClose")]
+    public async Task Mux_CloseFailureIsReportedOnceAcrossCloseCalls(string order)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("lane-0"),
+            MockResponses.ErrorResponse(StatusCode.PermissionDenied, "unused", 200),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1,
+            new MultiplexedStreamOptions { Options = CreateDefaultOptions() });
+        // The mock's error response ends the sub-stream's RPC, so the close fails.
+        stream.IngestRecord("{\"id\":0}");
+        if (order != "closeThenCloseAsync")
+            Assert.That(async () => await stream.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10)),
+                Throws.InstanceOf<ZerobusException>());
+        else
+            Assert.That(stream.Close, Throws.InstanceOf<ZerobusException>());
+        if (order != "closeAsyncThenClose")
+            Assert.That(async () => await stream.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10)), Throws.Nothing);
+        else
+            Assert.That(stream.Close, Throws.Nothing);
+        Assert.That(stream.IsClosed(), Is.True);
+        Assert.That(() => stream.Dispose(), Throws.Nothing);
     }
 
     [Test]

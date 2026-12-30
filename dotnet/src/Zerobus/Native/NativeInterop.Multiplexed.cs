@@ -12,6 +12,10 @@ internal static partial class NativeInterop
 #if DEBUG
     internal static Func<IntPtr, CResult>? MultiplexedCloseForTest;
     internal static Func<IntPtr, bool>? MultiplexedIsClosedForTest;
+    internal static Func<IntPtr, Task>? MultiplexedCloseAsyncForTest;
+    internal delegate bool CloseScheduleForTest(BoolAsyncCallback callback, IntPtr userData, ref CResult result);
+    internal static CloseScheduleForTest? MultiplexedCloseScheduleForTest;
+    internal static Action? BeforeMuxDoneResultForTest;
     internal static Action<IntPtr>? MultiplexedFreeForTest;
     internal static Func<IntPtr, Task>? MultiplexedFlushAsyncForTest;
     internal static Action<IntPtr, long>? MultiplexedWaitForMessageIdForTest;
@@ -377,7 +381,8 @@ internal static partial class NativeInterop
         TCallback completion,
         ScheduleMuxCall<TState, TCallback> schedule,
         string export,
-        string feature)
+        string feature,
+        Action? onScheduled = null)
         where TCallback : Delegate
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -403,6 +408,10 @@ internal static partial class NativeInterop
             handle.Free();
             tcs.TrySetException(ToException(ref result)
                 ?? new ZerobusException($"Failed to schedule {feature}", isRetryable: false));
+        }
+        else
+        {
+            onScheduled?.Invoke();
         }
         return tcs.Task;
     }
@@ -440,7 +449,13 @@ internal static partial class NativeInterop
     private static readonly unsafe BoolAsyncCallback MuxDoneCompletion = (_, result, userData) =>
     {
         var tcs = TakeCompletion<bool>(userData);
-        try { ApplyResult(tcs, (CResult*)result, true); }
+        try
+        {
+#if DEBUG
+            BeforeMuxDoneResultForTest?.Invoke();
+#endif
+            ApplyResult(tcs, (CResult*)result, true);
+        }
         catch (Exception ex) { tcs.TrySetException(ex); }
     };
 
@@ -539,6 +554,22 @@ internal static partial class NativeInterop
             static (IntPtr call, BoolAsyncCallback completion, IntPtr userData, ref CResult result) =>
                 NativeMethods.MultiplexedStreamFlushAsync(call, completion, userData, ref result),
             "zerobus_multiplexed_stream_flush_async", "async multiplexed flush");
+    }
+
+    public static Task MultiplexedCloseAsync(IntPtr mux, Action? onScheduled = null)
+    {
+#if DEBUG
+        if (MultiplexedCloseAsyncForTest is { } test) { onScheduled?.Invoke(); return test(mux); }
+#endif
+        return ScheduleMuxAsync<bool, IntPtr, BoolAsyncCallback>(mux, MuxDoneCompletion,
+            static (IntPtr call, BoolAsyncCallback completion, IntPtr userData, ref CResult result) =>
+            {
+#if DEBUG
+                if (MultiplexedCloseScheduleForTest is { } schedule) return schedule(completion, userData, ref result);
+#endif
+                return NativeMethods.MultiplexedStreamCloseAsync(call, completion, userData, ref result);
+            },
+            "zerobus_multiplexed_stream_close_async", "async multiplexed close", onScheduled);
     }
 
     public static Task<ReadOnlyMemory<byte>[]> MultiplexedGetUnackedRecordsAsync(IntPtr mux) =>
