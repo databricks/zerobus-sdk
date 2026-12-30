@@ -178,7 +178,7 @@ impl Env {
             table.as_ptr(),
             ptr::null(),
             0,
-            empty_headers,
+            Some(empty_headers),
             ptr::null_mut(),
             None,
             &opts as *const _,

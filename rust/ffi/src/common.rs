@@ -947,7 +947,15 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// it returns. A call from a failed create can still be running when a later
 /// create passes the same `user_data`, so calls can overlap; make the callback
 /// safe for concurrent calls.
+///
+/// A create that takes this callback as an argument fails when it is NULL,
+/// with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and still calls
+/// `free_user_data` when it is set.
 pub type HeadersProviderCallback =
+    Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>;
+
+/// A headers callback that a create has checked for NULL.
+pub(crate) type RequiredHeadersCallback =
     extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
 /// Function pointer type for releasing the headers provider's `user_data`.
@@ -1215,14 +1223,14 @@ pub(crate) struct CallbackHeadersProvider {
 /// from `Drop`, i.e. once every task that could call the callback is gone,
 /// including a blocking task whose caller has stopped waiting for it.
 struct CallbackHeadersState {
-    callback: HeadersProviderCallback,
+    callback: RequiredHeadersCallback,
     user_data: *mut std::ffi::c_void,
     free_user_data: Option<HeadersProviderFreeCallback>,
 }
 
 impl CallbackHeadersProvider {
     pub(crate) fn new(
-        callback: HeadersProviderCallback,
+        callback: RequiredHeadersCallback,
         user_data: *mut std::ffi::c_void,
         free_user_data: Option<HeadersProviderFreeCallback>,
     ) -> Self {
@@ -1239,15 +1247,7 @@ impl CallbackHeadersProvider {
 
 impl Drop for CallbackHeadersState {
     fn drop(&mut self) {
-        if let Some(free) = self.free_user_data {
-            let user_data = self.user_data;
-            // Contain panics: unwinding across the FFI boundary is UB.
-            if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
-                tracing::error!(
-                    "headers provider free callback panicked; contained at FFI boundary"
-                );
-            }
-        }
+        release_user_data(self.user_data, self.free_user_data, "headers provider");
     }
 }
 
@@ -1911,6 +1911,39 @@ pub(crate) fn write_null_callback(result: *mut CResult) {
         false,
         ZEROBUS_ERROR_INVALID_POINTER,
     );
+}
+
+/// Calls a caller's `free_user_data` hook, if it set one. A panic in it is
+/// caught and logged, because unwinding across the FFI boundary is undefined
+/// behavior. `owner` names the caller in the log line.
+pub(crate) fn release_user_data(
+    user_data: *mut std::ffi::c_void,
+    free: Option<HeadersProviderFreeCallback>,
+    owner: &str,
+) {
+    let Some(free) = free else {
+        return;
+    };
+    if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
+        tracing::error!("{owner} free callback panicked; contained at FFI boundary");
+    }
+}
+
+/// Returns a create's required callback. On NULL it frees `user_data`, which the
+/// create owns from the moment it is called, and writes a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error.
+pub(crate) fn require_callback<F>(
+    callback: Option<F>,
+    message: &str,
+    user_data: *mut std::ffi::c_void,
+    free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    result: *mut CResult,
+) -> Option<F> {
+    if callback.is_none() {
+        release_user_data(user_data, free_user_data, "create");
+        write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+    }
+    callback
 }
 
 /// Write an invalid-argument error.
