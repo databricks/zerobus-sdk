@@ -492,8 +492,9 @@ impl AsyncZerobusArrowStream {
     /// Whether the stream is closed. A close that is in progress counts as closed.
     ///
     /// After a cancelled `close()` (for example an `asyncio.wait_for` timeout),
-    /// this may return `False` until the stream's teardown ends, although
-    /// ingests already fail. Await `close()` again to finish closing.
+    /// this may return `False`. If the close was still waiting for another call,
+    /// such as `flush()`, the stream stays open. Otherwise ingests already fail
+    /// until the stream's teardown ends. Await `close()` again to finish closing.
     #[getter]
     fn is_closed(&self) -> bool {
         closed_or_closing(&self.inner, |stream| stream.is_closed())

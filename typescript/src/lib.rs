@@ -2666,11 +2666,20 @@ impl ZerobusArrowStream {
         promise
     }
 
-    /// Returns whether the stream is closed. A close that is in progress counts as closed.
+    /// Returns whether the stream is closed. A close that is in progress counts as closed,
+    /// and so does a stream that failed for good.
     #[napi(getter)]
     pub fn is_closed(&self) -> bool {
         // Only `close()` takes the stream out of `inner`, and it sets the flag first.
-        self.closing.load(Ordering::Acquire)
+        if self.closing.load(Ordering::Acquire) {
+            return true;
+        }
+        // Never wait for `inner`: while another call holds it, that call returns
+        // the stream's terminal error when it fails.
+        match self.inner.try_lock() {
+            Ok(guard) => guard.as_ref().is_none_or(|stream| stream.is_closed()),
+            Err(_) => false,
+        }
     }
 
     /// Returns the table name for this stream.

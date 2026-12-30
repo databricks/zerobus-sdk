@@ -1201,6 +1201,58 @@ describe('Arrow stream isClosed', () => {
             await closeServer(oauth);
         }
     });
+
+    it('reports true for a stream that failed for good without close()', { timeout: 30_000 }, async () => {
+        // The Flight endpoint sends the ready signal, then ends the call with an
+        // error. Recovery is off, so the stream fails for good.
+        let failStream!: () => void;
+        const streamFailed = new Promise<void>(resolve => { failStream = resolve; });
+        const sessions = new Set<http2.ServerHttp2Session>();
+        const flight = http2.createServer();
+        flight.on('session', (session) => {
+            sessions.add(session);
+            session.on('close', () => sessions.delete(session));
+        });
+        flight.on('stream', (stream) => {
+            stream.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+            stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '3', 'grpc-message': 'test failure' }));
+            stream.write(putResult(-1, 0));
+            stream.resume();
+            void streamFailed.then(() => {
+                if (!stream.closed) stream.end();
+            });
+        });
+        // Local OAuth endpoint with dummy credentials; no external service.
+        const oauth = http.createServer((request, response) => {
+            request.resume();
+            response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+            response.end(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }));
+        });
+        const endpoint = await listen(flight);
+        const workspace = await listen(oauth);
+        try {
+            const sdk = new ZerobusSdk(endpoint, workspace);
+            const stream = await sdk.createArrowStream(
+                { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32, nullable: false }] },
+                'test-client', 'test-secret', { recovery: false },
+            );
+            assert.strictEqual(stream.isClosed, false);
+
+            failStream();
+            const deadline = Date.now() + 10_000;
+            while (!stream.isClosed && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            assert.strictEqual(stream.isClosed, true);
+            await stream.close().catch(() => {});
+            assert.strictEqual(stream.isClosed, true);
+        } finally {
+            failStream();
+            for (const session of sessions) session.destroy();
+            await closeServer(flight);
+            await closeServer(oauth);
+        }
+    });
 });
 
 describe('Arrow schema inputs', () => {
