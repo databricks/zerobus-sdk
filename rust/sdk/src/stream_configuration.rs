@@ -55,6 +55,9 @@ pub struct StreamConfigurationOptions {
     ///
     /// Default: 1,000,000
     ///
+    /// Minimum: 1. A value of 0 fails with a non-retryable `InvalidArgument`
+    /// error when the stream is built.
+    ///
     /// Maximum: 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
     /// targets. A larger value fails with a non-retryable
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument)
@@ -145,6 +148,8 @@ pub struct StreamConfigurationOptions {
     ///
     /// If no acknowledgement is received within this time (and there are pending records),
     /// the stream will be considered failed and recovery will be triggered.
+    /// Must be greater than 0: 0 fails with a non-retryable `InvalidArgument`
+    /// error when the stream is built.
     ///
     /// Default: 60,000 (60 seconds)
     pub server_lack_of_ack_timeout_ms: u64,
@@ -237,7 +242,9 @@ pub struct StreamConfigurationOptions {
     /// `ingest_record_offset()` or `ingest_records_offset()` call.
     /// Calls exceeding this limit fail fast with
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument)
-    /// before any network I/O, matching the server-side limit.
+    /// before any network I/O, matching the server-side limit. Must be greater
+    /// than 0: 0 fails with a non-retryable `InvalidArgument` error when the
+    /// stream is built.
     ///
     /// Default: 10 MiB minus envelope headroom (see
     /// [`defaults::MAX_INGEST_PAYLOAD_BYTES`](crate::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES)).
