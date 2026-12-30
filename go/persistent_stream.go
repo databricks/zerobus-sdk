@@ -23,6 +23,8 @@ import (
 // Only JSON and Protocol Buffer records are supported. Avro is not.
 type ZerobusPersistentStream struct {
 	ptr unsafe.Pointer
+	// ackKey is the stream's ackCallbackRegistry key, or 0 without a callback.
+	ackKey uint64
 
 	streamID           string
 	resumeWatermark    int64
@@ -31,8 +33,9 @@ type ZerobusPersistentStream struct {
 
 // newPersistentStream wraps an open native persistent stream. It captures the
 // stream ID and resume watermark, and sets the finalizer that closes the stream.
-func newPersistentStream(ptr unsafe.Pointer) *ZerobusPersistentStream {
-	stream := &ZerobusPersistentStream{ptr: ptr, streamID: persistentStreamID(ptr)}
+// ackKey is the stream's ackCallbackRegistry key, or 0 without a callback.
+func newPersistentStream(ptr unsafe.Pointer, ackKey uint64) *ZerobusPersistentStream {
+	stream := &ZerobusPersistentStream{ptr: ptr, ackKey: ackKey, streamID: persistentStreamID(ptr)}
 	stream.resumeWatermark, stream.hasResumeWatermark = persistentResumeWatermark(ptr)
 
 	runtime.SetFinalizer(stream, func(st *ZerobusPersistentStream) {
@@ -85,6 +88,8 @@ func (s *ZerobusSdk) CreatePersistentStream(
 		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
 	}
 
+	// Register before the native create, so no ack can arrive unregistered.
+	ackKey := ackCallbacks.register(ackCallbackFromOptions(options))
 	ptr, err := sdkCreatePersistentStream(
 		s.ptr,
 		tableProps.TableName,
@@ -93,13 +98,15 @@ func (s *ZerobusSdk) CreatePersistentStream(
 		clientSecret,
 		nil,
 		options,
+		ackKey,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
 	runtime.KeepAlive(s)
 	if err != nil {
+		ackCallbacks.remove(ackKey)
 		return nil, err
 	}
-	return newPersistentStream(ptr), nil
+	return newPersistentStream(ptr, ackKey), nil
 }
 
 // ResumePersistentStream reconnects to a persistent stream created earlier.
@@ -139,6 +146,8 @@ func (s *ZerobusSdk) ResumePersistentStream(
 		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
 	}
 
+	// Register before the native create, so no ack can arrive unregistered.
+	ackKey := ackCallbacks.register(ackCallbackFromOptions(options))
 	ptr, err := sdkCreatePersistentStream(
 		s.ptr,
 		tableProps.TableName,
@@ -147,13 +156,15 @@ func (s *ZerobusSdk) ResumePersistentStream(
 		clientSecret,
 		&streamID,
 		options,
+		ackKey,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
 	runtime.KeepAlive(s)
 	if err != nil {
+		ackCallbacks.remove(ackKey)
 		return nil, err
 	}
-	return newPersistentStream(ptr), nil
+	return newPersistentStream(ptr, ackKey), nil
 }
 
 // CreatePersistentStreamWithHeadersProvider opens a new persistent stream with a
@@ -171,6 +182,8 @@ func (s *ZerobusSdk) CreatePersistentStreamWithHeadersProvider(
 		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
 	}
 
+	// Register before the native create, so no ack can arrive unregistered.
+	ackKey := ackCallbacks.register(ackCallbackFromOptions(options))
 	ptr, err := sdkCreatePersistentStreamWithHeadersProvider(
 		s.ptr,
 		tableProps.TableName,
@@ -178,13 +191,15 @@ func (s *ZerobusSdk) CreatePersistentStreamWithHeadersProvider(
 		headersProvider,
 		nil,
 		options,
+		ackKey,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
 	runtime.KeepAlive(s)
 	if err != nil {
+		ackCallbacks.remove(ackKey)
 		return nil, err
 	}
-	return newPersistentStream(ptr), nil
+	return newPersistentStream(ptr, ackKey), nil
 }
 
 // ResumePersistentStreamWithHeadersProvider reconnects to a persistent stream
@@ -200,6 +215,8 @@ func (s *ZerobusSdk) ResumePersistentStreamWithHeadersProvider(
 		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
 	}
 
+	// Register before the native create, so no ack can arrive unregistered.
+	ackKey := ackCallbacks.register(ackCallbackFromOptions(options))
 	ptr, err := sdkCreatePersistentStreamWithHeadersProvider(
 		s.ptr,
 		tableProps.TableName,
@@ -207,13 +224,15 @@ func (s *ZerobusSdk) ResumePersistentStreamWithHeadersProvider(
 		headersProvider,
 		&streamID,
 		options,
+		ackKey,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
 	runtime.KeepAlive(s)
 	if err != nil {
+		ackCallbacks.remove(ackKey)
 		return nil, err
 	}
-	return newPersistentStream(ptr), nil
+	return newPersistentStream(ptr, ackKey), nil
 }
 
 // StreamID returns the durable stream ID. Save it to resume the stream with
@@ -403,6 +422,9 @@ func (st *ZerobusPersistentStream) Close() error {
 
 	err := persistentClose(ptr)
 	persistentFree(ptr) // Always free, even if close failed
+	// Free drops the native callback state; a late callback misses the lookup.
+	ackCallbacks.remove(st.ackKey)
+	st.ackKey = 0
 
 	return err
 }

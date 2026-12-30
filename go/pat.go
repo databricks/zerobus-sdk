@@ -98,20 +98,24 @@ func (s *ZerobusSdk) CreateStreamWithPersonalAccessToken(
 		}
 	}
 
+	// Register before the native create, so no ack can arrive unregistered.
+	ackKey := ackCallbacks.register(ackCallbackFromOptions(options))
 	ptr, err := sdkCreateStreamWithPersonalAccessToken(
 		s.ptr,
 		tableProps.TableName,
 		tableProps.DescriptorProto,
 		token,
 		options,
+		ackKey,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
 	runtime.KeepAlive(s)
 	if err != nil {
+		ackCallbacks.remove(ackKey)
 		return nil, err
 	}
 
-	stream := &ZerobusStream{ptr: ptr}
+	stream := &ZerobusStream{ptr: ptr, ackKey: ackKey}
 
 	// Set up finalizer for automatic cleanup
 	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
@@ -130,6 +134,7 @@ func sdkCreateStreamWithPersonalAccessToken(
 	descriptorProto []byte,
 	token string,
 	options *StreamConfigurationOptions,
+	ackKey uint64,
 ) (unsafe.Pointer, error) {
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
@@ -148,7 +153,7 @@ func sdkCreateStreamWithPersonalAccessToken(
 		descriptorLen = C.uintptr_t(len(descriptorProto))
 	}
 
-	cOpts := convertConfigToC(options, 0)
+	cOpts := convertConfigToC(options, ackKey)
 
 	cres := newCResult()
 	ptr := C.zerobus_sdk_create_stream_with_pat(
