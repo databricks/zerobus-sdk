@@ -1870,8 +1870,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
     /// <para>If the source imported any C Data batch (<see cref="ZerobusArrowStream.IngestCDataBatch"/>
     /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/>), even one whose ingest then failed,
-    /// every unacknowledged batch is first copied into SDK-owned buffers. A source without C Data
-    /// batches is replayed without a copy. The copy needs memory for the unacknowledged data and
+    /// every unacknowledged batch is first copied into SDK-owned buffers. A source that never imported
+    /// a C Data batch is replayed without a copy. The copy needs memory for the unacknowledged data and
     /// temporary IPC buffers, and more when batches share a dictionary. A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/>,
     /// sends nothing and keeps the source. <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> and
     /// <see cref="ZerobusArrowStream.GetUnackedBatches()"/> use the same IPC encoding and can fail the
@@ -1944,8 +1944,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
     /// <para>If the source imported any C Data batch (<see cref="ZerobusArrowStream.IngestCDataBatch"/>
     /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/>), even one whose ingest then failed,
-    /// every unacknowledged batch is first copied into SDK-owned buffers. A source without C Data
-    /// batches is replayed without a copy. The copy needs memory for the unacknowledged data and
+    /// every unacknowledged batch is first copied into SDK-owned buffers. A source that never imported
+    /// a C Data batch is replayed without a copy. The copy needs memory for the unacknowledged data and
     /// temporary IPC buffers, and more when batches share a dictionary. A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/>,
     /// sends nothing and keeps the source. <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> and
     /// <see cref="ZerobusArrowStream.GetUnackedBatches()"/> use the same IPC encoding and can fail the
