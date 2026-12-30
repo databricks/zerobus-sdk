@@ -310,6 +310,25 @@ func TestDictionaryHydrationWithNullDictionaryValues(t *testing.T) {
 	}
 }
 
+// A valid index that selects a null dictionary value is a null in a
+// non-nullable field once hydrated.
+func TestDictionaryNullValueRejectedForNonNullableField(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	values.Append("valid")
+	values.AppendNull()
+	indices := array.NewInt8Builder(mem)
+	indices.AppendValues([]int8{0, 1}, nil)
+	schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, buildTestArray(values), buildTestArray(indices), false)
+	defer batch.Release()
+	input := serializeRecords(t, schema, batch)
+	_, err := p.EncodeRecordBatch(batch)
+	assertInvalidIPCContains(t, err, "arrow protocol: ", `column 0 ("value") is non-nullable but has 1 nulls`)
+	_, err = p.EncodeIPC(input)
+	assertInvalidIPCContains(t, err, "arrow protocol: ", `column 0 ("value") is non-nullable but has 1 nulls`)
+}
+
 func TestDictionaryIndexWidths(t *testing.T) {
 	for _, test := range []struct {
 		name  string
