@@ -4,6 +4,11 @@
 
 ### New Features and Improvements
 
+- Add error values for use with `errors.Is`: `ErrClosed`,
+  `ErrPayloadTooLarge`, `ErrStreamStillActive`, `ErrOffsetExhausted`, and
+  `ErrInvalidArgument`. Use grpc-go `status.FromError` or `status.Code` to
+  inspect a server gRPC status through an SDK error.
+
 ### Bug Fixes
 
 - A stream open attempt that times out after its stream RPC started on a dedicated
@@ -20,7 +25,15 @@
 
 ### Breaking Changes
 
+- Invalid metadata headers are no longer retried. Stream payload limits, active
+  stream unacknowledged-record reads, exhausted offsets, and a close before an
+  offset is acknowledged now report non-retryable errors. Stop retrying these
+  errors unchanged. Fix the input or stream state before trying again.
+
 ### Deprecations
+
+- `(*Error).Retryable()` is deprecated. Use `zerobus.Retryable(err)`. The method
+  will be removed in v1.0.0.
 
 ### API Changes
 

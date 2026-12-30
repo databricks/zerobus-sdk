@@ -29,6 +29,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 
 	"github.com/databricks/zerobus-sdk/purego/examples/config"
@@ -67,6 +68,9 @@ func main() {
 	for i, rec := range records {
 		offset, err := stream.IngestRecordOffset([]byte(rec))
 		if err != nil {
+			if errors.Is(err, zerobus.ErrPayloadTooLarge) {
+				log.Fatalf("record %d exceeds the stream limit: %v", i+1, err)
+			}
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
 		log.Printf("Record %d queued with offset ID: %d", i+1, offset)

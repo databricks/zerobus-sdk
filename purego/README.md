@@ -355,15 +355,35 @@ Dynamic JSON follows protobuf JSON value rules:
 
 ## Error handling
 
-Operations return `*Error`. Use `Retryable(err)` to check retryability:
+Use `errors.Is` to check these error values:
+
+- `ErrClosed`: an operation was rejected because the stream or SDK was closed.
+- `ErrPayloadTooLarge`: a stream or unary request exceeds a configured limit.
+- `ErrStreamStillActive`: unacknowledged records were requested on an active stream.
+- `ErrOffsetExhausted`: the stream has no logical offsets left.
+- `ErrInvalidArgument`: SDK input validation failed, such as a missing table,
+  provider or descriptor, or an invalid header. A server `InvalidArgument`
+  status does not match this value.
+
+Use `zerobus.Retryable(err)` to check whether an error is retryable. If the
+server returned a gRPC status, `status.FromError(err)` and `status.Code(err)`
+from `google.golang.org/grpc/status` can read it through the error chain.
+Not all errors carry a gRPC status.
 
 ```go
-if _, err := stream.IngestRecordOffset(rec); err != nil {
-    if zerobus.Retryable(err) {
-        // retryable
-    } else {
-        // non-retryable
+for _, rec := range records {
+    if _, err := stream.IngestRecordOffset(rec); err != nil {
+        if errors.Is(err, zerobus.ErrPayloadTooLarge) {
+            log.Fatalf("record exceeds the stream limit: %v", err)
+        }
+        log.Fatalf("ingest (retryable=%t): %v", zerobus.Retryable(err), err)
     }
+}
+if err := stream.Flush(); err != nil {
+    if st, ok := status.FromError(err); ok {
+        log.Printf("server status: %s", st.Code())
+    }
+    log.Fatalf("flush (retryable=%t): %v", zerobus.Retryable(err), err)
 }
 ```
 
