@@ -203,12 +203,12 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	}
 	inputBytes, err := addInt64Saturating(int64(len(data)), expansion.extraBytes)
 	if err != nil {
-		return 0, invalidIPC(err)
+		return 0, invalidIPC(fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err))
 	}
 	if p.compression != CompressionNone {
 		inputBytes, err = addInt64Saturating(inputBytes, expansion.bufferEntries*compressedBufferEntryBytes)
 		if err != nil {
-			return 0, invalidIPC(err)
+			return 0, invalidIPC(fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err))
 		}
 	}
 	return p.admissionEstimate(inputBytes), nil
