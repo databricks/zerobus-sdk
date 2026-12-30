@@ -13,6 +13,8 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
 
 type flightFrameReader struct {
@@ -259,14 +261,15 @@ func TestFlightSharedViewsAreMeasured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every row references the same out-of-line buffer, so copying a chunk would
+	// duplicate it. Keeping the shared slice sends the buffer once, so the rows
+	// fit in a single frame.
 	frames, _, err := protocol.EncodeFlightData(payload, 0)
-	if err != nil || len(frames) < 2 {
-		t.Fatalf("frames=%d error=%v, want multiple frames", len(frames), err)
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("frames=%d error=%v, want one frame sharing the buffer", len(frames), err)
 	}
-	for _, frame := range frames {
-		if size := proto.Size(frame); size > TargetFlightDataBytes {
-			t.Fatalf("frame size=%d exceeds target", size)
-		}
+	if size := proto.Size(frames[0]); size > TargetFlightDataBytes {
+		t.Fatalf("frame size=%d exceeds target", size)
 	}
 }
 
@@ -348,6 +351,9 @@ func TestFlightDenseUnionFieldsAreRejectedAtCreation(t *testing.T) {
 	if err == nil || err.Error() != want {
 		t.Fatalf("New error = %v, want %q", err, want)
 	}
+	if stream.IsRetryable(err) {
+		t.Fatalf("New error %v is retryable", err)
+	}
 }
 
 func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
@@ -392,10 +398,7 @@ func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
 }
 
 func TestFlightOversizedSchemaIsAllowedAboveSplitTarget(t *testing.T) {
-	metadata := arrow.NewMetadata(
-		[]string{"padding"},
-		[]string{strings.Repeat("m", 3*1024*1024)},
-	)
+	metadata := arrow.NewMetadata([]string{"padding"}, []string{strings.Repeat("m", 3*1024*1024)})
 	schema := arrow.NewSchema([]arrow.Field{{
 		Name: "id", Type: arrow.PrimitiveTypes.Int32, Nullable: false,
 	}}, &metadata)

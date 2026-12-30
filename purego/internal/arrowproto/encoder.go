@@ -107,7 +107,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		return nil, fmt.Errorf("arrow protocol: schema is required")
 	}
 	if err := validateFlightSchemaTypes(schema); err != nil {
-		return nil, err
+		return nil, invalidIPC(err)
 	}
 	if _, err := compressionOption(options.Compression); err != nil {
 		return nil, err
@@ -154,7 +154,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	}
 	chunkRows, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
 	if err != nil {
-		return nil, err
+		return nil, invalidIPC(err)
 	}
 	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows)
 }

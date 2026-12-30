@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow/flight"
@@ -120,6 +121,7 @@ func ParseFlightAckMetadata(data []byte) (FlightAckMetadata, error) {
 // AckModelHooks parses Flight responses and resolves cumulative row counts with
 // the stream package's shared submitted-range validator.
 func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
+	var cache flightAckCache
 	return stream.AckModelHooks[*flight.PutResult]{
 		Classify: func(response *flight.PutResult) stream.ResponseClassification {
 			classified := stream.ResponseClassification{
@@ -129,10 +131,12 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 			if response == nil {
 				return classified
 			}
-			metadata, err := ParseFlightAckMetadata(response.GetAppMetadata())
+			metadata, err := cache.parse(response)
 			if err != nil {
-				// Resolve reports the exact parse error as a terminal acknowledgment.
-				return classified
+				// An unparsable ack is skipped, not terminal: the core drops an
+				// ignored response, and the records stay in flight until a later
+				// ack or recovery resolves them.
+				return stream.ResponseClassification{Status: stream.ResponseIgnore}
 			}
 			if metadata.IsStreamReady() && metadata.CloseStreamDurationMS != nil {
 				classified.HasAck = false
@@ -153,7 +157,7 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 					fmt.Errorf("arrow protocol: Flight ack PutResult is nil"),
 				)
 			}
-			metadata, err := ParseFlightAckMetadata(response.GetAppMetadata())
+			metadata, err := cache.parse(response)
 			if err != nil {
 				return stream.AckResolution{}, stream.NewInvalidAcknowledgmentError(err)
 			}
@@ -171,6 +175,25 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 	}
 }
 
+// flightAckCache memoizes the JSON parse of the most recent PutResult, which
+// Classify and Resolve would otherwise run twice per acknowledged batch.
+type flightAckCache struct {
+	mu       sync.Mutex
+	response *flight.PutResult
+	metadata FlightAckMetadata
+	err      error
+}
+
+func (c *flightAckCache) parse(response *flight.PutResult) (FlightAckMetadata, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if response != c.response {
+		c.response = response
+		c.metadata, c.err = ParseFlightAckMetadata(response.GetAppMetadata())
+	}
+	return c.metadata, c.err
+}
+
 func parseFlightJSONObject(kind string, data []byte) (map[string]json.RawMessage, error) {
 	prefix := "arrow protocol: Flight " + kind + " metadata"
 	if len(bytes.TrimSpace(data)) == 0 {
@@ -186,7 +209,6 @@ func parseFlightJSONObject(kind string, data []byte) (map[string]json.RawMessage
 	}
 
 	fields := make(map[string]json.RawMessage)
-	seen := make(map[string]struct{})
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -196,10 +218,9 @@ func parseFlightJSONObject(kind string, data []byte) (map[string]json.RawMessage
 		if !ok {
 			return nil, fmt.Errorf("%s field name is not a string", prefix)
 		}
-		if _, exists := seen[key]; exists {
+		if _, exists := fields[key]; exists {
 			return nil, fmt.Errorf("%s contains duplicate field %q", prefix, key)
 		}
-		seen[key] = struct{}{}
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("%s is not valid JSON", prefix)
