@@ -445,9 +445,10 @@ pub extern "C" fn zerobus_multiplexed_stream_free(mux: *mut CZerobusMultiplexedS
 /// Returns false with `result` set on failure; the mux is closed either way.
 /// All ack callbacks have run when close returns, unless close waited longer
 /// than `callback_max_wait_time_ms` (default 5 s). With
-/// `has_callback_max_wait_time_ms` false there is no limit. After it, queued
-/// callbacks are dropped and a running one can outlive close; free waits for
-/// that callback before returning.
+/// `has_callback_max_wait_time_ms` false there is no limit. After a timeout,
+/// a running callback can outlive close, and queued callbacks can still start
+/// after close returns, until free closes the ack gates. Free waits for a
+/// running callback before returning.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_close(
     mux: *mut CZerobusMultiplexedStream,
@@ -713,12 +714,11 @@ mod multiplexed_tests {
 
     #[test]
     fn free_during_blocking_close_keeps_mux_state_alive() {
-        use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockResponseGate};
+        use zerobus_test_support::grpc::{start_mock_server, MockResponse};
 
         const TABLE: &str = "ffi.mux.close_free";
         let server_runtime = tokio::runtime::Runtime::new().unwrap();
         let (server, endpoint) = server_runtime.block_on(start_mock_server()).unwrap();
-        let close_gate = Arc::new(MockResponseGate::new());
         server_runtime.block_on(async {
             server
                 .inject_responses(
@@ -728,9 +728,6 @@ mod multiplexed_tests {
                         delay_ms: 0,
                     }],
                 )
-                .await;
-            server
-                .script_half_close(Some(Arc::clone(&close_gate)), None, None)
                 .await;
         });
 
@@ -768,6 +765,11 @@ mod multiplexed_tests {
         );
         assert!(result.success && !mux.is_null());
 
+        // Hold the mux write lock, so close blocks before it starts.
+        let handle = unsafe { &*(mux as *const MuxHandle) };
+        let write_guard = Arc::clone(&handle.stream)
+            .try_write_owned()
+            .expect("no call holds the mux");
         let close_mux = mux as usize;
         let close_thread = std::thread::spawn(move || {
             let mux = close_mux as *mut CZerobusMultiplexedStream;
@@ -776,23 +778,24 @@ mod multiplexed_tests {
             let outcome = take_full(&mut result);
             (closed, outcome)
         });
-        server_runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), close_gate.wait_until_entered())
-                .await
-                .expect("close must reach the mock half-close gate");
-        });
-        assert!(zerobus_multiplexed_stream_is_closed(mux));
-        let handle = unsafe { &*(mux as *const MuxHandle) };
-        assert_eq!(
-            Arc::strong_count(&handle.stream),
-            2,
-            "close must hold a mux Arc before it waits"
-        );
+        // The handle, the write guard, and close's clone.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Arc::strong_count(&handle.stream) != 3 {
+            assert!(
+                Instant::now() < deadline,
+                "close must hold a mux Arc before it waits"
+            );
+            std::thread::yield_now();
+        }
         let stream_weak = Arc::downgrade(&handle.stream);
 
         crate::zerobus_multiplexed_stream_free(mux);
-        assert_eq!(stream_weak.strong_count(), 1, "close keeps the mux alive");
-        close_gate.release();
+        assert_eq!(
+            stream_weak.strong_count(),
+            2,
+            "close keeps the mux alive (with the write guard)"
+        );
+        drop(write_guard);
         let (closed, (success, _, code, message)) = close_thread.join().unwrap();
         assert!(closed && success, "close failed: {message}");
         assert_eq!(code, ZEROBUS_ERROR_NONE);

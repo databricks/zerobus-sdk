@@ -3521,9 +3521,10 @@ void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
  * Returns false with `result` set on failure; the mux is closed either way.
  * All ack callbacks have run when close returns, unless close waited longer
  * than `callback_max_wait_time_ms` (default 5 s). With
- * `has_callback_max_wait_time_ms` false there is no limit. After it, queued
- * callbacks are dropped and a running one can outlive close; free waits for
- * that callback before returning.
+ * `has_callback_max_wait_time_ms` false there is no limit. After a timeout,
+ * a running callback can outlive close, and queued callbacks can still start
+ * after close returns, until free closes the ack gates. Free waits for a
+ * running callback before returning.
  */
 bool zerobus_multiplexed_stream_close(struct CZerobusMultiplexedStream *mux,
                                       struct CResult *result);

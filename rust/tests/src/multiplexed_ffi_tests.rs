@@ -324,13 +324,6 @@ fn json_options_terminal() -> CStreamConfigurationOptions {
     options
 }
 
-fn lane_open() -> MockResponse {
-    MockResponse::CreateStream {
-        stream_id: "lane-0".into(),
-        delay_ms: 0,
-    }
-}
-
 fn ack(offset: i64) -> MockResponse {
     MockResponse::RecordAck {
         ack_up_to_offset: offset,
@@ -345,9 +338,12 @@ fn lane_error(status: Status) -> MockResponse {
     }
 }
 
-/// A lane that opens and then fails with `PermissionDenied` on its first record.
-fn failing_lane() -> Vec<MockResponse> {
-    vec![lane_open(), lane_error(Status::permission_denied("denied"))]
+/// Lane opens that all fail with `PermissionDenied`. Concurrent lane opens can
+/// read the same script index, so every entry is the failure.
+fn rejected_lanes(lanes: usize) -> Vec<MockResponse> {
+    (0..lanes)
+        .map(|_| lane_error(Status::permission_denied("denied")))
+        .collect()
 }
 
 /// One mux create call. A NULL `sdk`, a `None` table, and `None` options are
@@ -660,7 +656,7 @@ fn sync_create_failures_report_and_free_once() {
 
 /// The FFI frees the headers and ack `user_data` exactly once: on success
 /// only at free; at create when both ack callbacks are NULL;
-/// after a partial open, with no handle.
+/// after a failed open, with no handle.
 #[test]
 fn ffi_owned_user_data_is_freed_once() {
     // (a) Success with callbacks: nothing is freed until free. This create
@@ -710,15 +706,15 @@ fn ffi_owned_user_data_is_freed_once() {
     f.free();
     ack_log.assert_freed_once();
 
-    // (c) Partial open: one lane opens and shares both user_datas, the other
-    // is rejected. No handle; each is freed once.
+    // (c) Failed open: both lanes share both user_datas and are rejected. No
+    // handle; each is freed once.
     let (runtime, server, url) = start_server();
     let sdk = create_sdk(&url);
     let options = json_options_terminal();
     {
         let what = "sync headers";
         let table = "ffi.mux.partial_sync_headers";
-        runtime.block_on(server.inject_responses(table, failing_lane()));
+        runtime.block_on(server.inject_responses(table, rejected_lanes(2)));
         let (provider, ack_log) = (FreeCounter::leaked(), AckLog::leaked());
         let ack = MuxAck::owned(ack_log, true);
         let create = Create::new(sdk, table, 2).with(|c| {
