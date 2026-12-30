@@ -132,32 +132,6 @@ func TestOAuthRequiresWorkspaceIDAtStreamCreation(t *testing.T) {
 	}
 }
 
-func TestNewAndCustomHeaderStreamAcceptHostWithoutWorkspaceID(t *testing.T) {
-	clearProxyEnvironment(t)
-	endpoint := "https://single-label"
-	sdk, err := zerobus.New(endpoint, "")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if err := sdk.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	conn := dialEcho(t, &echoServer{streamID: "custom-host"})
-	sdk = zerobus.NewWithConn(conn, endpoint, "")
-	defer sdk.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders",
-		zerobus.NewStaticHeadersProvider(map[string]string{
-			"authorization": "Bearer test-token",
-		}), zerobus.WithJSON(), zerobus.WithWaitForReady())
-	if err != nil {
-		t.Fatalf("CreateStreamWithProvider: %v", err)
-	}
-	defer st.Close()
-}
-
 func clearProxyEnvironment(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{

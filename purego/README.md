@@ -87,12 +87,15 @@ The SDK uses proxy environment variables for gRPC and SDK-managed HTTP requests.
 It checks `grpc_proxy`, `GRPC_PROXY`, `https_proxy`, `HTTPS_PROXY`, `http_proxy`,
 then `HTTP_PROXY`. It checks bypass variables in this order:
 `no_grpc_proxy`, `NO_GRPC_PROXY`, `no_proxy`, then `NO_PROXY`. A `*` bypasses
-all hosts. Other entries match a host or its subdomains. See the
+all hosts. Other entries match a host or its subdomains. CIDR and port entries do
+not match. Proxy URLs must use `http://` or `https://`; a value without a scheme
+uses `http://`. `New` rejects proxy URLs with other schemes. An HTTP client passed
+to `WithHTTPClient` keeps its own proxy settings. See the
 [top-level proxy guide](../README.md#http-proxy-support).
 
 On an open stream, the SDK sends an HTTP/2 keepalive ping after 30 seconds
 without received traffic. It waits 10 seconds for a reply before it closes the
-connection. An HTTP client passed to `WithHTTPClient` keeps its proxy settings.
+connection.
 
 ## Producer id
 

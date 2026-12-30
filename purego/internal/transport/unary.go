@@ -25,19 +25,10 @@ const UnaryKeepaliveInterval = 30 * time.Second
 // before it closes the connection.
 const UnaryKeepaliveTimeout = 10 * time.Second
 
-// WithUnaryKeepalive configures PINGs on unary connections while a call is in
-// flight.
-func WithUnaryKeepalive() DialOption {
-	return withDefaultKeepalive()
-}
-
-// WithStreamKeepalive configures PINGs while a stream is open. The interval and
-// timeout match the Rust SDK's 30-second and 10-second keepalive defaults.
-func WithStreamKeepalive() DialOption {
-	return withDefaultKeepalive()
-}
-
-func withDefaultKeepalive() DialOption {
+// WithKeepalive configures PINGs while a stream is open or a unary call runs.
+// These values match the Rust unary keepalive settings; Rust streams send no
+// keepalive.
+func WithKeepalive() DialOption {
 	return WithGRPCDialOptions(grpc.WithKeepaliveParams(defaultKeepaliveParams()))
 }
 

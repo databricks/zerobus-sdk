@@ -135,7 +135,8 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // WithConnectionPerStream(false) shares one.
 //
 // gRPC and SDK-managed HTTP requests use proxy environment variables in gRPC's
-// precedence order. See the top-level README's HTTP Proxy Support section.
+// precedence order. An HTTP client passed with WithHTTPClient keeps its proxy
+// settings. See the top-level README's HTTP Proxy Support section.
 //
 // [connection URL table]: https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id
 func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
@@ -186,7 +187,7 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 		grpcOpts = append(grpcOpts, grpc.WithContextDialer(proxy.Dialer(proxyURL)))
 	}
 	dialOpts := []transport.DialOption{
-		transport.WithStreamKeepalive(),
+		transport.WithKeepalive(),
 		transport.WithGRPCDialOptions(grpcOpts...),
 	}
 	if cfg.tlsConfig != nil {
@@ -210,9 +211,8 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	}
 	sdk := newSDK(conn, authEndpoint, ucEndpoint, cfg)
 	sdk.dialConn = dialConn
-	unaryDialOpts := append(append([]transport.DialOption(nil), dialOpts...), transport.WithUnaryKeepalive())
 	sdk.dialUnaryConn = func() (*transport.Conn, error) {
-		return transport.Dial(target, unaryDialOpts...)
+		return transport.Dial(target, dialOpts...)
 	}
 	return sdk, nil
 }

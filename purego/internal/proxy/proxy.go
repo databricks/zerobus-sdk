@@ -208,6 +208,9 @@ func dialTunnel(ctx context.Context, proxyURL *url.URL, target string) (net.Conn
 		_ = conn.Close()
 		return nil, ctx.Err()
 	}
+	if reader.Buffered() == 0 {
+		return conn, nil
+	}
 	return &bufferedConn{Conn: conn, reader: reader}, nil
 }
 

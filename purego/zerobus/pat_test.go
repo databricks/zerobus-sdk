@@ -99,28 +99,53 @@ func TestCreateStreamWithPersonalAccessTokenSendsBearerToken(t *testing.T) {
 	}
 }
 
-func TestNewAndPATStreamAcceptHostWithoutWorkspaceID(t *testing.T) {
-	clearProxyEnvironment(t)
+func TestNewAndStreamsAcceptHostWithoutWorkspaceID(t *testing.T) {
 	endpoint := "https://single-label"
-	sdk, err := zerobus.New(endpoint, "")
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	tests := []struct {
+		name   string
+		create func(context.Context, *zerobus.SDK) (*zerobus.Stream, error)
+	}{
+		{
+			name: "custom headers",
+			create: func(ctx context.Context, sdk *zerobus.SDK) (*zerobus.Stream, error) {
+				provider := zerobus.NewStaticHeadersProvider(map[string]string{
+					"authorization": "Bearer test-token",
+				})
+				return sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+					zerobus.WithJSON(), zerobus.WithWaitForReady())
+			},
+		},
+		{
+			name: "personal access token",
+			create: func(ctx context.Context, sdk *zerobus.SDK) (*zerobus.Stream, error) {
+				return sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT,
+					zerobus.WithJSON(), zerobus.WithWaitForReady())
+			},
+		},
 	}
-	if err := sdk.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearProxyEnvironment(t)
+			sdk, err := zerobus.New(endpoint, "")
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if err := sdk.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
 
-	conn := dialEcho(t, &echoServer{streamID: "pat-host"})
-	sdk = zerobus.NewWithConn(conn, endpoint, "")
-	defer sdk.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	st, err := sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT,
-		zerobus.WithJSON(), zerobus.WithWaitForReady())
-	if err != nil {
-		t.Fatalf("CreateStreamWithPersonalAccessToken: %v", err)
+			conn := dialEcho(t, &echoServer{streamID: tc.name})
+			sdk = zerobus.NewWithConn(conn, endpoint, "")
+			defer sdk.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			st, err := tc.create(ctx, sdk)
+			if err != nil {
+				t.Fatalf("create stream: %v", err)
+			}
+			defer st.Close()
+		})
 	}
-	defer st.Close()
 }
 
 // A rejected PAT fails stream creation on the first attempt, because retrying

@@ -21,12 +21,7 @@ import (
 )
 
 func TestNewStreamThroughProxyResolvesAtProxy(t *testing.T) {
-	for _, name := range []string{
-		"grpc_proxy", "GRPC_PROXY", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
-		"no_grpc_proxy", "NO_GRPC_PROXY", "no_proxy", "NO_PROXY",
-	} {
-		t.Setenv(name, "")
-	}
+	clearProxyEnvironment(t)
 	certServer := httptest.NewTLSServer(http.NotFoundHandler())
 	cert := certServer.TLS.Certificates[0]
 	roots := x509.NewCertPool()

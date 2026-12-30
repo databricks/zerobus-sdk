@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -18,6 +19,32 @@ func clearProxyEnvironment(t *testing.T) {
 	t.Helper()
 	for _, name := range append(append([]string{}, proxyEnv...), noProxyEnv...) {
 		t.Setenv(name, "")
+	}
+}
+
+type roundTripperStub struct{}
+
+func (*roundTripperStub) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, nil
+}
+
+func TestDefaultHTTPClientReplacementRoundTripper(t *testing.T) {
+	oldDefault := http.DefaultTransport
+	oldTransport := defaultTransport
+	oldOnce := defaultTransportOnce
+	t.Cleanup(func() {
+		http.DefaultTransport = oldDefault
+		defaultTransport = oldTransport
+		defaultTransportOnce = oldOnce
+	})
+
+	replacement := &roundTripperStub{}
+	http.DefaultTransport = replacement
+	defaultTransport = nil
+	defaultTransportOnce = sync.Once{}
+
+	if got := DefaultHTTPClient(time.Second).Transport; got != replacement {
+		t.Errorf("transport = %T, want the replaced DefaultTransport", got)
 	}
 }
 
@@ -41,15 +68,18 @@ func TestFromEnvironmentUsesGRPCPrecedence(t *testing.T) {
 
 func TestEachProxyEnvironmentFallback(t *testing.T) {
 	clearProxyEnvironment(t)
-	for i := len(proxyEnv) - 1; i >= 0; i-- {
-		t.Setenv(proxyEnv[i], "http://"+proxyEnv[i]+".example:3128")
+	names := []string{
+		"grpc_proxy", "GRPC_PROXY", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
+	}
+	for i := len(names) - 1; i >= 0; i-- {
+		t.Setenv(names[i], "http://"+names[i]+".example:3128")
 		got, err := FromEnvironment("target.example")
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := proxyEnv[i] + ".example:3128"
+		want := names[i] + ".example:3128"
 		if got.Host != want {
-			t.Errorf("%s selected %q, want %q", proxyEnv[i], got.Host, want)
+			t.Errorf("%s selected %q, want %q", names[i], got.Host, want)
 		}
 	}
 }
@@ -57,15 +87,16 @@ func TestEachProxyEnvironmentFallback(t *testing.T) {
 func TestEachNoProxyEnvironmentFallback(t *testing.T) {
 	clearProxyEnvironment(t)
 	t.Setenv("grpc_proxy", "http://proxy.example:3128")
-	for i := len(noProxyEnv) - 1; i >= 0; i-- {
-		t.Setenv(noProxyEnv[i], fmt.Sprintf("target%d.example", i))
+	names := []string{"no_grpc_proxy", "NO_GRPC_PROXY", "no_proxy", "NO_PROXY"}
+	for i := len(names) - 1; i >= 0; i-- {
+		t.Setenv(names[i], fmt.Sprintf("target%d.example", i))
 		got, err := FromEnvironment(fmt.Sprintf("target%d.example", i))
 		if err != nil || got != nil {
-			t.Errorf("%s bypass = %v, %v; want nil, nil", noProxyEnv[i], got, err)
+			t.Errorf("%s bypass = %v, %v; want nil, nil", names[i], got, err)
 		}
 		got, err = FromEnvironment("target99.example")
 		if err != nil || got == nil {
-			t.Errorf("%s unmatched = %v, %v; want proxy", noProxyEnv[i], got, err)
+			t.Errorf("%s unmatched = %v, %v; want proxy", names[i], got, err)
 		}
 	}
 }
@@ -127,6 +158,9 @@ func TestInvalidProxyURLDoesNotExposeCredentials(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "proxy-user") || strings.Contains(err.Error(), "secret") {
 		t.Errorf("proxy error exposes credentials: %v", err)
+	}
+	if got, want := err.Error(), "invalid proxy URL in grpc_proxy"; got != want {
+		t.Errorf("proxy error = %q, want %q", got, want)
 	}
 }
 
@@ -357,14 +391,103 @@ func TestDialerConnectsThroughLocalProxy(t *testing.T) {
 	if request.host != "target.example:443" {
 		t.Errorf("request host = %q, want target.example:443", request.host)
 	}
-	if !strings.HasPrefix(request.auth, "Basic ") {
-		t.Errorf("Proxy-Authorization = %q, want Basic credentials", request.auth)
+	if got, want := request.auth, "Basic dXNlcjpzZWNyZXQ="; got != want {
+		t.Errorf("Proxy-Authorization = %q, want %q", got, want)
 	}
 	data := make([]byte, len("ready"))
-	if _, err := conn.Read(data); err != nil {
+	if _, err := io.ReadFull(conn, data); err != nil {
 		t.Fatalf("read tunneled data: %v", err)
 	}
 	if got := string(data); got != "ready" {
 		t.Errorf("tunneled data = %q, want ready", got)
+	}
+}
+
+func TestDialerReturnsRawConnWithoutBufferedData(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	proxyURL, err := url.Parse("http://" + listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		defer conn.Close()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			serverDone <- err
+			return
+		}
+		if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			serverDone <- err
+			return
+		}
+		_, err = io.Copy(io.Discard, conn)
+		serverDone <- err
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := Dialer(proxyURL)(ctx, "target.example:443")
+	if err != nil {
+		t.Fatalf("Dialer: %v", err)
+	}
+	if _, ok := conn.(*net.TCPConn); !ok {
+		_ = conn.Close()
+		t.Fatalf("connection type = %T, want *net.TCPConn", conn)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close connection: %v", err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatalf("proxy server: %v", err)
+	}
+}
+
+func TestDialerRejectsNon200Connect(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	proxyURL, err := url.Parse("http://" + listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			serverErr <- err
+			return
+		}
+		_, err = io.WriteString(conn,
+			"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+		serverErr <- err
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := Dialer(proxyURL)(ctx, "target.example:443")
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "407 Proxy Authentication Required") {
+		t.Fatalf("Dialer error = %v, want 407 proxy response", err)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatalf("proxy server: %v", err)
 	}
 }
