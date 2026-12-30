@@ -137,17 +137,32 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
     public async Task JsonMux_LaneFailureRetainsExactUnackedRecords()
     {
         await using var fixture = await MockServerFixture.StartAsync();
+        // The lane fails only after both submissions, so neither can race the failure.
+        var fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.MockServer.InjectResponses(TestTableName,
         [
             MockResponses.CreateStreamResponse("lane-0"),
-            MockResponses.ErrorResponse(StatusCode.PermissionDenied, "unused", 200),
+            new MockResponse
+            {
+                Type = MockResponseType.Error,
+                GrpcStatusCode = StatusCode.PermissionDenied,
+                GrpcMessage = "unused",
+                WaitForSignal = fail.Task,
+            },
         ]);
         using var sdk = CreateDefaultSdk(fixture);
         var options = new MultiplexedStreamOptions { Options = CreateDefaultOptions() };
         var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1, options);
         string[] records = ["{\"id\":0}", "{\"név\":\"Łódź 😀\"}", "{\"日本\":\"語\"}"];
-        stream.IngestRecord(records[0]);
-        stream.IngestRecords(records[1..]);
+        try
+        {
+            stream.IngestRecord(records[0]);
+            stream.IngestRecords(records[1..]);
+        }
+        finally
+        {
+            fail.TrySetResult();
+        }
         // The real failure shape of this scenario: the mock response ends the
         // lane's RPC, so the flush reports a closed stream, retryable, with the
         // mock's stop message and the transport's InternalError status.

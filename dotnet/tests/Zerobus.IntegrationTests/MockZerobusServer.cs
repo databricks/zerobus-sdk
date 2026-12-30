@@ -29,7 +29,7 @@ public sealed class MockResponse
     public long DurationSeconds { get; init; }
     public StatusCode? GrpcStatusCode { get; init; }
     public string? GrpcMessage { get; init; }
-    /// <summary>Holds a CreateStream or error response until the task completes.</summary>
+    /// <summary>Holds a CreateStream or error response (at open or after a record) until the task completes.</summary>
     public Task? WaitForSignal { get; init; }
 }
 
@@ -486,6 +486,9 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs));
                 }
+
+                if (mockResp.WaitForSignal is not null)
+                    await mockResp.WaitForSignal;
                 return (false, 1);
 
             case MockResponseType.CreateStream:

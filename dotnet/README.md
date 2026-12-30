@@ -109,12 +109,15 @@ stream's headers provider runs, including after an `await` in it, every blocking
 multiplexed call from it fails at once with a non-retryable `ZerobusException`
 (`BlockingInAckCallback`): the sync creates, ingest, batch ingest,
 `WaitForMessageId`, `Flush`, `Close`, `GetUnackedRecords` and `Dispose`. A rejected `Dispose` leaves the stream open.
-The SDK does not check the ordinary `IAckCallback` methods or a federated token
-supplier, but the same calls block there and must not be made.
+From an ordinary `IAckCallback` method, the same calls except `Dispose` fail
+with `BlockingInAckCallback` from the native library; do not call `Dispose`
+there. The SDK does not check a federated token supplier, but the same calls
+block there and must not be made.
 
 A failed sub-stream closes the mux for new ingests. `GetUnackedRecords()` closes
 the mux and returns a snapshot of records not acknowledged. Repeated reads return
-the same records; resend them once on a new stream. Include records from failed
+the same records; resend them once on a new stream. Records that reached the
+server before the failure can be written twice by the replay. Include records from failed
 ingest calls, which were not queued. `Close()` retains the handle for recovery;
 `Dispose()` closes and frees it; it logs a close error through `Trace`
 instead of throwing it, so call `Close()` first to check it. A separate `Flush`

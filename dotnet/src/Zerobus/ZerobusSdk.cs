@@ -1568,7 +1568,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <remarks>
     /// Beta: this API may change in a minor release. Ingest calls go round-robin across
     /// sub-streams. Records are ordered within a sub-stream, not across them.
-    /// Creation is all-or-nothing and can take up to one second longer than a single stream.
+    /// Creation is all-or-nothing. With more than one sub-stream, each open starts after its
+    /// own random delay of up to one second; that bound is on the start, not the total create time.
     /// With headers authentication, one provider serves all lanes and its calls are serialized;
     /// their time counts against each open timeout. Keep the provider fast and do not
     /// call the authenticated stream from the provider.

@@ -220,8 +220,8 @@ internal static partial class NativeInterop
     {
         // Small batches pin and stack-allocate like StreamIngestProtoRecords, so
         // the hot path allocates no managed wrapper and no native arrays. Large
-        // and empty batches keep the BatchBuffers path (an empty batch must pass
-        // a non-null pointer to the FFI).
+        // and empty batches use BatchBuffers, which the async batch path also
+        // needs, because its buffers must outlive this call.
         if (records.Length > 0 && records.Length <= StackAllocThresholdBytes / (IntPtr.Size + sizeof(nuint)))
             return MultiplexedIngestProtoRecordsSmall(mux, records);
         using var batch = BatchBuffers.Proto(records);

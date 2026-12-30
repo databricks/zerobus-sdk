@@ -21,7 +21,8 @@ namespace Databricks.Zerobus;
 /// observes the failure (<see cref="IsClosed"/> becomes true). Recover what was
 /// not acknowledged with <c>GetUnackedRecords()</c>, plus any batch whose ingest
 /// call failed, and send it on a new stream. Every call returns the same
-/// records, so send them once.
+/// records, so send them once. Records that reached the server before the
+/// failure can be written twice by the replay.
 /// </para>
 /// <para>
 /// All methods are thread-safe. <see cref="Close"/> keeps the native stream,
@@ -34,9 +35,11 @@ namespace Databricks.Zerobus;
 /// <c>GetUnackedRecords</c> and <see cref="Dispose"/>. The SDK checks the mux
 /// headers provider, including its async continuations, and rejects those calls with
 /// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>; a rejected call leaves the
-/// stream open. The SDK does not check the ordinary <see cref="IAckCallback"/>
-/// methods or a federated token supplier, but the same calls block there and must
-/// not be made. Call Close or Flush outside callbacks.
+/// stream open. From an ordinary <see cref="IAckCallback"/> method, the same calls
+/// except Dispose fail with <see cref="ZerobusErrorCode.BlockingInAckCallback"/>
+/// from the native library; do not call Dispose there. The SDK does not check a
+/// federated token supplier, but the same calls block there and must not be made.
+/// Call Close or Flush outside callbacks.
 /// </para>
 /// </remarks>
 public abstract class TypedZerobusMultiplexedStream : IDisposable

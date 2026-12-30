@@ -59,7 +59,7 @@ internal static class MultiplexedCallbackScope
 
     // The same message the FFI reports with ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK.
     internal const string BlockingMessage =
-        "Synchronous stream creates and recreates and blocking multiplexed stream calls cannot run inside a mux ack, headers, or async completion callback";
+        "Synchronous stream creates and recreates, and blocking multiplexed stream calls, cannot run inside an ack callback, the mux headers provider callback, or an async completion callback";
 
     internal static void ThrowIfInCallback()
     {

@@ -33,7 +33,11 @@ public class MultiplexedStreamTests
             var close = Task.Run(stream.Close);
             entered.Task.WaitAsync(TimeSpan.FromSeconds(5)).Wait();
 
-            Assert.That(stream.IsClosed(), Is.True);
+            // A watchdog turns a regression (IsClosed waiting for the close) into a
+            // failure instead of a hang.
+            var probe = Task.Run(stream.IsClosed);
+            Assert.That(probe.Wait(TimeSpan.FromSeconds(30)), Is.True, "IsClosed waited for the close");
+            Assert.That(probe.Result, Is.True);
             // IsClosed returned while the close was still running, so it waited
             // for nothing.
             Assert.That(close.IsCompleted, Is.False);
@@ -45,6 +49,7 @@ public class MultiplexedStreamTests
         }
         finally
         {
+            gate.TrySetResult();
             NativeInterop.MultiplexedCloseForTest = null;
             NativeInterop.MultiplexedIsClosedForTest = null;
             NativeInterop.MultiplexedFreeForTest = null;
@@ -69,6 +74,21 @@ public class MultiplexedStreamTests
             NativeInterop.MultiplexedIsClosedForTest = null;
             NativeInterop.MultiplexedCloseForTest = null;
             NativeInterop.MultiplexedFreeForTest = null;
+        }
+    }
+
+    // A managed rejection carries the FFI's ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK
+    // text, so a RawMessage matcher sees one string whichever layer rejects the call.
+    [Test]
+    public void BlockingRejection_UsesTheFfiMessage()
+    {
+        using (MultiplexedCallbackScope.Enter())
+        {
+            var ex = Assert.Throws<ZerobusException>(MultiplexedCallbackScope.ThrowIfInCallback);
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+            Assert.That(ex.IsRetryable, Is.False);
+            Assert.That(ex.RawMessage, Is.EqualTo(
+                "Synchronous stream creates and recreates, and blocking multiplexed stream calls, cannot run inside an ack callback, the mux headers provider callback, or an async completion callback"));
         }
     }
 
@@ -170,7 +190,9 @@ public class MultiplexedStreamTests
             var dispose = Task.Run(() => stream.Dispose());
             entered.Task.WaitAsync(TimeSpan.FromSeconds(5)).Wait();
 
-            Assert.That(stream.IsClosed(), Is.True);
+            var probe = Task.Run(stream.IsClosed);
+            Assert.That(probe.Wait(TimeSpan.FromSeconds(30)), Is.True, "IsClosed waited for the dispose");
+            Assert.That(probe.Result, Is.True);
             Assert.That(dispose.IsCompleted, Is.False);
 
             gate.TrySetResult();
@@ -180,6 +202,7 @@ public class MultiplexedStreamTests
         }
         finally
         {
+            gate.TrySetResult();
             NativeInterop.MultiplexedCloseForTest = null;
             NativeInterop.MultiplexedIsClosedForTest = null;
             NativeInterop.MultiplexedFreeForTest = null;
