@@ -153,6 +153,9 @@ func publicArrowCreate(t *testing.T, sdk *SDK, schema *arrow.Schema) *ArrowStrea
 func TestArrowStreamIngestFlushClose(t *testing.T) {
 	sdk, fake, schema := publicArrowSetup(t, true)
 	st := publicArrowCreate(t, sdk, schema)
+	if st.ID() == "" || st.ServerID() != "flight-stream" {
+		t.Fatalf("stream IDs = %q, %q", st.ID(), st.ServerID())
+	}
 	batch := publicArrowBatch(t, schema)
 	defer batch.Release()
 	for i := 0; i < 2; i++ {
