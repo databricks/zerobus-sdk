@@ -1,4 +1,5 @@
 #pragma warning disable ZEROBUS0001 // Internal implementation uses the deprecated untyped stream.
+using System.Diagnostics;
 using Databricks.Zerobus.Native;
 using Microsoft.Extensions.Logging;
 
@@ -1588,6 +1589,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     public JsonZerobusMultiplexedStream CreateJsonMultiplexedStream(
         TableProperties tableProperties, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options = null)
     {
+        // Only the sync creates are rejected from a mux callback; the async ones may
+        // start there.
+        MultiplexedCallbackScope.ThrowIfInCallback();
         var nativeOpts = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Json);
         var inner = new ZerobusMultiplexedStream();
         var stream = new JsonZerobusMultiplexedStream(inner);
@@ -1612,6 +1616,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     public ProtoZerobusMultiplexedStream CreateProtoMultiplexedStream(
         TableProperties tableProperties, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options = null)
     {
+        // Only the sync creates are rejected from a mux callback; the async ones may
+        // start there.
+        MultiplexedCallbackScope.ThrowIfInCallback();
         var nativeOpts = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Proto);
         var inner = new ZerobusMultiplexedStream();
         var stream = new ProtoZerobusMultiplexedStream(inner);
@@ -1623,7 +1630,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         TableProperties table, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options, RecordType type)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        MultiplexedCallbackScope.ThrowIfInCallback();
+        // The callback check lives only in the sync create factories: an async
+        // create may start inside a mux callback.
         ArgumentNullException.ThrowIfNull(table);
         ArgumentNullException.ThrowIfNull(table.TableName, nameof(table));
         // Unlike the ordinary creates, this one also rejects a table name that is
@@ -1663,6 +1671,150 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         inner.Initialize(ptr);
         GC.KeepAlive(this);
         GC.KeepAlive(table);
+    }
+
+    /// <summary>Creates a multiplexed JSON stream asynchronously (Beta).</summary>
+    /// <param name="tableProperties">The target table; a descriptor is not allowed.</param>
+    /// <param name="auth">Authentication for every sub-stream.</param>
+    /// <param name="streamCount">Number of sub-streams, from 1 to 64.</param>
+    /// <param name="options">Optional settings. The in-flight budget is shared across sub-streams.</param>
+    /// <param name="cancellationToken">Cancels the wait, not the native create. A stream delivered after cancellation is closed and freed.</param>
+    /// <exception cref="ArgumentException">A null or invalid argument, stream count, or option; the task faults with it.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
+    /// <exception cref="ZerobusException">The native create fails.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
+    public Task<JsonZerobusMultiplexedStream> CreateJsonMultiplexedStreamAsync(
+        TableProperties tableProperties, StreamAuth auth, int streamCount,
+        MultiplexedStreamOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        CStreamConfigurationOptions nativeOptions;
+        try
+        {
+            nativeOptions = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Json);
+        }
+        catch (ArgumentException error)
+        {
+            return Task.FromException<JsonZerobusMultiplexedStream>(error);
+        }
+        return CreateMultiplexedStreamAsync(tableProperties, auth, streamCount, options, nativeOptions,
+            inner => new JsonZerobusMultiplexedStream(inner), cancellationToken);
+    }
+
+    /// <summary>Creates a multiplexed Protocol Buffer stream asynchronously (Beta).</summary>
+    /// <param name="tableProperties">The target table and its non-empty descriptor.</param>
+    /// <param name="auth">Authentication for every sub-stream.</param>
+    /// <param name="streamCount">Number of sub-streams, from 1 to 64.</param>
+    /// <param name="options">Optional settings. The in-flight budget is shared across sub-streams.</param>
+    /// <param name="cancellationToken">Cancels the wait, not the native create. A stream delivered after cancellation is closed and freed.</param>
+    /// <exception cref="ArgumentException">A null or invalid argument, descriptor, stream count, or option; the task faults with it.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
+    /// <exception cref="ZerobusException">The native create fails.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
+    public Task<ProtoZerobusMultiplexedStream> CreateProtoMultiplexedStreamAsync(
+        TableProperties tableProperties, StreamAuth auth, int streamCount,
+        MultiplexedStreamOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        CStreamConfigurationOptions nativeOptions;
+        try
+        {
+            nativeOptions = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Proto);
+        }
+        catch (ArgumentException error)
+        {
+            return Task.FromException<ProtoZerobusMultiplexedStream>(error);
+        }
+        return CreateMultiplexedStreamAsync(tableProperties, auth, streamCount, options, nativeOptions,
+            inner => new ProtoZerobusMultiplexedStream(inner), cancellationToken);
+    }
+
+    private async Task<T> CreateMultiplexedStreamAsync<T>(
+        TableProperties table, StreamAuth auth, int streamCount,
+        MultiplexedStreamOptions? options, CStreamConfigurationOptions nativeOptions,
+        Func<ZerobusMultiplexedStream, T> wrap, CancellationToken cancellationToken)
+        where T : TypedZerobusMultiplexedStream
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var inner = new ZerobusMultiplexedStream();
+        var stream = wrap(inner);
+        Task<IntPtr> create;
+        try
+        {
+            create = CreateMultiplexedStreamCoreAsync(
+                table, auth, streamCount, ref nativeOptions, options?.AckCallback);
+        }
+        catch
+        {
+            GC.SuppressFinalize(inner);
+            throw;
+        }
+
+        IntPtr ptr;
+        try
+        {
+            ptr = await create.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The native create continues after the caller stops waiting.
+            _ = Task.Run(() => DisposeCanceledMultiplexedCreateAsync(create, inner));
+            throw;
+        }
+        inner.Initialize(ptr);
+        GC.KeepAlive(this);
+        GC.KeepAlive(table);
+        return stream;
+    }
+
+    private Task<IntPtr> CreateMultiplexedStreamCoreAsync(
+        TableProperties table, StreamAuth auth, int streamCount,
+        ref CStreamConfigurationOptions options, IMultiplexedAckCallback? callback)
+    {
+        // The lease keeps the native SDK alive until the native create completes,
+        // and rejects creates after Dispose.
+        var sdkPtr = AcquireCreate();
+        Task<IntPtr> create;
+        try
+        {
+            create = NativeInterop.SdkCreateMultiplexedStreamAsync(
+                sdkPtr, table.TableName, table.DescriptorProto.GetValueOrDefault().Span,
+                auth, streamCount, ref options, callback);
+        }
+        catch
+        {
+            ReleaseCreate();
+            throw;
+        }
+        return ReleaseSdkAfterCreateAsync(create, table);
+    }
+
+    private async Task<IntPtr> ReleaseSdkAfterCreateAsync(Task<IntPtr> create, TableProperties table)
+    {
+        try
+        {
+            var ptr = await create.ConfigureAwait(false);
+            GC.KeepAlive(table);
+            GC.KeepAlive(this);
+            return ptr;
+        }
+        finally { ReleaseCreate(); }
+    }
+
+    private static async Task DisposeCanceledMultiplexedCreateAsync(
+        Task<IntPtr> create, ZerobusMultiplexedStream inner)
+    {
+        IntPtr ptr;
+        try { ptr = await create.ConfigureAwait(false); }
+        catch { return; }
+        try
+        {
+            inner.Initialize(ptr);
+            inner.Dispose();
+        }
+        catch (Exception ex)
+        {
+            try { Trace.TraceError($"Zerobus: canceled multiplexed stream create cleanup failed: {ex}"); }
+            catch { /* A trace listener must not fault this cleanup task. */ }
+        }
     }
 
     /// <summary>
