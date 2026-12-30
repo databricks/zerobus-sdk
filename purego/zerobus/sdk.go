@@ -39,7 +39,10 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 // unary call. Implement it to plug in custom authentication with
 // CreateStreamWithProvider or NewUnaryClientWithProvider; the built-in OAuth
 // path (CreateStream, NewUnaryClient) provides one for you.
-// A user-agent value returned by a HeadersProvider is not sent.
+// A user-agent value returned by a HeadersProvider is not sent. Values for
+// keys ending in -bin (in any case) must use standard base64, padded or
+// unpadded, with no surrounding spaces. The SDK decodes them before sending.
+// Invalid base64 fails without retry.
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
 // the SDK waits for it. A unary client calls it before every attempt, so cache

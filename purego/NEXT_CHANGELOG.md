@@ -29,6 +29,15 @@
 
 ### Breaking Changes
 
+- A `HeadersProvider` value for a `-bin` key is now decoded from standard base64 (padded
+  or unpadded) before it is sent, so the server gets the original bytes. Before, the
+  base64 text itself was sent as the binary value. A value that is not valid base64 fails
+  stream creation, a stream reconnect, or the unary call with a non-retryable error
+  ([#1299](https://github.com/databricks/zerobus-sdk/issues/1299)). Migration:
+  base64-encode the value your provider returned to send the same bytes as before.
+  Trim surrounding spaces from it first: before, the SDK trimmed them from `-bin` values
+  too.
+
 ### Deprecations
 
 ### API Changes

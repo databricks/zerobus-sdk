@@ -21,6 +21,24 @@ failures raise immediately and do not generate a callback. ``close()`` waits at
 most ``callback_max_wait_time_ms`` (default 5000) for in-flight callbacks, so a
 callback per queued submission is not guaranteed if that budget expires.
 
+Callbacks run on SDK threads, so do not block them. From a callback, these sync
+calls raise ``NonRetriableException``, because they can wait: ingests, including
+``ingest_record_offset()`` (it can wait for queue space); ``wait_for_offset()``,
+``wait_for_ack()``, ``flush()``, ``close()``, ``get_unacked_records()`` and
+``get_unacked_batches()``; creating or recreating a stream or unary client, and
+unary ``ingest_record()`` and ``ingest_records()``. ``zerobus.get_token()``
+works, but it blocks the callback thread for the whole token request. While it
+waits, the stream's later callbacks wait too, and their acks queue up in memory
+with no limit (the stream's in-flight limit does not cap them). It also holds a
+runtime thread that the SDK's other streams use. To write records from a
+callback, hand them to the thread that owns the stream, for example through a
+``queue.Queue``. In async code, hand them to the event loop with
+``loop.call_soon_threadsafe()`` or ``asyncio.run_coroutine_threadsafe()``.
+Getters such as ``is_closed`` and ``stream_id`` work. ``ingest_record_nowait()``
+and ``ingest_records_nowait()`` also work, but they drop enqueue errors, and
+``flush()`` can return before they queue the record, so a record can be lost
+with no error.
+
 Example:
     >>> class MyCallback(AckCallback):
     ...     def on_ack(self, offset: int):
@@ -57,7 +75,8 @@ Args:
         A value other than RecordType.UNSPECIFIED must match that inferred format, else
         stream creation raises ValueError. Default: RecordType.UNSPECIFIED
     max_inflight_records: Maximum number of records that can be sent to the
-        server before waiting for acknowledgment. Default: 1000000. On 32-bit
+        server before waiting for acknowledgment. Default: 1000000. Minimum 1:
+        0 makes stream creation raise a non-retryable error. On 32-bit
         targets, a value above 268,435,455 makes stream creation raise a
         non-retryable error. On any target, so does a value whose memory
         cannot be reserved. On Linux, the OS can still kill the process
@@ -92,7 +111,7 @@ Args:
         Reconnects still follow recovery and recovery_retries. Default: None
     server_lack_of_ack_timeout_ms: The number of ms in which, if we do not
         receive an acknowledgement, the server is considered unresponsive.
-        Default: 60000
+        Default: 60000. Minimum 1: 0 makes stream creation raise a non-retryable error.
     flush_timeout_ms: Timeout for flushing the stream in milliseconds.
         Default: 300000
     stream_paused_max_wait_time_ms: Maximum time in milliseconds to wait during
