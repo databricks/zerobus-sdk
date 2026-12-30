@@ -11,6 +11,10 @@
   after it; after a failure, `Close` does not wait, and some callbacks may not arrive.
   `StreamConfigurationOptions.CallbackMaxWaitTimeMs` sets how long `Close` waits for pending
   callbacks: nil uses the SDK default of 5000 ms, and `CallbackWaitForever` waits without a limit.
+  If a callback still runs when that wait ends, `Close` returns and the SDK frees the native stream
+  in the background once the callback returns. A callback that never returns keeps the native
+  stream allocated for the life of the process. A second `Close`, including one from a callback,
+  returns nil at once.
   Without an `AckCallback`, the new default changes nothing: before, non-nil options waited
   without a limit, but there were no callbacks to wait for.
 
@@ -22,6 +26,9 @@
   it frees it. Calls that start during or after `Close`, including an
   `AckCallback`'s Nowait calls, return a non-retryable closed-stream error instead
   of using the freed stream.
+- `Close` no longer hangs when an `AckCallback` blocks past `CallbackMaxWaitTimeMs`, or when
+  an `OnAck` calls `Close` while another goroutine is in `Close`. `ZerobusStream` and
+  `ZerobusPersistentStream` both get this fix.
 
 ### Documentation
 

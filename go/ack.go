@@ -68,10 +68,11 @@ func (a *RecordAck) Offset() (int64, error) {
 //
 // Flush can return before the last OnAck has run. Close waits for pending
 // callbacks, for up to StreamConfigurationOptions.CallbackMaxWaitTimeMs, so read
-// state that your callbacks update after Close returns. After a failure, Close
-// does not wait: some OnAck and OnError calls may not arrive, whatever
-// CallbackMaxWaitTimeMs is. Once Close returns, no new callback starts; one
-// already running may still finish.
+// state that your callbacks update after Close returns. If a callback still runs
+// then, Close returns, and the SDK frees the native stream once that callback
+// returns; if the callback never returns, the native stream is never freed. No
+// callback starts after Close returns. After a failure, Close does not wait, and
+// some OnAck and OnError calls may not arrive, whatever CallbackMaxWaitTimeMs is.
 //
 // Callbacks run on the SDK's shared background threads, not on the goroutine
 // that created the stream, so the implementation must be safe for concurrent
@@ -88,10 +89,8 @@ func (a *RecordAck) Offset() (int64, error) {
 // the stream without a flush, so its unacked records are lost, and it blocks
 // the SDK thread until calls that other goroutines are running on the stream
 // return (a Flush can take up to FlushTimeoutMs). If another goroutine is in
-// Close at the same time, the callback's Close waits until that Close stops
-// waiting for callbacks (CallbackMaxWaitTimeMs; forever with
-// CallbackWaitForever). Hand recovery work, such as a resend or a new
-// stream, to another goroutine.
+// Close at the same time, the callback's Close returns nil at once. Hand
+// recovery work, such as a resend or a new stream, to another goroutine.
 //
 // A panic in a callback is recovered and logged with its offset; later
 // callbacks still run.

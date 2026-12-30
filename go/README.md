@@ -1055,10 +1055,9 @@ from a callback. Do not call `Close()` from a callback:
 it frees the stream without a flush, so its unacked records are lost, and it
 blocks the SDK thread until calls that other goroutines are running on the
 stream return (a `Flush()` can take up to `FlushTimeoutMs`). If another
-goroutine is in `Close()` at the same time, the callback's `Close()` waits
-until that `Close()` stops waiting for callbacks (`CallbackMaxWaitTimeMs`;
-forever with `CallbackWaitForever`). Hand recovery work, such as a resend or a
-new stream, to another goroutine.
+goroutine is in `Close()` at the same time, the callback's `Close()` returns nil
+at once. Hand recovery work, such as a resend or a new stream, to another
+goroutine.
 
 A panic in a callback is recovered and logged with its offset.
 
@@ -1099,10 +1098,14 @@ log.Printf("acknowledged %d records", counter.acked.Load())
 `Close` waits for pending callbacks for up to `CallbackMaxWaitTimeMs`. Its
 default (nil) is 5000 ms. To wait without a limit, take the address of a
 variable: `forever := zerobus.CallbackWaitForever; options.CallbackMaxWaitTimeMs = &forever`.
-Once `Close` returns, no new callback starts. Call `Close` explicitly when you
-use a callback; do not rely on the finalizer. After the stream fails, `Close`
-does not wait, whatever `CallbackMaxWaitTimeMs` is: some `OnAck` and `OnError`
-calls may not arrive. Use the error from `Flush()` and `GetUnackedRecords()` as
+If a callback still runs when the wait ends, `Close` returns, and the SDK frees
+the native stream in the background once that callback returns. If the callback
+never returns, the native stream is never freed: a leak for the life of the
+process. No callback starts after `Close` returns. A second `Close`, including
+one from a callback, returns nil at once. Call `Close` explicitly when you use a
+callback; do not rely on the finalizer. After the stream fails, `Close` does not
+wait, whatever `CallbackMaxWaitTimeMs` is: some `OnAck` and `OnError` calls may
+not arrive. Use the error from `Flush()` and `GetUnackedRecords()` as
 the source of truth for which records failed. See
 [`examples/json/ack_callback/`](examples/json/ack_callback/).
 

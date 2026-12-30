@@ -127,8 +127,10 @@ For an `AckCallback` (`ack_registry.go`):
   or after the stream is freed; a lookup miss just returns, where a deleted
   `cgo.Handle` would panic across C.
 - The key is registered before the native create, removed on a failed create, and
-  removed in `Close()` after `streamFree`. The C trampolines convert it to and from
-  `void*`, so no Go pointer reaches C.
+  removed in `Close()` before the native free. Each entry counts its running
+  dispatches and closes at `Close()`: no callback starts after `Close()` returns,
+  and the native free runs in the background if a callback still runs. The C
+  trampolines convert it to and from `void*`, so no Go pointer reaches C.
 - The `//export` shims `goAckOnAck`/`goAckOnError` only convert arguments; the
   pure-Go `dispatchAck`/`dispatchError` (`ack_registry.go`, testable without cgo)
   do the lookup and recover panics: one unwinding into Rust aborts the process.
