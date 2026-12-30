@@ -35,8 +35,10 @@ const (
 	DefaultMaxBufferedPayloadBytes = 64 * 1024 * 1024
 	// DefaultMaxBatchRecords bounds per-batch allocation.
 	DefaultMaxBatchRecords = 100_000
-	// DefaultCallbackTeardownTimeout bounds callback shutdown.
-	DefaultCallbackTeardownTimeout = 5 * time.Second
+	// DefaultCallbackMaxWait is how long Close waits for callbacks by default.
+	DefaultCallbackMaxWait = 5 * time.Second
+	// CallbackWaitUnbounded makes Close wait for callbacks without a limit.
+	CallbackWaitUnbounded = time.Duration(math.MaxInt64)
 	// DefaultDrainTimeout bounds graceful shutdown.
 	DefaultDrainTimeout = 500 * time.Millisecond
 )
@@ -122,8 +124,10 @@ type Config struct {
 	// MaxBufferedPayloadBytes caps estimated encoded memory retained by queued
 	// and in-flight payloads, including per-record and request-object overhead.
 	MaxBufferedPayloadBytes int64
-	// CallbackTeardownTimeout bounds asynchronous callback worker teardown.
-	CallbackTeardownTimeout time.Duration
+	// CallbackMaxWait bounds how long Close waits for queued and running
+	// callbacks. Nil means DefaultCallbackMaxWait, zero means Close does not
+	// wait, and CallbackWaitUnbounded means Close waits without a limit.
+	CallbackMaxWait *time.Duration
 	// StreamPausedMaxWait caps how long the client honors a server-requested
 	// pause before reconnecting: the wait is min(StreamPausedMaxWait, server
 	// duration). Nil means no client cap (wait the full server-requested
@@ -134,6 +138,7 @@ type Config struct {
 
 // DefaultConfig returns a Config with SDK-standard defaults.
 func DefaultConfig() Config {
+	callbackMaxWait := DefaultCallbackMaxWait
 	return Config{
 		MaxInflight: DefaultMaxInflight,
 		// Recovery left as its zero value, RecoveryEnabled.
@@ -147,7 +152,7 @@ func DefaultConfig() Config {
 		MaxPayloadBytes:         DefaultMaxPayloadBytes,
 		MaxBatchRecords:         DefaultMaxBatchRecords,
 		MaxBufferedPayloadBytes: DefaultMaxBufferedPayloadBytes,
-		CallbackTeardownTimeout: DefaultCallbackTeardownTimeout,
+		CallbackMaxWait:         &callbackMaxWait,
 	}
 }
 
@@ -194,8 +199,9 @@ func sanitizeConfig(c Config) Config {
 	if c.MaxBufferedPayloadBytes <= 0 {
 		c.MaxBufferedPayloadBytes = DefaultMaxBufferedPayloadBytes
 	}
-	if c.CallbackTeardownTimeout <= 0 {
-		c.CallbackTeardownTimeout = DefaultCallbackTeardownTimeout
+	if c.CallbackMaxWait == nil || *c.CallbackMaxWait < 0 {
+		callbackMaxWait := DefaultCallbackMaxWait
+		c.CallbackMaxWait = &callbackMaxWait
 	}
 	return c
 }
@@ -353,6 +359,10 @@ type CoreStream[Req, Resp any] struct {
 
 	closeOnce sync.Once
 	closeErr  error
+	// callbackWaitOnce records the callback-wait deadline once, at the first
+	// Close or Terminate, so later waits share it instead of extending it.
+	callbackWaitOnce     sync.Once
+	callbackWaitDeadline time.Time
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
 }
@@ -390,6 +400,10 @@ func NewCoreStream[Req, Resp any](
 	if cfg.CreateRetries != nil {
 		createRetries := *cfg.CreateRetries
 		cfg.CreateRetries = &createRetries
+	}
+	if cfg.CallbackMaxWait != nil {
+		callbackMaxWait := *cfg.CallbackMaxWait
+		cfg.CallbackMaxWait = &callbackMaxWait
 	}
 	params.TableName = strings.TrimSpace(params.TableName)
 	if len(params.DescriptorProto) > 0 {
@@ -793,7 +807,9 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // boundary, then terminates the stream and releases its transport and buffer
 // resources. It is idempotent, blocks until lifecycle teardown completes, and
 // returns the same durability result to every caller.
-// AckCallback delivery is asynchronous and may finish after Close returns.
+// Close records the callback-wait deadline (see WaitCallbacks); the wait
+// itself is a separate step, so the transport can be released first. A
+// callback still running when that wait ends can outlive Close.
 //
 // If flush cannot complete within FlushTimeout, Close proceeds with teardown and
 // any remaining records are abandoned (retrievable via GetUnacked, or reported
@@ -815,6 +831,10 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
+		// Record the callback-wait deadline after teardown, so later waits
+		// wait until then, not from their own start, and the flush and
+		// teardown do not consume the callback budget.
+		cs.startCallbackWait()
 	})
 	return cs.closeErr
 }
@@ -827,7 +847,9 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 //
 // It is idempotent, blocks until lifecycle teardown completes, and shares its
 // once-guard with Close, so whichever call runs first decides the result both
-// report. It returns any terminal stream failure, nil otherwise.
+// report. Like Close, it then waits up to CallbackMaxWait for pending
+// AckCallback calls, until the deadline recorded at the first Close or
+// Terminate. It returns any terminal stream failure, nil otherwise.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.closeOnce.Do(func() {
 		cs.offsetMu.Lock()
@@ -838,8 +860,41 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
 		cs.closeErr = cs.terminalErr()
+		cs.startCallbackWait()
 	})
+	// Outside the once: a callback that calls Terminate while another
+	// Terminate waits here must not block behind that once.
+	cs.WaitCallbacks()
 	return cs.closeErr
+}
+
+// startCallbackWait records when the callback wait must end: at the end of
+// the first Close or Terminate teardown. Later waits wait only until then, so
+// repeated closes do not extend the total wait.
+func (cs *CoreStream[Req, Resp]) startCallbackWait() {
+	if *cs.cfg.CallbackMaxWait == CallbackWaitUnbounded {
+		return
+	}
+	cs.callbackWaitOnce.Do(func() {
+		cs.callbackWaitDeadline = time.Now().Add(*cs.cfg.CallbackMaxWait)
+	})
+}
+
+// WaitCallbacks waits for queued and running AckCallback calls, until the
+// deadline recorded at the first Close or Terminate. With
+// CallbackWaitUnbounded it waits without a limit. A call made from a callback
+// returns at once, because the worker cannot finish while it waits on itself.
+func (cs *CoreStream[Req, Resp]) WaitCallbacks() {
+	if *cs.cfg.CallbackMaxWait == CallbackWaitUnbounded {
+		cs.dispatcher.wait(CallbackWaitUnbounded)
+		return
+	}
+	cs.startCallbackWait()
+	remaining := time.Until(cs.callbackWaitDeadline)
+	if remaining < 0 {
+		remaining = 0
+	}
+	cs.dispatcher.wait(remaining)
 }
 
 // IsClosed reports whether the stream has been closed or failed terminally.

@@ -98,8 +98,18 @@ func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 
 // Close flushes queued records, tears down the stream, and releases resources.
 // It is idempotent.
+//
+// After the flush, Close waits up to WithCallbackMaxWait (5 seconds by
+// default) for queued and running AckCallback calls. The whole call is bounded
+// by FlushTimeout, plus teardown, plus that wait. A callback still running
+// when the wait ends can outlive Close. A Close called from a callback does
+// not wait for the callback it runs in. Repeated Close calls share one wait:
+// its deadline is set at the first Close.
 func (s *Stream) Close() error {
 	err := errors.Join(s.core.Close(), s.closeStreamConn())
+	// The connection is released before the wait: callbacks do not use it, so
+	// a slow callback must not keep it open.
+	s.core.WaitCallbacks()
 	if s.sdk != nil {
 		s.sdk.forget(s)
 	}

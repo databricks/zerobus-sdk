@@ -1,9 +1,13 @@
 package stream
 
 import (
+	"bytes"
 	"log/slog"
 	"math"
+	"runtime"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,6 +28,8 @@ type callbackDispatcher struct {
 	callback AckCallback
 	logger   *slog.Logger
 	streamID string
+	// workerID is the goroutine that runs callbacks, set when run starts.
+	workerID atomic.Uint64
 	mu       sync.Mutex
 	cond     *sync.Cond
 	queue    []callbackRange
@@ -50,6 +56,7 @@ func newCallbackDispatcher(callback AckCallback, logger *slog.Logger, streamID s
 
 func (d *callbackDispatcher) run() {
 	defer close(d.done)
+	d.workerID.Store(goroutineID())
 	for {
 		d.mu.Lock()
 		for len(d.queue) == 0 && !d.closed {
@@ -123,9 +130,9 @@ func (d *callbackDispatcher) enqueueErrors(first, last int64, err error) {
 	d.cond.Signal()
 }
 
-// shutdown closes the queue and briefly waits for the worker.
-// The stream must publish done before calling shutdown.
-func (d *callbackDispatcher) shutdown(timeout time.Duration) {
+// close stops accepting callbacks. The worker delivers what is already queued
+// and then exits. The stream must publish done before calling close.
+func (d *callbackDispatcher) close() {
 	if d == nil {
 		return
 	}
@@ -135,7 +142,17 @@ func (d *callbackDispatcher) shutdown(timeout time.Duration) {
 		d.mu.Unlock()
 		d.cond.Broadcast()
 	})
-	if timeout <= 0 {
+}
+
+// wait blocks until the worker exits or timeout elapses. Zero returns at once,
+// and CallbackWaitUnbounded waits without a limit. A call made from a callback
+// returns at once, because the worker cannot finish while it waits on itself.
+func (d *callbackDispatcher) wait(timeout time.Duration) {
+	if d == nil || timeout <= 0 || d.workerID.Load() == goroutineID() {
+		return
+	}
+	if timeout == CallbackWaitUnbounded {
+		<-d.done
 		return
 	}
 	timer := time.NewTimer(timeout)
@@ -144,4 +161,17 @@ func (d *callbackDispatcher) shutdown(timeout time.Duration) {
 	case <-d.done:
 	case <-timer.C:
 	}
+}
+
+// goroutineID returns the calling goroutine's ID from its stack header. It runs
+// only on Close and on worker start, never on a per-record path.
+func goroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	header := bytes.TrimPrefix(buf[:n], []byte("goroutine "))
+	if i := bytes.IndexByte(header, ' '); i >= 0 {
+		header = header[:i]
+	}
+	id, _ := strconv.ParseUint(string(header), 10, 64)
+	return id
 }

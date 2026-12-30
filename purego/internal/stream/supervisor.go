@@ -35,7 +35,7 @@ func (cs *CoreStream[Req, Resp]) supervise(lifecycleCtx, firstOpenCtx context.Co
 		}
 		// Publish completion before waiting for callbacks.
 		close(cs.done)
-		cs.dispatcher.shutdown(cs.cfg.CallbackTeardownTimeout)
+		cs.dispatcher.close()
 	}()
 
 	var err error

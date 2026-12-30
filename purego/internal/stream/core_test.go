@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2333,7 +2334,8 @@ func TestCallbackDispatcherDoesNotDropLargeAckRange(t *testing.T) {
 	cb := &recordingCallback{}
 	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(0, 2047)
-	dispatcher.shutdown(time.Second)
+	dispatcher.close()
+	dispatcher.wait(time.Second)
 
 	offsets := cb.ackOffsets()
 	if len(offsets) != 2048 {
@@ -2360,7 +2362,8 @@ func TestCallbackDispatcherRecoversPanicAndContinues(t *testing.T) {
 	}
 	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(0, 1)
-	dispatcher.shutdown(time.Second)
+	dispatcher.close()
+	dispatcher.wait(time.Second)
 
 	select {
 	case <-panicPath:
@@ -2374,6 +2377,41 @@ func TestCallbackDispatcherRecoversPanicAndContinues(t *testing.T) {
 		}
 	default:
 		t.Fatal("callback after panic was not delivered")
+	}
+}
+
+func TestCallbackDispatcherWaitIsBounded(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	cb := &callbackFuncs{
+		onAck: func(int64) {
+			close(entered)
+			<-release
+		},
+	}
+	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
+	dispatcher.enqueueAcks(0, 0)
+	<-entered
+
+	var releaseOnce sync.Once
+	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCallback()
+	shutdownDone := make(chan struct{})
+	go func() {
+		dispatcher.close()
+		dispatcher.wait(20 * time.Millisecond)
+		close(shutdownDone)
+	}()
+	select {
+	case <-shutdownDone:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("wait did not honor its timeout")
+	}
+	releaseCallback()
+	select {
+	case <-dispatcher.done:
+	case <-time.After(time.Second):
+		t.Fatal("dispatcher did not finish after callback returned")
 	}
 }
 
@@ -3141,7 +3179,8 @@ func TestCallbackDispatcherDoesNotCoalescePastMaxOffset(t *testing.T) {
 	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(math.MaxInt64, math.MaxInt64)
 	dispatcher.enqueueAcks(math.MinInt64, math.MinInt64)
-	dispatcher.shutdown(time.Second)
+	dispatcher.close()
+	dispatcher.wait(time.Second)
 
 	if got := cb.ackOffsets(); !slices.Equal(got, []int64{math.MaxInt64, math.MinInt64}) {
 		t.Fatalf("callback offsets = %v", got)
@@ -3446,3 +3485,235 @@ func TestCoreStreamLogsServerReconnect(t *testing.T) {
 		t.Fatalf("logs = %q", logs.String())
 	}
 }
+
+// goroutineID parses the runtime's stack header. A parse failure returning 0
+// for every goroutine would silently disable the callback wait, so the IDs
+// must be real and distinct per goroutine.
+func TestGoroutineIDIsUniquePerGoroutine(t *testing.T) {
+	main := goroutineID()
+	if main == 0 {
+		t.Fatal("goroutineID() = 0 on the test goroutine, want its real ID")
+	}
+	other := make(chan uint64, 1)
+	go func() { other <- goroutineID() }()
+	if got := <-other; got == 0 || got == main {
+		t.Fatalf("goroutineID() = %d on a second goroutine, main = %d; want distinct non-zero IDs",
+			got, main)
+	}
+}
+
+func TestCoreStreamConfigCallbackMaxWaitDefaults(t *testing.T) {
+	if got := DefaultConfig().CallbackMaxWait; got == nil || *got != 5*time.Second {
+		t.Fatalf("default CallbackMaxWait = %v, want 5s", got)
+	}
+	if got := sanitizeConfig(Config{}).CallbackMaxWait; got == nil || *got != 5*time.Second {
+		t.Fatalf("sanitized nil CallbackMaxWait = %v, want 5s", got)
+	}
+	negative := -time.Second
+	if got := sanitizeConfig(Config{CallbackMaxWait: &negative}).CallbackMaxWait; got == nil || *got != 5*time.Second {
+		t.Fatalf("sanitized negative CallbackMaxWait = %v, want 5s", got)
+	}
+	zero := time.Duration(0)
+	if got := sanitizeConfig(Config{CallbackMaxWait: &zero}).CallbackMaxWait; got == nil || *got != 0 {
+		t.Fatalf("sanitized zero CallbackMaxWait = %v, want 0 (no wait)", got)
+	}
+}
+
+func TestCoreStreamCloseWaitsForPendingCallbacks(t *testing.T) {
+	ctx := context.Background()
+	var delivered atomic.Int64
+	cb := &callbackFuncs{onAck: func(int64) { delivered.Add(1) }}
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), cb)
+	for range 3 {
+		if _, err := cs.Ingest(ctx, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 3 }, time.Second)
+	rpc.ack(2)
+	if err := cs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cs.WaitCallbacks()
+	if got := delivered.Load(); got != 3 {
+		t.Fatalf("callbacks delivered before Close returned = %d, want 3", got)
+	}
+}
+
+// blockingAckCallback blocks in OnAck until release is closed, and reports
+// when it has returned.
+type blockingAckCallback struct {
+	entered  chan struct{}
+	release  chan struct{}
+	returned atomic.Bool
+	once     sync.Once
+}
+
+func (c *blockingAckCallback) OnAck(int64) {
+	c.once.Do(func() { close(c.entered) })
+	<-c.release
+	c.returned.Store(true)
+}
+
+func (c *blockingAckCallback) OnError(int64, error) {}
+
+func newBlockingAckCallback() *blockingAckCallback {
+	return &blockingAckCallback{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+// startBlockedCallbackStream returns a stream whose single ack callback is
+// blocked, with Close still pending on the caller's side.
+func startBlockedCallbackStream(t *testing.T, maxWait time.Duration) (*testStream, *blockingAckCallback) {
+	t.Helper()
+	cfg := testConfig()
+	cfg.CallbackMaxWait = &maxWait
+	cb := newBlockingAckCallback()
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), cb)
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	rpc.ack(0)
+	<-cb.entered
+	return cs, cb
+}
+
+func TestCoreStreamCloseDoesNotWaitForBlockedCallbackWhenWaitIsBounded(t *testing.T) {
+	for _, maxWait := range []time.Duration{0, 20 * time.Millisecond} {
+		t.Run(maxWait.String(), func(t *testing.T) {
+			cs, cb := startBlockedCallbackStream(t, maxWait)
+			start := time.Now()
+			done := make(chan struct{})
+			go func() {
+				cs.Close()
+				cs.WaitCallbacks()
+				close(done)
+			}()
+			select {
+			case <-done:
+				// A positive wait must hold while the callback stays blocked:
+				// with the wait skipped, this returns in milliseconds.
+				if maxWait > 0 && time.Since(start) < maxWait {
+					t.Fatal("Close returned before the bounded callback wait ended")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Close waited for a blocked callback past its bounded wait")
+			}
+			if cb.returned.Load() {
+				t.Fatal("callback returned before it was released")
+			}
+			close(cb.release)
+		})
+	}
+}
+
+func TestCoreStreamCloseWaitsWithoutLimitWhenUnbounded(t *testing.T) {
+	cs, cb := startBlockedCallbackStream(t, CallbackWaitUnbounded)
+	done := make(chan error, 1)
+	go func() {
+		err := cs.Close()
+		cs.WaitCallbacks()
+		done <- err
+	}()
+	// The unbounded wait must hold while the callback stays blocked.
+	select {
+	case <-done:
+		t.Fatal("unbounded wait returned while the callback was blocked")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(cb.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after the callback was released")
+	}
+	if !cb.returned.Load() {
+		t.Fatal("Close returned before the unbounded wait for the callback ended")
+	}
+}
+
+// A second Close must not wait for callbacks again: both waits share the
+// deadline recorded at the first Close, so an explicit Close plus a deferred
+// Close never block twice.
+func TestCoreStreamSecondCloseSharesCallbackWaitDeadline(t *testing.T) {
+	cs, cb := startBlockedCallbackStream(t, 100*time.Millisecond)
+	first := make(chan struct{})
+	go func() {
+		cs.Close()
+		cs.WaitCallbacks()
+		close(first)
+	}()
+	select {
+	case <-first:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first Close did not return within its bounded wait")
+	}
+	if cb.returned.Load() {
+		t.Fatal("callback returned before it was released")
+	}
+	second := make(chan struct{})
+	go func() {
+		cs.WaitCallbacks()
+		close(second)
+	}()
+	select {
+	case <-second:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second Close waited for callbacks again past the shared deadline")
+	}
+	close(cb.release)
+}
+
+func TestCoreStreamCloseFromCallbackDoesNotDeadlock(t *testing.T) {
+	for _, maxWait := range []time.Duration{5 * time.Second, CallbackWaitUnbounded} {
+		t.Run(maxWait.String(), func(t *testing.T) {
+			cfg := testConfig()
+			cfg.CallbackMaxWait = &maxWait
+			rpc := newFakeRPC()
+			var cs *testStream
+			var callbackClose sync.Once
+			closeFromCallback := make(chan error, 2)
+			cb := &callbackFuncs{onAck: func(int64) {
+				callbackClose.Do(func() {
+					// The Close from inside the callback returns at once: the
+					// callback wait skips itself.
+					closeFromCallback <- cs.Close()
+					cs.WaitCallbacks()
+					closeFromCallback <- nil
+				})
+			}}
+			cs = newCoreForTest(testParams(), cfg, newFakeOpener(rpc), cb)
+			if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+			rpc.ack(0)
+			mainClose := make(chan error, 2)
+			go func() {
+				mainClose <- cs.Close()
+				cs.WaitCallbacks()
+				mainClose <- nil
+			}()
+			for _, ch := range []chan error{closeFromCallback, mainClose} {
+				for range 2 {
+					select {
+					case err := <-ch:
+						if err != nil {
+							t.Fatalf("Close: %v", err)
+						}
+					case <-time.After(5 * time.Second):
+						t.Fatal("Close deadlocked with a callback that also calls Close")
+					}
+				}
+			}
+		})
+	}
+}
+
+// RecordsInFlight keeps the never-acknowledged records of a terminal failure,
+// before and after Close, not only on an empty stream.

@@ -264,6 +264,27 @@ func WithRecoveryBackoff(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryBackoff = d }
 }
 
+// CallbackWaitUnbounded is passed to WithCallbackMaxWait to make Close wait for
+// pending AckCallback calls without a limit.
+const CallbackWaitUnbounded = stream.CallbackWaitUnbounded
+
+// WithCallbackMaxWait bounds how long Close waits for queued and running
+// AckCallback calls to return. The default is 5 seconds.
+// Zero makes Close return without waiting for callbacks. CallbackWaitUnbounded
+// makes Close wait without a limit. A negative duration makes CreateStream fail.
+//
+// A callback can outlive Close when this wait ends, and Go cannot stop a callback
+// that never returns. A callback may call Close; that call does not wait for the
+// callback it runs in.
+//
+// With CallbackWaitUnbounded, a callback that waits on a Close running on
+// another goroutine deadlocks: that Close waits for the callback in turn. The
+// same applies to a callback that waits on another stream whose callback
+// closes this stream.
+func WithCallbackMaxWait(d time.Duration) StreamOption {
+	return func(c *streamConfig) { c.cfg.CallbackMaxWait = &d }
+}
+
 // WithLackOfAckTimeout bounds how long records may remain in flight without an
 // acknowledgement before recovery starts. A non-positive value keeps the
 // default (60 seconds).

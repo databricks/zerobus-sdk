@@ -195,6 +195,8 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 // with a non-empty batch fail, and an IngestRecords call in flight returns
 // without a retry. Close does not wait for such a call, so its headers
 // provider can still run briefly after Close returns.
+// Each terminating stream waits up to WithCallbackMaxWait for its pending
+// AckCallback calls; the waits run in parallel.
 func (s *SDK) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -453,6 +455,9 @@ func validateStreamArgs(tableName string, sc streamConfig) error {
 		if err := proto.Unmarshal(sc.descriptor, &descriptorpb.DescriptorProto{}); err != nil {
 			return fmt.Errorf("WithProto descriptor is not a valid DescriptorProto: %w", err)
 		}
+	}
+	if d := sc.cfg.CallbackMaxWait; d != nil && *d < 0 {
+		return fmt.Errorf("WithCallbackMaxWait must be at least 0, got %v", *d)
 	}
 	return nil
 }
