@@ -289,6 +289,14 @@ public sealed class ArrowCDataBatchTests
         ("NullInNonNullableListItem", "column 0 child 0: non-nullable field 'item'", () => Batch(new ListArray(new ArrayData(
             new ListType(new Field("item", Int32Type.Default, false)), 1, 0, 0, [ArrowBuffer.Empty, Int32Offsets(0, 2)],
             [new Int32Array.Builder().Append(1).AppendNull().Build().Data]))), null),
+        // The array type allows nulls in 'a'; the schema the export sends does not.
+        ("NullInSchemaNonNullableStructChild", "column 0 child 0: non-nullable field 'a'", () => new RecordBatch(
+            SchemaOf(new Field("c", new StructType([new Field("a", Int32Type.Default, false)]), true)),
+            [new StructArray(new StructType([new Field("a", Int32Type.Default, true)]), 2,
+                [new Int32Array.Builder().Append(1).AppendNull().Build()], ArrowBuffer.Empty)], 2), null),
+        ("NullInNonNullableFixedSizeListItem", "column 0 child 0: non-nullable field 'item'", () => Batch(new FixedSizeListArray(
+            new ArrayData(new FixedSizeListType(new Field("item", Int32Type.Default, false), 2), 1, 0, 0, [ArrowBuffer.Empty],
+                [new Int32Array.Builder().Append(1).AppendNull().Build().Data]))), null),
         ("OffsetPlusLengthBeyondInt32", "column 0 buffer 1", () => Batch(Int64s(2, 0, int.MaxValue, Int64Buffers(17))), null),
         ("NegativeOffset", "column 0", () => Batch(Int64s(1, 0, -1, Int64Buffers(17))), null),
         ("UnsupportedSizeCheck", "column 0", () => Batch(new ListViewArray(new ArrayData(
@@ -419,6 +427,10 @@ public sealed class ArrowCDataBatchTests
         yield return Shape("NullChildUnderNullStruct", () => new StructArray(
             new StructType([new Field("a", Int32Type.Default, false)]), 2,
             [new Int32Array.Builder().Append(1).AppendNull().Build()], NativeBytes(0x01), nullCount: 1));
+        // Row 1 of the list is null, so its non-nullable items 2 and 3 may be null.
+        yield return Shape("NullItemsUnderNullFixedSizeList", () => new FixedSizeListArray(new ArrayData(
+            new FixedSizeListType(new Field("item", Int32Type.Default, false), 2), 2, 1, 0, [NativeBytes(0x01)],
+            [new Int32Array.Builder().Append(1).Append(2).AppendNull().AppendNull().Build().Data])));
         yield return Shape("FixedSizeList", () =>
         {
             var builder = new FixedSizeListArray.Builder(Int32Type.Default, 2);

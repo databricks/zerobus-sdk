@@ -1388,8 +1388,9 @@ one before it. Each non-null dictionary key must be at least 0 and less than the
 String values must be valid UTF-8, and no string offset may point inside a character. A
 non-nullable field must have no nulls, except in a struct or fixed-size list child under a null
 parent row. These checks make one pass over each offsets, dictionary-key and UTF-8 value buffer,
-and over the validity bitmap of each non-nullable field, per batch. C Data currently rejects unions, list views and binary/string views. Use `IngestBatch` for those types. A batch
-that fails a check throws, and it stays usable. A pre-export
+and over the validity bitmap of each non-nullable field, per batch. C Data currently rejects
+unions, list views and binary/string views. Use `IngestBatch` for those types. A batch that fails
+a check throws, and it stays usable. A pre-export
 `ZerobusException` has `Data[ZerobusArrowStream.CDataBatchUsableKey]`
 (`"Zerobus.CDataBatchUsable"`) set to `true` (Beta). Errors after export starts do not have this
 key. If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
@@ -1414,9 +1415,9 @@ C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
   may or may not be queued, so resending it can write it twice and skipping it can lose it.
 - A batch rejected before export stays usable: an empty batch, a schema that differs from the
   stream schema, a column type, length, ownership, size or layout (offsets, dictionary keys,
-  UTF-8, nulls in non-nullable fields) check (all `InvalidArgument`), or a recreate claim (`InvalidState`). If the SDK cannot
-  read the stream schema, it skips the schema check, and the native ingest rejects a mismatch
-  after export.
+  UTF-8, nulls in non-nullable fields) check (all `InvalidArgument`), or a recreate claim
+  (`InvalidState`). If the SDK cannot read the stream schema, it skips the schema check, and the
+  native ingest rejects a mismatch after export.
 - Any error after export starts consumes the batch, including an `InvalidArgument` from the native
   import.
 

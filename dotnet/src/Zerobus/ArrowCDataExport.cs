@@ -317,7 +317,8 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
                     throw InvalidLayout(path, $"non-nullable field '{field.Name}' has a null at index {row}");
             }
         }
-        if (data.DataType is not NestedType nested)
+        // Child nullability comes from the schema the export sends; the array's own type may differ.
+        if (field.DataType is not NestedType nested)
             return;
         long first = data.Offset + start, last = data.Offset + end;
         switch (nested)
