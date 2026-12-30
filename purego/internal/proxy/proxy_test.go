@@ -73,15 +73,47 @@ func TestEachNoProxyEnvironmentFallback(t *testing.T) {
 func TestFromEnvironmentUsesNoProxyPrecedence(t *testing.T) {
 	clearProxyEnvironment(t)
 	t.Setenv("grpc_proxy", "http://proxy.example:3128")
-	t.Setenv("no_grpc_proxy", "example.com")
+	t.Setenv("no_grpc_proxy", "other.example")
 	t.Setenv("NO_PROXY", "*")
 
 	proxyURL, err := FromEnvironment("service.example.com")
 	if err != nil {
 		t.Fatalf("FromEnvironment: %v", err)
 	}
-	if proxyURL != nil {
-		t.Errorf("FromEnvironment = %v, want direct connection", proxyURL)
+	if proxyURL == nil || proxyURL.Host != "proxy.example:3128" {
+		t.Errorf("FromEnvironment = %v, want proxy.example:3128", proxyURL)
+	}
+}
+
+func TestFromEnvironmentParsesSchemeLessProxy(t *testing.T) {
+	for _, value := range []string{"proxy.corp:3128", "10.0.0.1:3128"} {
+		t.Run(value, func(t *testing.T) {
+			clearProxyEnvironment(t)
+			t.Setenv("HTTPS_PROXY", value)
+
+			proxyURL, err := FromEnvironment("service.example.com")
+			if err != nil {
+				t.Fatalf("FromEnvironment: %v", err)
+			}
+			if got, want := proxyURL.String(), "http://"+value; got != want {
+				t.Errorf("proxy URL = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestFromEnvironmentBypassesLoopbackHosts(t *testing.T) {
+	clearProxyEnvironment(t)
+	t.Setenv("grpc_proxy", "invalid-proxy-value")
+	t.Setenv("no_grpc_proxy", "other.example")
+
+	for _, host := range []string{"localhost", "127.0.0.1", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			proxyURL, err := FromEnvironment(host)
+			if err != nil || proxyURL != nil {
+				t.Errorf("FromEnvironment(%q) = %v, %v; want nil, nil", host, proxyURL, err)
+			}
+		})
 	}
 }
 
@@ -160,7 +192,7 @@ func TestHTTPClientUsesLocalConnectProxy(t *testing.T) {
 			return
 		}
 		targetSeen <- request.Host
-		upstream, err := net.Dial("tcp", request.Host)
+		upstream, err := net.Dial("tcp", server.Listener.Addr().String())
 		if err != nil {
 			return
 		}
@@ -177,9 +209,11 @@ func TestHTTPClientUsesLocalConnectProxy(t *testing.T) {
 
 	serverTransport := server.Client().Transport.(*http.Transport).Clone()
 	serverTransport.Proxy = nil
+	serverTransport.TLSClientConfig.ServerName = "127.0.0.1"
 	client := ConfigureHTTPClient(&http.Client{Transport: serverTransport, Timeout: 5 * time.Second})
 	defer client.CloseIdleConnections()
-	response, err := client.Get(server.URL)
+	target := "https://service.example.com:" + strings.TrimPrefix(server.Listener.Addr().String(), "127.0.0.1:")
+	response, err := client.Get(target)
 	if err != nil {
 		t.Fatalf("HTTP GET through proxy: %v", err)
 	}
@@ -194,8 +228,13 @@ func TestHTTPClientUsesLocalConnectProxy(t *testing.T) {
 		t.Errorf("close response body: %v", err)
 	}
 	client.CloseIdleConnections()
-	if got, want := <-targetSeen, server.Listener.Addr().String(); got != want {
-		t.Errorf("CONNECT target = %q, want %q", got, want)
+	select {
+	case got := <-targetSeen:
+		if want := strings.TrimPrefix(target, "https://"); got != want {
+			t.Errorf("CONNECT target = %q, want %q", got, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("proxy received no CONNECT request")
 	}
 }
 

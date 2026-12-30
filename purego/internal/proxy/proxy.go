@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,23 +27,48 @@ var noProxyEnv = []string{
 // FromEnvironment returns the proxy for host, or nil when it must connect
 // directly. It follows gRPC's proxy and no-proxy environment variable order.
 func FromEnvironment(host string) (*url.URL, error) {
-	if matchesNoProxy(host, firstEnvironmentValue(noProxyEnv)) {
+	if isLoopbackHost(host) || matchesNoProxy(host, firstEnvironmentValue(noProxyEnv)) {
 		return nil, nil
 	}
-	value := firstEnvironmentValue(proxyEnv)
+	name, value := firstEnvironmentEntry(proxyEnv)
 	if value == "" {
 		return nil, nil
 	}
 
 	proxyURL, err := url.Parse(value)
 	if err != nil {
-		return nil, errors.New("invalid proxy URL")
+		if strings.Contains(value, "://") {
+			return nil, fmt.Errorf("invalid proxy URL in %s", name)
+		}
+		proxyURL, err = url.Parse("http://" + value)
+	} else if proxyURL.Scheme == "" || proxyURL.Hostname() == "" {
+		proxyURL, err = url.Parse("http://" + value)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy URL in %s", name)
 	}
 	proxyURL.Scheme = strings.ToLower(proxyURL.Scheme)
 	if (proxyURL.Scheme != "http" && proxyURL.Scheme != "https") || proxyURL.Hostname() == "" {
-		return nil, fmt.Errorf("proxy URL must use http or https and have a host")
+		return nil, fmt.Errorf("proxy URL in %s must use http or https and have a host", name)
 	}
 	return proxyURL, nil
+}
+
+func firstEnvironmentEntry(names []string) (name, value string) {
+	for _, name := range names {
+		if value := os.Getenv(name); value != "" {
+			return name, value
+		}
+	}
+	return "", ""
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // HTTPProxy returns the environment-selected proxy for an HTTP request.
