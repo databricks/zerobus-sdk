@@ -107,11 +107,13 @@ func NewConnectionSlot(conn *transport.Conn, dial func() (*transport.Conn, error
 	return &ConnectionSlot{conn: conn, dial: dial}
 }
 
-type ephemeralOpener = ConnectionSlot
+type ephemeralOpener struct {
+	*ConnectionSlot
+}
 
 // NewEphemeralOpener returns an opener backed by conn.
 func NewEphemeralOpener(conn *transport.Conn) *ephemeralOpener {
-	return NewConnectionSlot(conn, nil)
+	return &ephemeralOpener{ConnectionSlot: NewConnectionSlot(conn, nil)}
 }
 
 // Acquire returns the current connection and installs its RPC start observer.
@@ -143,7 +145,7 @@ func (o *ConnectionSlot) Acquire(p *StreamParams) (*transport.Conn, error) {
 	return conn, nil
 }
 
-func (o *ConnectionSlot) Open(ctx context.Context, p StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
 	conn, err := o.Acquire(&p)
 	if err != nil {
 		return nil, err
@@ -214,7 +216,7 @@ func NewProtoJSONStreamWithDial(
 	cfg Config,
 	callback AckCallback,
 ) (*CoreStream[encodedMsg, ephemeralResp], io.Closer, error) {
-	opener := &ephemeralOpener{conn: conn, dial: dial}
+	opener := &ephemeralOpener{ConnectionSlot: NewConnectionSlot(conn, dial)}
 	core, err := newProtoJSONStream(openingCtx, opener, params, cfg, callback)
 	if err != nil {
 		return nil, nil, err
