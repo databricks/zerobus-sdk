@@ -4,6 +4,10 @@
 
 ### New Features and Improvements
 
+- Add the Beta `ArrowStream` API behind the `zerobus_arrow` build tag. It
+  accepts Arrow record batches and IPC streams and supports replay of
+  unacknowledged rows.
+
 ### Bug Fixes
 
 - A stream open attempt that times out after its stream RPC started on a dedicated

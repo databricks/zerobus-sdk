@@ -55,6 +55,54 @@ Use per-record `WaitForOffset` only for low-volume strict confirmation flows.
 
 Use `IngestRecordOffsetContext` / `IngestRecordsOffsetContext` to bound admission wait time.
 
+## Arrow Flight (Beta)
+
+Build with `-tags zerobus_arrow` to use `CreateArrowStream`. The API uses
+arrow-go `*arrow.Schema` and `arrow.RecordBatch` types. It also accepts a
+standalone Arrow IPC stream with exactly one non-empty batch. The schema,
+including metadata, must match the stream schema.
+
+```go
+stream, err := sdk.CreateArrowStream(ctx, tableName, clientID, clientSecret,
+    schema, nil) // nil uses the default ArrowStreamOptions
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+for _, batch := range batches {
+    if _, err := stream.IngestBatchOffset(batch); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+```
+
+`IngestIPCOffset` accepts IPC bytes. Both methods return a logical batch offset.
+`WaitForOffset` waits for one offset. `Close` flushes and releases the stream;
+`Abort` stops without flushing. After terminal failure, close, or abort,
+`GetUnackedIPC` returns standalone IPC batches for replay. It keeps only the
+unacknowledged suffix of a partly acknowledged batch. Repeated calls return
+independent copies.
+
+The default is zstd IPC compression, 1,000 in-flight batches and a 64 MiB
+estimated buffer limit. The estimate includes space for recovery and can reject
+an input that would fit after encoding. Compressed IPC input can be rejected if
+its declared uncompressed bodies exceed the buffer limit. Top-level dictionary
+columns are hydrated before sending. Nested dictionaries, dictionary extension
+and null values, dictionary values wider than 64 bits, dense unions, and
+nested view fields are not supported. Some compressed dictionary inputs use a
+coarse admission estimate.
+
+Use `ArrowStreamOptions` for limits, recovery, timeouts and callbacks. Creation
+is asynchronous unless `WaitForReady` is set. Custom authentication uses
+`CreateArrowStreamWithProvider`. With both `zerobus_arrow` and `zerobus_pat`,
+`CreateArrowStreamWithPersonalAccessToken` is also available; PAT authentication
+is Private Preview and requires server-side enablement.
+
+See [the Arrow example](examples/arrow/batch/main.go).
+
 ## Multiple streams and connections
 
 Each stream gets its own gRPC connection by default, so concurrent streams do
@@ -165,8 +213,8 @@ the token, and the SDK never adds it to errors or logs. PAT authentication does
 not use the workspace URL, so the `ucEndpoint` passed to `New` may be an empty
 string when you create only PAT streams. OAuth streams (`CreateStream`) still
 need it, and so does `FetchProtoDescriptorFromUC`, which PAT authentication does
-not cover: it still needs OAuth client credentials. This SDK has no Arrow Flight
-ingestion, so PAT authentication applies to its proto and JSON streams.
+not cover: it still needs OAuth client credentials. Arrow PAT creation also
+requires the `zerobus_arrow` build tag.
 
 `NewPersonalAccessTokenHeadersProvider` returns the same provider for
 `CreateStreamWithProvider` and `NewUnaryClientWithProvider`; formatting it with
