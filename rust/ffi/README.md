@@ -486,7 +486,8 @@ when fields are appended.
 and federated auth. PAT is not supported for Arrow streams. With `eos`,
 `zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
 OAuth, and PAT (with `pat-auth`), but not federated auth.
-`zerobus_sdk_create_multiplexed_stream` accepts only headers provider auth.
+`zerobus_sdk_create_multiplexed_stream` accepts headers provider, OAuth, and
+federated auth; PAT is not supported.
 
 For OAuth, pass a schema-only Arrow IPC stream and batches encoded as Arrow IPC
 streams with one record batch each. The schema must match the target table.
@@ -721,7 +722,8 @@ stream and delays `free_user_data`; put a timeout inside the callback.
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
 `zerobus_sdk_create_stream_with_auth`, its `_async` variant,
-`zerobus_sdk_create_arrow_stream_with_auth`, or its `_async` variant. Its token
+`zerobus_sdk_create_arrow_stream_with_auth`, its `_async` variant, or
+`zerobus_sdk_create_multiplexed_stream`. Its token
 callback fills a zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the
 buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
@@ -1104,10 +1106,9 @@ zerobus_get_default_config(&opts);
 CStreamAuth auth;
 memset(&auth, 0, sizeof auth);
 auth.struct_size = sizeof(CStreamAuth);
-auth.kind = CStreamAuthKind_HEADERS_PROVIDER;
-auth.headers_callback = headers_callback;
-auth.user_data = headers_user_data;
-auth.free_user_data = free_headers_user_data;
+auth.kind = CStreamAuthKind_OAUTH;
+auth.client_id = client_id;
+auth.client_secret = client_secret;
 CZerobusMultiplexedStream *mux = zerobus_sdk_create_multiplexed_stream(
     sdk, "catalog.schema.table", descriptor, descriptor_len, &auth,
     /* stream_count */ 4, &opts,
@@ -1148,9 +1149,11 @@ zerobus_multiplexed_stream_free(mux);
   from a callback returns before that callback ends.
 - `CStreamAuth` selects the authentication. Zero it with `memset` (padding
   too), set `struct_size` to `sizeof(CStreamAuth)` and `kind`, then the fields
-  that kind uses. The mux create accepts only `CStreamAuthKind_HEADERS_PROVIDER`.
-  It rejects `CStreamAuthKind_OAUTH`, `CStreamAuthKind_PAT`, and
-  `CStreamAuthKind_FEDERATED` with `ZEROBUS_ERROR_INVALID_ARGUMENT`. For a
+  that kind uses. The mux create accepts `CStreamAuthKind_HEADERS_PROVIDER`,
+  `CStreamAuthKind_OAUTH`, and `CStreamAuthKind_FEDERATED`, with the same fields
+  and ownership as `zerobus_sdk_create_stream_with_auth`. See the authentication
+  table above for the fields. It rejects `CStreamAuthKind_PAT` with
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`. For a
   non-NULL `auth` with `struct_size` in range, the FFI owns `user_data` when
   `free_user_data` is set. It calls the hook once, even if an unknown field or
   auth kind fails validation. A NULL `auth`, or a size below the minimum or
@@ -1160,10 +1163,13 @@ zerobus_multiplexed_stream_free(mux);
 - The mux rejects `has_offset_id_seed` with
   `ZEROBUS_ERROR_INVALID_ARGUMENT`. The seed only applies to persistent
   streams.
-- One headers callback serves every sub-stream. The FFI serializes calls into it,
-  so a slow callback delays every sub-stream's open; keep it fast. Like ack
-  callbacks, it must not call `zerobus_multiplexed_stream_*` functions except
-  `_free`.
+- One auth callback serves every sub-stream. The FFI serializes calls into the
+  headers callback; with federated auth, every sub-stream shares one IdP token
+  callback and its lock, so its calls are serialized across sub-streams too. A
+  slow call counts against every sub-stream's open deadline, and a hung call
+  stops token refresh for the whole mux. With many sub-streams, a slow callback
+  can make late sub-streams time out and fail the whole create, so keep it
+  fast. Auth callbacks must not call `zerobus_multiplexed_stream_*` functions.
 - Arrow Flight multiplexing is not yet exposed through the C FFI.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
