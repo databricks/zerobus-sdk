@@ -282,7 +282,11 @@ class TestNonRetriableMapping(unittest.TestCase):
         cases = (
             ("single", lambda client: client.ingest_record(record), message),
             ("list", lambda client: client.ingest_records([{"name": "ok"}, record]), "record 1: " + message),
-            ("iterable", lambda client: client.ingest_records(iter([{"name": "ok"}, {}, record])), "record 2: " + message),
+            (
+                "iterable",
+                lambda client: client.ingest_records(iter([{"name": "ok"}, {}, record])),
+                "record 2: " + message,
+            ),
         )
 
         def check(error, expected):
