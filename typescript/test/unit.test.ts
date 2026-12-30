@@ -1126,9 +1126,10 @@ describe('Arrow Flight exports', () => {
 });
 
 describe('Arrow stream isClosed', () => {
-    // One gRPC message carrying a Flight PutResult whose app_metadata is the ready signal.
-    function readySignal(): Buffer {
-        const metadata = Buffer.from(JSON.stringify({ ack_up_to_offset: -1, ack_up_to_records: 0 }));
+    // One gRPC message carrying a Flight PutResult with this ack in its app_metadata.
+    // (-1, 0) is the ready signal.
+    function putResult(ackUpToOffset: number, ackUpToRecords: number): Buffer {
+        const metadata = Buffer.from(JSON.stringify({ ack_up_to_offset: ackUpToOffset, ack_up_to_records: ackUpToRecords }));
         const putResult = Buffer.concat([Buffer.from([0x0a, metadata.length]), metadata]);
         const frame = Buffer.alloc(5);
         frame.writeUInt32BE(putResult.length, 1);
@@ -1136,12 +1137,10 @@ describe('Arrow stream isClosed', () => {
     }
 
     it('reports true from the moment close() is called until it returns, and rejects later ingests', { timeout: 30_000 }, async () => {
-        // The Flight endpoint sends the ready signal, then keeps its response open until the
-        // test releases it, so close() stays in progress after the request is half-closed.
+        // The Flight endpoint sends the ready signal, then holds the ack of the first batch
+        // until the test releases it, so close() stays in progress while it flushes.
         let releaseResponse!: () => void;
         const responseReleased = new Promise<void>(resolve => { releaseResponse = resolve; });
-        let requestEnded!: () => void;
-        const halfClosed = new Promise<void>(resolve => { requestEnded = resolve; });
         const sessions = new Set<http2.ServerHttp2Session>();
         const flight = http2.createServer();
         flight.on('session', (session) => {
@@ -1151,12 +1150,12 @@ describe('Arrow stream isClosed', () => {
         flight.on('stream', (stream) => {
             stream.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
             stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '0' }));
-            stream.write(readySignal());
+            stream.write(putResult(-1, 0));
             stream.resume();
-            stream.on('end', () => {
-                requestEnded();
-                void responseReleased.then(() => stream.end());
+            void responseReleased.then(() => {
+                if (!stream.closed) stream.write(putResult(0, 1));
             });
+            stream.on('end', () => stream.end());
         });
         // Local OAuth endpoint with dummy credentials; no external service.
         const oauth = http.createServer((request, response) => {
@@ -1169,23 +1168,22 @@ describe('Arrow stream isClosed', () => {
         try {
             const sdk = new ZerobusSdk(endpoint, workspace);
             const stream = await sdk.createArrowStream(
-                { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32 }] },
+                { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32, nullable: false }] },
                 'test-client', 'test-secret', { recovery: false },
             );
             assert.strictEqual(stream.isClosed, false);
+            const batch = () => Buffer.from(arrow.tableToIPC(arrow.tableFromArrays({ value: Int32Array.of(1) }), 'stream'));
+            const offset = await stream.ingestBatch(batch());
 
             const closing = stream.close();
             // An early assertion failure must not leave this rejection unhandled.
             closing.catch(() => {});
             assert.strictEqual(stream.isClosed, true);
-            await assert.rejects(
-                stream.ingestBatch(Buffer.from(arrow.tableToIPC(arrow.tableFromArrays({ value: Int32Array.of(1) }), 'stream'))),
-                /Arrow stream has been closed/,
-            );
+            await assert.rejects(stream.ingestBatch(batch()), /Arrow stream has been closed/);
             await assert.rejects(stream.flush(), /Arrow stream has been closed/);
-            await halfClosed;
+            await assert.rejects(stream.waitForOffset(offset), /Arrow stream has been closed/);
             assert.strictEqual(stream.isClosed, true);
-            // The endpoint still holds its response, so close() must not have returned.
+            // The endpoint holds the batch's ack, so close() must not have returned.
             const pending = Symbol('pending');
             const state = await Promise.race([
                 closing.then(() => 'returned'),

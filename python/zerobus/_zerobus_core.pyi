@@ -1326,7 +1326,12 @@ class arrow:
 
         @property
         def is_closed(self) -> bool:
-            """Whether the stream is closed. A close that is in progress counts as closed."""
+            """Whether the stream is closed. A close that is in progress counts as closed.
+
+            After a cancelled ``close()`` (for example an ``asyncio.wait_for``
+            timeout), this may return ``False`` until the stream's teardown ends,
+            although ingests already fail. Await ``close()`` again to finish closing.
+            """
             ...
 
         @property

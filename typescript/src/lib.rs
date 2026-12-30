@@ -2522,6 +2522,8 @@ impl ZerobusArrowStream {
     ///
     /// The offset ID (bigint) assigned to this batch.
     ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
+    ///
     /// # Example
     ///
     /// ```typescript
@@ -2577,14 +2579,22 @@ impl ZerobusArrowStream {
     /// # Arguments
     ///
     /// * `offset_id` - The offset ID to wait for (returned by ingestBatch)
+    ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn wait_for_offset(&self, env: Env, offset_id: BigInt) -> Result<JsObject> {
         let offset = bigint_to_i64(offset_id)?;
 
         let stream = self.inner.clone();
+        // Read in the call, as `flush` does: a wait called after `close()` must
+        // not take the mutex before close does and hold it for the flush timeout.
+        let closing = self.closing.load(Ordering::Acquire);
 
         env.execute_tokio_future(
             async move {
+                if closing {
+                    return Err(napi::Error::from_reason("Arrow stream has been closed"));
+                }
                 let guard = stream.lock().await;
                 let stream_ref = guard
                     .as_ref()
@@ -2600,6 +2610,8 @@ impl ZerobusArrowStream {
     }
 
     /// Flushes all pending batches and waits for acknowledgments.
+    ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn flush(&self, env: Env) -> Result<JsObject> {
         let stream = self.inner.clone();

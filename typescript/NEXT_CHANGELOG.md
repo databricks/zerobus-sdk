@@ -52,7 +52,8 @@
 
 - `ZerobusArrowStream.isClosed` is now `true` from the moment `close()` is called.
   Before, it was `false` while `close()` or any other call on the stream ran. From
-  that moment, `ingestBatch()` and `flush()` reject with "Arrow stream has been closed"
+  that moment, `ingestBatch()`, `flush()` and `waitForOffset()` reject with
+  "Arrow stream has been closed"
   ([#1635](https://github.com/databricks/zerobus-sdk/issues/1635)).
 
 - A `getHeadersCallback` passed to `createStream()` that throws, rejects, or returns
