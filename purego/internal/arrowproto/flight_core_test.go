@@ -619,8 +619,9 @@ func TestFlightCoreRejectsUnusablePayloadLimit(t *testing.T) {
 	cfg := coreConfig()
 	cfg.MaxPayloadBytes = 128
 	_, err := NewFlightCore(context.Background(), &transport.Conn{}, stream.StreamParams{}, cfg, idSchema(nil), Options{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "MaxPayloadBytes must be at least 129") {
-		t.Fatalf("NewFlightCore = %v, want minimum limit", err)
+	if err == nil || !errors.Is(err, transport.ErrInvalidParams) ||
+		!strings.Contains(err.Error(), "MaxPayloadBytes must be at least 129") {
+		t.Fatalf("NewFlightCore = %v, want minimum limit error wrapping invalid parameters", err)
 	}
 }
 

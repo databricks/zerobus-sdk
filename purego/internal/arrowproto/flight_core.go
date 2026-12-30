@@ -26,7 +26,7 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 		return nil, fmt.Errorf("arrow protocol: Flight connection is required: %w", transport.ErrInvalidParams)
 	}
 	if cfg.MaxPayloadBytes > 0 && cfg.MaxPayloadBytes <= 128 {
-		return nil, fmt.Errorf("arrow protocol: MaxPayloadBytes must be at least 129")
+		return nil, fmt.Errorf("arrow protocol: MaxPayloadBytes must be at least 129: %w", transport.ErrInvalidParams)
 	}
 	options.MaxBufferedPayloadBytes = cfg.MaxBufferedPayloadBytes
 	protocol, err := New(schema, options)
