@@ -204,7 +204,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 // unmodified bytes. The returned payload keeps no reference to data. Top-level
 // dictionary columns are hydrated to their value types in the wire schema.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
-	expansion, err := preflightIPCExpansion(data, nil)
+	expansion, err := preflightIPCExpansion(data, nil, p.maxBodyBytes)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -563,7 +563,7 @@ func replayBound(payload *Payload) int64 {
 	if payload == nil {
 		return 0
 	}
-	expansion, err := preflightIPCExpansion(payload.ipcBytes, nil)
+	expansion, err := preflightIPCExpansion(payload.ipcBytes, nil, math.MaxInt64)
 	if err != nil {
 		return math.MaxInt64
 	}

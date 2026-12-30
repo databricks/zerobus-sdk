@@ -88,12 +88,8 @@ func (e *ipcExpansion) add(other ipcExpansion) error {
 }
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
-// materializing Arrow arrays.
-func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimits ...int64) (expansion ipcExpansion, err error) {
-	bodyLimit := int64(math.MaxInt64)
-	if len(bodyLimits) > 0 {
-		bodyLimit = bodyLimits[0]
-	}
+// materializing Arrow arrays. bodyLimit caps the dictionary offsets it decodes.
+func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (expansion ipcExpansion, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("arrow protocol: invalid IPC metadata: %v", recovered)

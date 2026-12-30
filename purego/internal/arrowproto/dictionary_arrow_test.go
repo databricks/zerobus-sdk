@@ -141,7 +141,7 @@ func TestDictionaryIPCNonNativeEndian(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expansion, err := preflightIPCExpansion(input, p.inputSchema)
+	expansion, err := preflightIPCExpansion(input, p.inputSchema, p.maxBodyBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 				t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
 			}
 			input := serializeRecords(t, schema, batch)
-			expansion, err := preflightIPCExpansion(input, p.inputSchema)
+			expansion, err := preflightIPCExpansion(input, p.inputSchema, p.maxBodyBytes)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -313,7 +313,12 @@ func decompressDictionaryOffsets(codec int8, data []byte, size int, bodyLimit in
 		decoded, err := io.ReadAll(io.LimitReader(lz4.NewReader(bytes.NewReader(data)), int64(size)+1))
 		return decoded, err == nil && len(decoded) == size
 	case 1:
-		decoder, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(uint64(bodyLimit)), zstd.WithDecodeAllCapLimit(true))
+		decoder, err := zstd.NewReader(
+			nil,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxMemory(uint64(bodyLimit)),
+			zstd.WithDecodeAllCapLimit(true),
+		)
 		if err != nil {
 			return nil, false
 		}
