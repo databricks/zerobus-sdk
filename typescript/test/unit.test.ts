@@ -44,6 +44,25 @@ const { AvroEncoder } = require('../avro');
 
 const descriptor = require('protobufjs/ext/descriptor');
 
+// Local test endpoints on 127.0.0.1, for the createRetries and Arrow isClosed tests.
+async function listen(server: net.Server): Promise<string> {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+            server.removeListener('error', reject);
+            const address = server.address();
+            assert.ok(address && typeof address !== 'string');
+            resolve(`http://127.0.0.1:${address.port}`);
+        });
+    });
+}
+
+async function closeServer(server: net.Server): Promise<void> {
+    return new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+    });
+}
+
 describe('ZerobusSdk', () => {
     describe('constructor', () => {
         it('should create SDK instance with valid endpoints', () => {
@@ -172,24 +191,6 @@ describe('ZerobusSdk', () => {
     });
 
     describe('createRetries first-open attempts', () => {
-        async function listen(server: net.Server): Promise<string> {
-            return new Promise((resolve, reject) => {
-                server.once('error', reject);
-                server.listen(0, '127.0.0.1', () => {
-                    server.removeListener('error', reject);
-                    const address = server.address();
-                    assert.ok(address && typeof address !== 'string');
-                    resolve(`http://127.0.0.1:${address.port}`);
-                });
-            });
-        }
-
-        async function close(server: net.Server): Promise<void> {
-            return new Promise((resolve, reject) => {
-                server.close((error) => error ? reject(error) : resolve());
-            });
-        }
-
         async function firstOpenAttempts(
             kind: 'json' | 'arrow' | 'pat',
             options: StreamConfigurationOptions & ArrowStreamConfigurationOptions,
@@ -271,9 +272,9 @@ describe('ZerobusSdk', () => {
                 }
                 return requests;
             } finally {
-                if (oauth?.listening) await close(oauth);
+                if (oauth?.listening) await closeServer(oauth);
                 for (const session of sessions) session.destroy();
-                await close(zerobus);
+                await closeServer(zerobus);
             }
         }
 
@@ -965,22 +966,6 @@ describe('Arrow Flight exports', () => {
 });
 
 describe('Arrow stream isClosed', () => {
-    function listen(server: net.Server): Promise<string> {
-        return new Promise((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(0, '127.0.0.1', () => {
-                server.removeListener('error', reject);
-                const address = server.address();
-                assert.ok(address && typeof address !== 'string');
-                resolve(`http://127.0.0.1:${address.port}`);
-            });
-        });
-    }
-
-    function stopListening(server: net.Server): Promise<void> {
-        return new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    }
-
     // One gRPC message carrying a Flight PutResult whose app_metadata is the ready signal.
     function readySignal(): Buffer {
         const metadata = Buffer.from(JSON.stringify({ ack_up_to_offset: -1, ack_up_to_records: 0 }));
@@ -1054,8 +1039,8 @@ describe('Arrow stream isClosed', () => {
         } finally {
             releaseResponse();
             for (const session of sessions) session.destroy();
-            await stopListening(flight);
-            await stopListening(oauth);
+            await closeServer(flight);
+            await closeServer(oauth);
         }
     });
 });

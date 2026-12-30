@@ -5,6 +5,7 @@ use prost::Message;
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
+use tokio::sync::RwLock;
 
 use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, EncodedRecord, OffsetId, StreamBuilder, ZerobusError,
@@ -16,7 +17,7 @@ use databricks_zerobus_ingest_sdk::{
 /// close holds it or waits for it, so it counts as closed. Never waits, so the
 /// getter answers at once while another call (such as `flush()`) runs.
 pub(crate) fn closed_or_closing<T>(
-    lock: &tokio::sync::RwLock<T>,
+    lock: &RwLock<T>,
     is_closed: impl FnOnce(&T) -> bool,
 ) -> bool {
     match lock.try_read() {
