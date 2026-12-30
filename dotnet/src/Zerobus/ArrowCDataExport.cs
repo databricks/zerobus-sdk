@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Reflection;
+using System.Text.Unicode;
 using Apache.Arrow;
 using Apache.Arrow.C;
 using Apache.Arrow.Memory;
@@ -148,8 +149,8 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
 
     // C Data carries no buffer sizes. Check each layout before the native importer derives sizes
     // from length and offset. The IPC encoder can split a batch at any row and a dictionary key can
-    // read any value, so check every offset and every valid key: one pass per buffer, which costs
-    // less than the encoder's own copy of the values.
+    // read any value, so check every offset, every valid key and the UTF-8 of string values: one
+    // pass per buffer, which costs less than the encoder's own copy of the values.
     private static void ValidateLayout(ArrayData data, string path)
     {
         if (data.Length < 0 || data.Offset < 0 || data.NullCount < -1 || data.NullCount > data.Length)
@@ -206,8 +207,13 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
                         // The IPC encoder slices values from the first to the last offset.
                         if (first < 0 || first > last)
                             throw InvalidLayout($"{path} buffer 1", "first offset must be non-negative and not greater than the last offset");
-                        RequireNonDecreasingOffsets(offsets, data.Offset, end, offsetSize, path);
                         RequireValues(data, last, path);
+                        var text = data.DataType.TypeId is ArrowTypeId.String or ArrowTypeId.LargeString
+                            ? data.Buffers[2].Span.Slice(0, (int)last)
+                            : default;
+                        RequireNonDecreasingOffsets(offsets, data.Offset, end, offsetSize, text, path);
+                        if (!text.IsEmpty && !Utf8.IsValid(text.Slice((int)first)))
+                            throw InvalidLayout($"{path} buffer 2", "string values are not valid UTF-8");
                         return;
                 }
             }
@@ -235,17 +241,27 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
     }
 
     // With the first and last offset checks, non-decreasing offsets keep every row inside the values.
+    // For a string, text holds the values up to the last offset, and no offset may point at a UTF-8
+    // continuation byte (0b10xxxxxx), or a row would start inside a character.
     private static void RequireNonDecreasingOffsets(
-        ReadOnlySpan<byte> offsets, long start, long end, int offsetSize, string path)
+        ReadOnlySpan<byte> offsets, long start, long end, int offsetSize, ReadOnlySpan<byte> text, string path)
     {
         var previous = ReadOffset(offsets, start, offsetSize);
+        RequireCharacterStart(text, previous, start, path);
         for (var i = start + 1; i <= end; i++)
         {
             var current = ReadOffset(offsets, i, offsetSize);
             if (current < previous)
                 throw InvalidLayout($"{path} buffer 1", $"offsets must not decrease; offset {i} is less than offset {i - 1}");
+            RequireCharacterStart(text, current, i, path);
             previous = current;
         }
+    }
+
+    private static void RequireCharacterStart(ReadOnlySpan<byte> text, long offset, long index, string path)
+    {
+        if (offset < text.Length && (text[(int)offset] & 0xC0) == 0x80)
+            throw InvalidLayout($"{path} buffer 1", $"offset {index} points inside a UTF-8 character");
     }
 
     // Each valid key must index the dictionary; a null key is never read.
@@ -259,13 +275,14 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
             throw InvalidLayout(path, "dictionary values are missing");
         long count = data.Dictionary.Length;
         var keys = data.Buffers[1].Span;
+        var signed = index.IsSigned;
         var validity = data.Buffers[0].IsEmpty || data.NullCount == 0 ? default : data.Buffers[0].Span;
         for (var i = (long)data.Offset; i < end; i++)
         {
             if (!validity.IsEmpty && (validity[(int)(i >> 3)] & (1 << (int)(i & 7))) == 0)
                 continue;
             var bytes = keys.Slice((int)(i * width), width);
-            var key = (width, index.IsSigned) switch
+            var key = (width, signed) switch
             {
                 (1, true) => (sbyte)bytes[0],
                 (1, false) => bytes[0],
