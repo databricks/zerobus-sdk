@@ -580,11 +580,12 @@
   multiplexed export gives a non-retryable `ZerobusException`
   (`InvalidArgument`) naming the export and the required FFI version. A
   blocking multiplexed call (a sync create, ingest, wait, flush, close,
-  `GetUnackedRecords` or `Dispose`) or a sync stream create from a mux headers
-  provider (also after an `await` in it), a mux ack callback or an
-  `IAckCallback` method fails at once with
-  `ZerobusErrorCode.BlockingInAckCallback`; a rejected `Dispose` leaves the
-  stream open. Multiplexed streams report no metrics in this Beta.
+  `GetUnackedRecords`, `Dispose` or `DisposeAsync`) or a sync stream create
+  from a mux headers provider (also after an `await` in it), a mux ack callback
+  or an `IAckCallback` method fails at once with
+  `ZerobusErrorCode.BlockingInAckCallback`; a rejected `Dispose` or
+  `DisposeAsync` leaves the stream open. Multiplexed streams report no metrics
+  in this Beta.
 - Added Beta `IMultiplexedAckCallback` with `OnAck` and `OnError`, and
   `MultiplexedStreamOptions.AckCallback`, to receive one message ID per
   acknowledged or failed multiplexed submission. IDs are unique only within

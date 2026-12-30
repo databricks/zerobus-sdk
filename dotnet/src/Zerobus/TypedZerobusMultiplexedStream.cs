@@ -185,13 +185,14 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
     /// <summary>Closes and frees the stream asynchronously.</summary>
     /// <remarks>
     /// Waits for pending async operations and the native close, with the same flush and
-    /// wait bounds as <see cref="Dispose"/>; freeing waits for a running ack callback.
+    /// wait bounds as <see cref="Dispose"/>. Freeing waits for a running ack callback.
     /// Close errors are logged through <see cref="System.Diagnostics.Trace"/>, not thrown.
     /// Do not call it from an SDK callback.
     /// </remarks>
     /// <exception cref="ZerobusException">
-    /// DisposeAsync was called from a mux headers provider or a mux ack callback
+    /// DisposeAsync was called from an SDK callback
     /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>); the stream stays open.
+    /// See <see cref="IMultiplexedAckCallback"/>.
     /// </exception>
     public ValueTask DisposeAsync() => _inner.DisposeAsync();
 }
