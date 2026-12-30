@@ -2900,6 +2900,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             .headers_provider(Arc::new(TestHeadersProvider::default()))
             .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
             .max_inflight_requests(100)
+            .max_ingest_payload_bytes(16)
             .recovery(false)
             .build()
             .await?;
@@ -2911,6 +2912,18 @@ mod stream_initialization_and_basic_lifecycle_tests {
 
         let error = ingest_result.unwrap_err();
         assert!(!error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+        );
+
+        // The stream check comes before the size check: wrappers that pass an
+        // oversized batch on to the core rely on getting the stream's error.
+        let oversized = vec![
+            b"record 1".to_vec(),
+            b"record 2".to_vec(),
+            b"record 3".to_vec(),
+        ];
+        let error = stream.ingest_records_offset(oversized).await.unwrap_err();
         assert!(
             matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
         );

@@ -172,6 +172,15 @@ class TestBatchPayloadLimit:
         with pytest.raises(NonRetriableException, match="16 bytes after record 1 "):
             core._extract_record_payloads([{"a": 1}, {"a": 1}], "json", 8)
 
+    def test_offset_call_passes_the_record_over_the_limit_to_the_core(self):
+        # The core checks the stream before the size, so a failed stream raises its
+        # own error; the wrapper must not raise the size error first.
+        records, pulled = counting_records("abcd", most=3)
+        assert core._extract_record_payloads(records, "json", 10, pass_to_core=True) == 3
+        assert len(pulled) == 3
+        assert core._extract_record_payloads([b"12345", b"123456", object()], "proto", 10, pass_to_core=True) == 2
+        assert core._extract_record_payloads(["abcde", "fghij"], "json", 10, pass_to_core=True) == 2
+
     def test_avro_batch_encodes_only_up_to_the_limit(self):
         records, pulled = counting_records(b"abcd", most=3)
         encoded = AvroEncoder("not-json").encode_batch(records)

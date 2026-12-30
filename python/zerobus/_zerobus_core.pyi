@@ -361,9 +361,13 @@ def get_token(
     """Backs ``zerobus.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
     ...
 
-def _extract_record_payloads(payloads: Any, record_format: str, max_ingest_payload_bytes: int) -> int:
+def _extract_record_payloads(
+    payloads: Any, record_format: str, max_ingest_payload_bytes: int, pass_to_core: bool = False
+) -> int:
     """TESTING ONLY: converts ``payloads`` as a stream batch call does and returns the
-    record count. Present only in a wheel built with ``--features testing``."""
+    record count. A nowait call raises at the limit; an offset call (``pass_to_core``)
+    returns the records up to and including the one over it, for the core to check.
+    Present only in a wheel built with ``--features testing``."""
     ...
 
 # =============================================================================

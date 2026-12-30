@@ -790,7 +790,8 @@ records of one batch must fit in the client's payload limit:
 The call converts the records in order and stops at the first record that takes the
 batch over the limit, so it reads no further from the iterable. It then raises
 `NonRetriableException` and queues nothing, not even the records it already read from
-the iterable. So for a one-pass source, such as a generator, first put its records into
+the iterable. On a closed or failed stream, `ingest_records_offset()` raises the
+stream's error instead. So for a one-pass source, such as a generator, first put its records into
 lists under the limit, then ingest each list.
 
 `ingest_record_nowait()` and `ingest_records_nowait()` spawn detached tasks. A record

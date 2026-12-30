@@ -18,7 +18,7 @@ use crate::arrow::{ArrowStreamConfigurationOptions, AsyncZerobusArrowStream};
 use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{
     apply_grpc_options, encoded_record_to_pybytes, extract_record_payload, extract_record_payloads,
-    map_error, PayloadLimit, RecordFormat, StreamConfigurationOptions, TableProperties,
+    map_error, OverLimit, PayloadLimit, RecordFormat, StreamConfigurationOptions, TableProperties,
     SDK_IDENTIFIER_PREFIX, STREAM_MAX_INGEST_PAYLOAD_BYTES,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
@@ -214,6 +214,7 @@ impl ZerobusStream {
             payloads,
             self.format,
             PayloadLimit::Records(STREAM_MAX_INGEST_PAYLOAD_BYTES),
+            OverLimit::PassToCore,
         )?;
         let stream = self.inner.clone();
 
@@ -232,10 +233,12 @@ impl ZerobusStream {
 
     /// Ingest a batch of records without waiting (async)
     fn ingest_records_nowait(&self, payloads: &Bound<'_, PyAny>) -> PyResult<()> {
+        // The task drops the core's error, so a batch over the limit raises here.
         let record_payloads = extract_record_payloads(
             payloads,
             self.format,
             PayloadLimit::Records(STREAM_MAX_INGEST_PAYLOAD_BYTES),
+            OverLimit::Raise,
         )?;
         let stream = self.inner.clone();
 
@@ -387,6 +390,7 @@ impl PersistentStream {
             payloads,
             self.format,
             PayloadLimit::Records(self.max_ingest_payload_bytes),
+            OverLimit::PassToCore,
         )?;
         let stream = self.inner.clone();
 

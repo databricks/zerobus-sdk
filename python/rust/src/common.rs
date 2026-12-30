@@ -729,6 +729,19 @@ impl PayloadLimit {
     }
 }
 
+/// What a batch call does with the first record that takes the batch over its
+/// limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverLimit {
+    /// Raise the size error here. For calls whose core error would be lost, such as
+    /// a nowait call, whose task drops it, and for unary calls.
+    Raise,
+    /// Stop reading and return the records so far plus that record. The core then
+    /// checks the stream first, so a failed or closed stream raises its own error;
+    /// an open stream raises the same size error at the same record.
+    PassToCore,
+}
+
 fn encoded_len(record: &EncodedRecord) -> usize {
     match record {
         EncodedRecord::Proto(bytes) | EncodedRecord::Avro(bytes) => bytes.len(),
@@ -739,24 +752,38 @@ fn encoded_len(record: &EncodedRecord) -> usize {
 
 /// Converts a batch of records and stops at the first record that takes it over
 /// `limit`, so an oversized or endless iterable is not read to its end.
+/// `over_limit` says whether that record raises here or goes to the core.
 pub(crate) fn extract_record_payloads(
     payloads: &Bound<'_, PyAny>,
     format: RecordFormat,
     limit: PayloadLimit,
+    over_limit: OverLimit,
 ) -> PyResult<Vec<EncodedRecord>> {
     let mut out = Vec::new();
     let mut total = limit.initial_bytes();
-    let mut push = |out: &mut Vec<EncodedRecord>, item: &Bound<'_, PyAny>| -> PyResult<()> {
+    // Returns false once the batch is over the limit and the rest is not read.
+    let mut push = |out: &mut Vec<EncodedRecord>, item: &Bound<'_, PyAny>| -> PyResult<bool> {
         let record = extract_record_payload(item, format)?;
-        limit.add(&mut total, out.len(), encoded_len(&record))?;
-        out.push(record);
-        Ok(())
+        let within = limit.add(&mut total, out.len(), encoded_len(&record));
+        match (within, over_limit) {
+            (Ok(()), _) => {
+                out.push(record);
+                Ok(true)
+            }
+            (Err(_), OverLimit::PassToCore) => {
+                out.push(record);
+                Ok(false)
+            }
+            (Err(err), OverLimit::Raise) => Err(err),
+        }
     };
 
     if let Ok(list) = payloads.cast::<PyList>() {
         out.reserve(limit.reserve_for(list.len()));
         for item in list.iter() {
-            push(&mut out, &item)?;
+            if !push(&mut out, &item)? {
+                break;
+            }
         }
     } else if is_single_record(payloads)? {
         // A single record iterates element-wise (str→chars, mapping→keys); reject it.
@@ -766,7 +793,9 @@ pub(crate) fn extract_record_payloads(
     } else {
         // Any other sequence/iterable of records; each item is coerced by format.
         for item in payloads.try_iter()? {
-            push(&mut out, &item?)?;
+            if !push(&mut out, &item?)? {
+                break;
+            }
         }
     }
 
@@ -774,14 +803,18 @@ pub(crate) fn extract_record_payloads(
 }
 
 /// TESTING ONLY: converts `payloads` as a stream batch call does, with
-/// `max_ingest_payload_bytes` as the limit, and returns the record count. Lets
-/// Python tests check the limit without a server.
+/// `max_ingest_payload_bytes` as the limit, and returns the record count. A
+/// nowait call raises at the limit; an offset call (`pass_to_core`) returns the
+/// records up to and including the one over it. Lets Python tests check the
+/// limit without a server.
 #[cfg(feature = "testing")]
 #[pyfunction]
+#[pyo3(signature = (payloads, record_format, max_ingest_payload_bytes, pass_to_core = false))]
 pub(crate) fn _extract_record_payloads(
     payloads: &Bound<'_, PyAny>,
     record_format: &str,
     max_ingest_payload_bytes: usize,
+    pass_to_core: bool,
 ) -> PyResult<usize> {
     let format = match record_format {
         "proto" => RecordFormat::Proto,
@@ -797,6 +830,11 @@ pub(crate) fn _extract_record_payloads(
         payloads,
         format,
         PayloadLimit::Records(max_ingest_payload_bytes),
+        if pass_to_core {
+            OverLimit::PassToCore
+        } else {
+            OverLimit::Raise
+        },
     )
     .map(|records| records.len())
 }

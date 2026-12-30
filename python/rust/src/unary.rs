@@ -15,8 +15,8 @@ use databricks_zerobus_ingest_sdk::{UnaryClient as RustUnaryClient, UnaryClientB
 
 use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{
-    extract_record_payload, extract_record_payloads, map_error, PayloadLimit, RecordFormat,
-    RecordType,
+    extract_record_payload, extract_record_payloads, map_error, OverLimit, PayloadLimit,
+    RecordFormat, RecordType,
 };
 
 /// `RecordType.JSON`; unary clients accept no other explicit format.
@@ -403,6 +403,7 @@ impl UnaryClient {
             records,
             RecordFormat::Json,
             PayloadLimit::JsonArray(self.max_ingest_payload_bytes),
+            OverLimit::Raise,
         )?;
         let client = self.inner.clone();
         let runtime = self.runtime.clone();
@@ -463,6 +464,7 @@ impl AsyncUnaryClient {
             records,
             RecordFormat::Json,
             PayloadLimit::JsonArray(self.max_ingest_payload_bytes),
+            OverLimit::Raise,
         )?;
         let client = self.inner.clone();
         let holder = self.idp_holder.as_ref().map(|h| h.clone_ref(py));
