@@ -61,8 +61,12 @@ has no offset, and `err` is non-nil when ingest failed:
 
 ```go
 for _, batch := range batches {
-    if _, _, err := stream.IngestRecordsOffsetContext(ctx, batch); err != nil {
+    _, ok, err := stream.IngestRecordsOffsetContext(ctx, batch)
+    if err != nil {
         log.Fatal(err)
+    }
+    if !ok {
+        log.Fatal("batch is empty")
     }
 }
 if err := stream.FlushContext(ctx); err != nil { // wait once for all queued batches
