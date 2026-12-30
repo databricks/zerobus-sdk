@@ -727,7 +727,32 @@ failures surface as `ZerobusException` or `NonRetriableException`. `get_unacked_
 and `recreate_stream()` succeed only after the stream has already closed, which a terminal
 failure does. An enqueue failure leaves the stream active, so those calls fail; raise
 the original error and keep the stream. `recreate_stream()` re-queues records that were
-already accepted; it does not retry a payload that failed to enqueue.
+already accepted; it does not retry a payload that failed to enqueue. After a successful
+recreate, a second `recreate_stream()` of the same stream raises `NonRetriableException`,
+so recreate the stream it returned instead. If opening the new stream or replaying the
+records fails, the old stream can be retried, but the retry can write records twice.
+`recreate_arrow_stream()` follows the same rule for batches.
+
+For an async recreate with a timeout, keep the task and shield it from cancellation.
+This lets you await the same recreate instead of sending the records again:
+
+```python
+import asyncio
+
+# sdk and old_stream are already set up.
+task = asyncio.ensure_future(sdk.recreate_stream(old_stream))
+try:
+    new_stream = await asyncio.wait_for(asyncio.shield(task), timeout=30)
+except asyncio.TimeoutError:
+    new_stream = await task
+```
+
+The same pattern works for `recreate_arrow_stream()`. If the recreate task is cancelled,
+the new stream can be lost after records or batches were queued on it, and the old stream
+can be used up. As a fallback, get its unacknowledged records or Arrow batches and ingest
+them into a new stream. This can write data twice because the lost stream may already have
+sent it. For a JSON stream, decode each `bytes` record returned by
+`get_unacked_records()` with `.decode("utf-8")` before ingesting it.
 
 ```python
 from zerobus.sdk.shared import ZerobusException

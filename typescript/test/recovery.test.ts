@@ -253,6 +253,33 @@ describe('ingestWithRecovery against a mock gRPC server', () => {
         }
     });
 
+    it('rejects a second recreate of the same stream without opening one', { timeout: 15_000 }, async () => {
+        // Call 0 fails with UNAVAILABLE; the recreated call acks everything.
+        const mock = await startMock((call) => (call === 0 ? () => ({ fail: '14' }) : () => 'ack'));
+        try {
+            const { sdk, stream } = await newStream(mock);
+            await stream.ingestRecordOffset('{"a":1}');
+            await assert.rejects(stream.flush());
+            const recreated = await sdk.recreateStream(stream);
+            await recreated.flush();
+            // A second recreate would replay the same record again.
+            const err = await sdk.recreateStream(stream).then(
+                () => assert.fail('expected the second recreate to reject'),
+                (e) => e as ZerobusSdkError,
+            );
+            assert.strictEqual(err.isRetryable, false);
+            assert.match(
+                err.message,
+                /the stream was already recreated; recreate the stream that recreate returned instead/,
+            );
+            assert.strictEqual(mock.callCount(), 2, 'the rejected recreate must not open a stream');
+            assert.deepStrictEqual(mock.received(1), [0]);
+            await recreated.close();
+        } finally {
+            mock.stop();
+        }
+    });
+
     it('reports unconfirmed on a flush timeout without recreating the active stream', { timeout: 15_000 }, async () => {
         const mock = await startMock(() => () => 'hang'); // accept, never ack -> flush times out
         try {

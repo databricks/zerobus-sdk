@@ -150,6 +150,8 @@ pub struct ZerobusStream {
     is_closed: Arc<AtomicBool>,
     /// Set when the caller starts closing the stream.
     user_closed: AtomicBool,
+    /// Allows one recreate of this stream to replay its records.
+    pub(crate) recreate_state: crate::stream::recreate_claim::RecreateState,
     /// Wakes capacity waiters when user close starts.
     user_close_token: CancellationToken,
     /// Sync mutex to ensure that offset generation and record ingestion happen atomically.
@@ -444,6 +446,7 @@ impl ZerobusStream {
             failed_records,
             is_closed,
             user_closed: AtomicBool::new(false),
+            recreate_state: Default::default(),
             user_close_token: CancellationToken::new(),
             sync_mutex,
             terminal_token,
