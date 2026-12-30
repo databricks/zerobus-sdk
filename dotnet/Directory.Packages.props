@@ -14,6 +14,9 @@
         <!-- Examples -->
         <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="8.0.1" />
 
+        <!-- Only the AvroBatch example references Apache.Avro; the SDK itself has no Avro dependency. -->
+        <PackageVersion Include="Apache.Avro" Version="1.12.2" />
+
         <!-- Testing -->
         <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
         <PackageVersion Include="NUnit" Version="4.4.0" />

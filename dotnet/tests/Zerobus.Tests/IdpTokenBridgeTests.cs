@@ -407,6 +407,58 @@ public class IdpTokenBridgeTests
         return output;
     }
 
+    // The lifetime token is canceled during the call; the supplier observes it, and the
+    // cancellation is terminal, with the canceled message.
+    [Test]
+    public void FederatedAsyncSupplier_CanceledDuringCall_IsTerminal()
+    {
+        using var lifetime = new CancellationTokenSource();
+        async Task<string> Supply(CancellationToken token)
+        {
+            await Task.Yield();
+            lifetime.Cancel();
+            token.ThrowIfCancellationRequested();
+            return "unused";
+        }
+        var auth = (StreamAuth.FederatedAuth)StreamAuth.Federated(Supply, lifetime.Token);
+        var result = InvokeCallback(auth.IdpTokenSupplier);
+        try
+        {
+            Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo("The credential supplier was canceled."));
+            Assert.That(result.IsRetryable, Is.Zero);
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
+    // A timeout from the identity provider while the lifetime token is live is an ordinary
+    // failure, so it stays retryable.
+    [Test]
+    public void FederatedAsyncSupplier_TaskCanceledWhileLive_IsRetryable()
+    {
+        using var lifetime = new CancellationTokenSource();
+        async Task<string> Supply(CancellationToken _)
+        {
+            await Task.Yield();
+            throw new TaskCanceledException("idp timed out");
+        }
+        var auth = (StreamAuth.FederatedAuth)StreamAuth.Federated(Supply, lifetime.Token);
+        var result = InvokeCallback(auth.IdpTokenSupplier);
+        try
+        {
+            Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo("idp timed out"));
+            Assert.That(result.IsRetryable, Is.EqualTo((byte)1));
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
     private static CIdpToken InvokeCallback(Func<string> supplier)
     {
         var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier));

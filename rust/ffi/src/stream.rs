@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 // Builder option application helpers
 
-fn apply_c_stream_options<'a>(
+pub(crate) fn apply_c_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CStreamConfigurationOptions,
 ) -> ZerobusResult<StreamBuilder<'a>> {
@@ -122,17 +122,13 @@ pub(crate) enum StreamCreateAuth {
 // checks the result buffer. Providers take the free hook when constructed.
 pub(crate) struct StreamAuthOwner(CStreamAuth);
 
-fn free_stream_auth_user_data(free: HeadersProviderFreeCallback, user_data: *mut std::ffi::c_void) {
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free(user_data))).is_err() {
-        tracing::error!("stream auth free callback panicked; contained at FFI boundary");
-    }
-}
-
 impl Drop for StreamAuthOwner {
     fn drop(&mut self) {
-        if let Some(free) = self.0.free_user_data.take() {
-            free_stream_auth_user_data(free, self.0.user_data);
-        }
+        release_user_data(
+            self.0.user_data,
+            self.0.free_user_data.take(),
+            "stream auth",
+        );
     }
 }
 
@@ -153,9 +149,7 @@ impl StreamAuthOwner {
                             .add(std::mem::offset_of!(CStreamAuth, free_user_data))
                             .cast::<Option<HeadersProviderFreeCallback>>()
                             .read_unaligned();
-                        if let Some(free) = free {
-                            free_stream_auth_user_data(free, user_data);
-                        }
+                        release_user_data(user_data, free, "stream auth");
                     }
                 }
                 Err(error)
@@ -333,13 +327,13 @@ async fn build_stream_from_parts(
 
 /// Runs an async create to completion, catching a panic inside it. See
 /// [`catch_task_panic`].
-async fn catch_create_panic<T>(
+pub(crate) async fn catch_create_panic<T>(
     create: impl std::future::Future<Output = ZerobusResult<T>>,
 ) -> Result<T, CResult> {
     catch_task_panic(async move { create.await.map_err(CResult::error) }, Err).await
 }
 
-fn invoke_create_stream_async_callback<T>(
+pub(crate) fn invoke_create_stream_async_callback<T>(
     callback: extern "C" fn(*mut T, *const CResult, *mut c_void),
     stream: *mut T,
     result: CResult,
@@ -442,6 +436,8 @@ pub(crate) fn encoded_records_to_c_array(
         .map(|record| match record {
             EncodedRecord::Proto(data) => Ok((false, data)),
             EncodedRecord::Json(json_str) => Ok((true, json_str.into_bytes())),
+            #[cfg(feature = "avro")]
+            EncodedRecord::Avro(data) => Ok((false, data)),
             _ => Err(ZerobusError::InvalidStateError(
                 "unacknowledged records include a record type the C API does not support"
                     .to_string(),
@@ -1088,6 +1084,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 ///
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
+///
+/// `headers_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -1109,6 +1109,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: construct the provider Arc *before* any fallible work. It
         // owns `user_data`, so on every error path below its Drop invokes
         // `free_user_data` exactly once. This gives the caller one contract —
@@ -1204,8 +1213,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
 ///
-/// `callback` must not be NULL. A NULL callback returns false with a
-/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+/// `callback` and `headers_callback` must not be NULL. A NULL one returns
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and
+/// schedules no task; `free_user_data` is still called when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
     sdk: *mut CZerobusSdk,
@@ -1229,6 +1239,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         return false;
     }
     ffi_guard(result, false, move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return false;
+        };
         // INVARIANT: construct the provider Arc *before* any fallible work (as the
         // synchronous path does). It owns `user_data`, so its Drop invokes
         // `free_user_data` exactly once on every path — including the synchronous
@@ -1348,6 +1367,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
 ///
 /// The caller must never free `user_data` itself, not even when create fails.
 /// `free_user_data` may run on an internal SDK thread.
+///
+/// `idp_token_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
     sdk: *mut CZerobusSdk,
@@ -1370,6 +1393,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(idp_token_callback) = require_callback(
+            idp_token_callback,
+            "idp_token_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
