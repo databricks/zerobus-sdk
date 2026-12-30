@@ -518,12 +518,12 @@ fn close_ok(mux: Mux) {
 // ---------------------------------------------------------------------------
 
 /// Create a two-lane JSON mux with the selected auth kind.
-fn create_auth_mux(sdk: *mut CZerobusSdk, table: &CStr, auth: &CStreamAuth) -> Mux {
+fn create_auth_mux(sdk: *mut CZerobusSdk, table: *const c_char, auth: &CStreamAuth) -> Mux {
     let options = json_options();
     let mux = ok("auth mux create", |result| {
         zerobus_sdk_create_multiplexed_stream(
             sdk,
-            table.as_ptr(),
+            table,
             ptr::null(),
             0,
             auth,
@@ -540,25 +540,61 @@ fn create_auth_mux(sdk: *mut CZerobusSdk, table: &CStr, auth: &CStreamAuth) -> M
     mux
 }
 
+/// Heap copies of a create's input strings, which the auth free hook zeroes,
+/// so a read after the free sees an empty string.
+struct SpoiledInputs {
+    counter: FreeCounter,
+    texts: Vec<*mut c_char>,
+}
+
+impl SpoiledInputs {
+    fn leaked(texts: &[&str]) -> &'static Self {
+        let texts = texts
+            .iter()
+            .map(|text| CString::new(*text).unwrap().into_raw())
+            .collect();
+        Box::leak(Box::new(Self {
+            counter: FreeCounter::default(),
+            texts,
+        }))
+    }
+
+    fn user_data(&'static self) -> *mut c_void {
+        self as *const Self as *mut c_void
+    }
+
+    fn text(&self, index: usize) -> *const c_char {
+        self.texts[index]
+    }
+}
+
+extern "C" fn spoil_inputs(user_data: *mut c_void) {
+    let inputs = unsafe { &*(user_data as *const SpoiledInputs) };
+    for &text in &inputs.texts {
+        unsafe { *text = 0 };
+    }
+    inputs.counter.frees.fetch_add(1, Ordering::SeqCst);
+}
+
 /// OAuth mints a token and sends it on each mux lane.
 #[test]
 fn oauth_create_mints_token_and_opens_mux() {
-    const TABLE: &CStr = c"ffi.mux.oauth";
+    const TABLE: &str = "ffi.mux.oauth";
     let (runtime, server, url) = start_server();
     let (oauth, uc_url) = runtime.block_on(start_mock_oauth_server());
     runtime.block_on(oauth.set_responses(vec![MockTokenResponse::ok("token-1")]));
     let sdk = create_sdk_with_uc(&url, &uc_url);
-    let provider = FreeCounter::leaked();
+    let inputs = SpoiledInputs::leaked(&["client-id", "client-secret", TABLE]);
     let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
     auth.struct_size = std::mem::size_of::<CStreamAuth>();
     auth.kind = CStreamAuthKind::OAUTH;
-    auth.user_data = provider.user_data();
-    auth.free_user_data = Some(count_free);
-    auth.client_id = c"client-id".as_ptr();
-    auth.client_secret = c"client-secret".as_ptr();
-    let mux = create_auth_mux(sdk, TABLE, &auth);
-    assert_eq!(provider.frees(), 1);
-    assert_eq!(provider.calls(), 0);
+    auth.user_data = inputs.user_data();
+    auth.free_user_data = Some(spoil_inputs);
+    auth.client_id = inputs.text(0);
+    auth.client_secret = inputs.text(1);
+    let mux = create_auth_mux(sdk, inputs.text(2), &auth);
+    assert_eq!(inputs.counter.frees(), 1);
+    assert_eq!(inputs.counter.calls(), 0);
     assert_eq!(oauth.mint_count(), 1);
     let requests = runtime.block_on(oauth.requests());
     assert_eq!(requests.len(), 1, "one mint for both lanes");
@@ -571,14 +607,14 @@ fn oauth_create_mints_token_and_opens_mux() {
     assert_eq!(headers.len(), 2);
     for lane in headers {
         assert_eq!(lane.authorization.as_deref(), Some("Bearer token-1"));
-        assert_eq!(lane.table_name.as_deref(), TABLE.to_str().ok());
+        assert_eq!(lane.table_name.as_deref(), Some(TABLE));
     }
     close_ok(mux);
     free_both(sdk, mux);
 }
 
 extern "C" fn federated_token(user_data: *mut c_void, out: *mut CIdpToken) {
-    let counter = unsafe { &*user_data.cast::<FreeCounter>() };
+    let counter = unsafe { &(*user_data.cast::<SpoiledInputs>()).counter };
     counter.calls.fetch_add(1, Ordering::SeqCst);
     let token = b"idp-jwt-token";
     unsafe {
@@ -589,21 +625,22 @@ extern "C" fn federated_token(user_data: *mut c_void, out: *mut CIdpToken) {
 /// Federation exchanges an IdP token and opens each mux lane.
 #[test]
 fn federated_create_exchanges_token_and_opens_mux() {
-    const TABLE: &CStr = c"ffi.mux.federated";
+    const TABLE: &str = "ffi.mux.federated";
     let (runtime, server, url) = start_server();
     let (oauth, uc_url) = runtime.block_on(start_mock_oauth_server());
     runtime.block_on(oauth.set_responses(vec![MockTokenResponse::ok("exchanged-token")]));
     let sdk = create_sdk_with_uc(&url, &uc_url);
-    let supplier = FreeCounter::leaked();
+    let inputs = SpoiledInputs::leaked(&["client-id", "ffi-mux-federated", TABLE]);
+    let supplier = &inputs.counter;
     let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
     auth.struct_size = std::mem::size_of::<CStreamAuth>();
     auth.kind = CStreamAuthKind::FEDERATED;
     auth.idp_token_callback = Some(federated_token);
-    auth.user_data = supplier.user_data();
-    auth.free_user_data = Some(count_free);
-    auth.client_id = c"client-id".as_ptr();
-    auth.cache_identity = c"ffi-mux-federated".as_ptr();
-    let mux = create_auth_mux(sdk, TABLE, &auth);
+    auth.user_data = inputs.user_data();
+    auth.free_user_data = Some(spoil_inputs);
+    auth.client_id = inputs.text(0);
+    auth.cache_identity = inputs.text(1);
+    let mux = create_auth_mux(sdk, inputs.text(2), &auth);
     assert_eq!(supplier.calls(), 1, "one IdP callback call for both lanes");
     assert_eq!(supplier.frees(), 0, "the mux owns the supplier user_data");
     assert_eq!(oauth.mint_count(), 1);
@@ -626,7 +663,7 @@ fn federated_create_exchanges_token_and_opens_mux() {
             lane.authorization.as_deref(),
             Some("Bearer exchanged-token")
         );
-        assert_eq!(lane.table_name.as_deref(), TABLE.to_str().ok());
+        assert_eq!(lane.table_name.as_deref(), Some(TABLE));
     }
     close_ok(mux);
     free_both(sdk, mux);

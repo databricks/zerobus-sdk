@@ -28,10 +28,10 @@ use tokio::sync::RwLock;
 /// Ack callbacks still pending when their gates close are skipped. Free waits
 /// for callbacks already running.
 ///
-/// Ack and headers callbacks run on internal SDK threads. They must not block
-/// on a thread that is inside a call which waits for callbacks to drain. Ack
-/// callbacks from different sub-streams can run concurrently; each lane keeps
-/// its own callback order.
+/// Ack and auth (headers or IdP token) callbacks run on internal SDK threads.
+/// They must not block on a thread that is inside a call which waits for
+/// callbacks to drain. Ack callbacks from different sub-streams can run
+/// concurrently; each lane keeps its own callback order.
 #[repr(C)]
 pub struct CZerobusMultiplexedStream {
     _private: [u8; 0],

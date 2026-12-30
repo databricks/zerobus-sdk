@@ -723,7 +723,8 @@ External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
 `zerobus_sdk_create_stream_with_auth`, its `_async` variant,
 `zerobus_sdk_create_arrow_stream_with_auth`, its `_async` variant, or
-`zerobus_sdk_create_multiplexed_stream`. Its token
+`zerobus_sdk_create_multiplexed_stream`. A federation policy must already be
+configured in Databricks. Its token
 callback fills a zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the
 buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
