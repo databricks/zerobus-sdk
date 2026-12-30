@@ -50,6 +50,27 @@ func TestDictionaryUnsupportedValueTypeIsRejected(t *testing.T) {
 	assertInvalidIPC(t, err, "arrow protocol: dictionary value type sparse_union<v: type=int32=0> is not supported by Flight hydration")
 }
 
+func TestDictionaryExtensionAndWidePrimitivesRejected(t *testing.T) {
+	wide := arrow.FixedWidthTypes.MonthDayNanoInterval
+	tests := []struct {
+		name string
+		typ  arrow.DataType
+		want string
+	}{
+		{"extension", extensions.NewOpaqueType(arrow.BinaryTypes.String, "text", "test"), "arrow protocol: dictionary extension values are not supported by Flight hydration"},
+		{"wide", wide, "arrow protocol: dictionary value type month_day_nano_interval is not supported by Flight hydration"},
+		{"wide list child", arrow.ListOf(wide), "arrow protocol: dictionary value type list<item: month_day_nano_interval, nullable> is not supported by Flight hydration"},
+		{"wide struct child", arrow.StructOf(arrow.Field{Name: "c", Type: wide}), "arrow protocol: dictionary value type struct<c: month_day_nano_interval> is not supported by Flight hydration"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: test.typ}
+			_, err := New(arrow.NewSchema([]arrow.Field{{Name: "value", Type: dict}}, nil), Options{})
+			assertInvalidIPC(t, err, test.want)
+		})
+	}
+}
+
 func TestDictionaryHydrationAdmissionChargesExpansion(t *testing.T) {
 	const rows = 2048
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
@@ -379,6 +400,15 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 				values = b.NewArray()
 				b.Release()
 			}
+			if strings.HasPrefix(name, "extension ") {
+				child := values
+				var err error
+				values, err = array.NewStructArray([]arrow.Array{child}, []string{"child"})
+				child.Release()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			defer values.Release()
 			indices := array.NewInt32Builder(mem)
 			for i := 0; i < 259; i++ {
@@ -400,18 +430,9 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 			schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType, Nullable: true}}, nil)
 			batch := array.NewRecordBatch(schema, []arrow.Array{slice}, 257)
 			defer batch.Release()
-			var p *Protocol
-			var err error
-			if strings.HasPrefix(name, "extension ") {
-				// Arrow's schema writer panics for this extension layout. Test the
-				// size bound and take directly, without the schema writer.
-				hydrated, count := hydratedSchema(schema)
-				p = &Protocol{inputSchema: schema, schema: hydrated, dictionaryColumns: count, allocator: mem}
-			} else {
-				p, err = New(schema, Options{Allocator: mem})
-				if err != nil {
-					t.Fatal(err)
-				}
+			p, err := New(schema, Options{Allocator: mem})
+			if err != nil {
+				t.Fatal(err)
 			}
 			estimate, err := p.EstimateRecordBatchRetainedSize(batch)
 			if err != nil {
@@ -427,14 +448,12 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 			if bound < actual {
 				t.Fatalf("bound %d, hydrated buffers %d", bound, actual)
 			}
-			if !strings.HasPrefix(name, "extension ") {
-				payload, err := p.EncodeRecordBatch(batch)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if estimate < payload.RetainedSize() {
-					t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
-				}
+			payload, err := p.EncodeRecordBatch(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if estimate < payload.RetainedSize() {
+				t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
 			}
 		})
 	}

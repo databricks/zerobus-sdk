@@ -421,6 +421,9 @@ func validateFlightDataType(dataType arrow.DataType, topLevel bool) error {
 			return fmt.Errorf("arrow protocol: dictionary fields are not supported by Flight encoding")
 		}
 		valueType := dataType.(*arrow.DictionaryType).ValueType
+		if valueType.ID() == arrow.EXTENSION {
+			return fmt.Errorf("arrow protocol: dictionary extension values are not supported by Flight hydration")
+		}
 		if err := validateFlightDataType(valueType, false); err != nil {
 			return err
 		}

@@ -13,7 +13,10 @@ import (
 // supportsDictionaryTake follows arrow-go's array_take kernel registrations.
 func supportsDictionaryTake(typ arrow.DataType) bool {
 	id := typ.ID()
-	if arrow.IsPrimitive(id) || arrow.IsBinaryLike(id) || arrow.IsLargeBinaryLike(id) {
+	if arrow.IsPrimitive(id) {
+		return typ.(arrow.FixedWidthDataType).BitWidth() <= 64
+	}
+	if arrow.IsBinaryLike(id) || arrow.IsLargeBinaryLike(id) {
 		return true
 	}
 	switch id {
