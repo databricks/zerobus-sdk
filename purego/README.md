@@ -29,8 +29,14 @@ stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 if err != nil {
     log.Fatal(err)
 }
-defer stream.CloseContext(ctx)
+defer stream.Close()
 ```
+
+`CloseContext` uses `ctx` to bound the final flush. If `ctx` is already done,
+it skips the wait; records without an acknowledgement remain available from
+`GetUnackedRecords`. Replay can duplicate a record if its acknowledgement was
+lost. `CloseContext` may return up to 500 ms after `ctx` ends while the stream
+drains.
 
 ## Ingesting data
 
@@ -51,15 +57,16 @@ if err := stream.FlushContext(ctx); err != nil { // wait once for all pending ac
 For continuous streams, flush periodically or use `WithAckCallback`.
 Prefer `IngestRecordsOffsetContext` in hot paths. It queues the batch as one
 offset and returns `(offset, ok, err)`. `ok` is false for an empty batch, which
-has no offset, and `err` is non-nil when the batch was not queued:
+has no offset, and `err` is non-nil when ingest failed:
 
 ```go
-offset, ok, err := stream.IngestRecordsOffsetContext(ctx, batch)
-if err != nil {
-    log.Fatal(err)
+for _, batch := range batches {
+    if _, _, err := stream.IngestRecordsOffsetContext(ctx, batch); err != nil {
+        log.Fatal(err)
+    }
 }
-if ok {
-    err = stream.WaitForOffsetContext(ctx, offset) // confirms the batch and all earlier offsets
+if err := stream.FlushContext(ctx); err != nil { // wait once for all queued batches
+    log.Fatal(err)
 }
 ```
 
@@ -172,7 +179,7 @@ stream, err := sdk.CreateStreamWithPersonalAccessToken(ctx, "catalog.schema.tabl
 if err != nil {
     log.Fatal(err)
 }
-defer stream.CloseContext(ctx)
+defer stream.Close()
 ```
 
 An empty or whitespace-only token, or one containing control or non-ASCII
@@ -299,7 +306,7 @@ stream, err := sdk.CreateStream(
 if err != nil {
     log.Fatal(err)
 }
-defer stream.CloseContext(ctx)
+defer stream.Close()
 
 for _, rec := range records {
     if _, err := stream.IngestJSONOffsetContext(ctx, []byte(rec)); err != nil { // queue only
@@ -387,10 +394,12 @@ if _, err := stream.IngestRecordOffsetContext(ctx, rec); err != nil {
 
 Streams reconnect automatically on recoverable failures (default 4 retries).
 Disable with `WithRecovery(zerobus.RecoveryDisabled)`.
-After close/failure, use `GetUnackedRecords` / `GetUnackedBatches` to replay.
-For proto streams, records queued through `IngestJSON*` are returned as
-converted protobuf bytes. Replay them through `IngestRecordOffsetContext` /
-`IngestRecordsOffsetContext`, not through the `IngestJSON*` methods.
+After close/failure, use `GetUnackedRecords` / `GetUnackedBatches` to replay
+records without an acknowledgement. Replay can duplicate a record if its
+acknowledgement was lost. For proto streams, records queued through `IngestJSON*`
+are returned as converted protobuf bytes. Replay them through
+`IngestRecordOffsetContext` / `IngestRecordsOffsetContext`, not through the
+`IngestJSON*` methods.
 
 The first-open retry limit and reconnect limit can be set separately. By default
 both follow the recovery setting: a retryable first-open failure is retried up
@@ -423,7 +432,7 @@ before its one retry.
 Without `WithWaitForReady()`, the first open runs asynchronously and its
 failure is not returned by `CreateStream`. Once the stream has failed, it can
 surface through `IngestRecordOffsetContext`, `FlushContext`, or `WaitForOffsetContext`, or through
-the ack callback for queued records. A `Flush` with no queued records can
+the ack callback for queued records. A `FlushContext` with no queued records can
 return before the background open completes.
 
 Recovery and buffering can be tuned with `WithCreateRetries`,

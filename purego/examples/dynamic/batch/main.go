@@ -48,12 +48,9 @@ func main() {
 		[]byte(exampleutil.MakeOrderJSON(3, "Carol Williams", "USB-C Hub", 3, 45.00, "delivered", now)),
 	}
 
-	batchOffset, ok, err := stream.IngestJSONRecordsOffsetContext(ctx, records)
+	batchOffset, _, err := stream.IngestJSONRecordsOffsetContext(ctx, records)
 	if err != nil {
 		log.Fatalf("ingest batch: %v", err)
-	}
-	if !ok {
-		log.Fatal("batch was not queued")
 	}
 	log.Printf("Batch of %d records queued; batch offset ID: %d", len(records), batchOffset)
 

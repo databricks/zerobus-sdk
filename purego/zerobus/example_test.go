@@ -25,7 +25,7 @@ func ExampleStream_ingestThenFlush() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer stream.CloseContext(ctx)
+	defer stream.Close()
 
 	records := [][]byte{[]byte(`{"id":1}`), []byte(`{"id":2}`), []byte(`{"id":3}`)}
 	for _, rec := range records {
@@ -59,7 +59,7 @@ func ExampleStream_ackCallback() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer stream.CloseContext(ctx)
+	defer stream.Close()
 
 	for i := 0; ; i++ {
 		if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"event":"tick"}`)); err != nil {
@@ -74,7 +74,7 @@ func ExampleStream_ackCallback() {
 }
 
 // Ingest Protocol Buffer records: pass the serialized message descriptor to
-// WithProto and hand IngestRecordOffset the marshaled protobuf bytes.
+// WithProto and hand IngestRecordOffsetContext the marshaled protobuf bytes.
 func ExampleStream_proto() {
 	ctx := context.Background()
 	sdk, err := zerobus.New(
@@ -91,7 +91,7 @@ func ExampleStream_proto() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer stream.CloseContext(ctx)
+	defer stream.Close()
 
 	// protoBytes is a marshaled protobuf message matching the descriptor.
 	if _, err := stream.IngestRecordOffsetContext(ctx, protoBytes()); err != nil {

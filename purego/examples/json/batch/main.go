@@ -1,7 +1,7 @@
 // Batch JSON ingestion example.
 //
-// Uses IngestRecordsOffset, flushes once, then waits for the batch's single
-// ack callback.
+// Uses IngestRecordsOffsetContext, flushes once, then waits for the batch's
+// single ack callback.
 //
 // Set these environment variables before running:
 //
@@ -75,12 +75,9 @@ func main() {
 		[]byte(exampleutil.MakeOrderJSON(2, "Bob Johnson", "Mechanical Keyboard", 1, 89.99, "shipped", now)),
 		[]byte(exampleutil.MakeOrderJSON(3, "Carol Williams", "USB-C Hub", 3, 45.00, "delivered", now)),
 	}
-	batchOffset, ok, err := stream.IngestRecordsOffsetContext(ctx, batch)
+	batchOffset, _, err := stream.IngestRecordsOffsetContext(ctx, batch)
 	if err != nil {
 		log.Fatalf("ingest batch: %v", err)
-	}
-	if !ok {
-		log.Fatal("batch was not queued")
 	}
 	log.Printf("Batch of %d records queued; batch offset ID: %d", len(batch), batchOffset)
 

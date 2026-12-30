@@ -96,15 +96,17 @@ func (s *Stream) WaitForOffsetContext(ctx context.Context, offset int64) error {
 }
 
 // GetUnackedRecords returns queued records that were never acknowledged.
-// Call only after stream close or terminal failure.
+// Replay can duplicate a record if its acknowledgement was lost. Call only after
+// stream close or terminal failure.
 func (s *Stream) GetUnackedRecords() ([][]byte, error) {
 	recs, err := s.core.GetUnacked()
 	return recs, wrapErr("GetUnackedRecords", err)
 }
 
 // GetUnackedBatches returns unacknowledged records grouped for replay: one group
-// per ingest call, minus any prefix already made durable.
-// Call only after stream close or terminal failure.
+// per ingest call, minus any prefix already acknowledged. Replay can duplicate a
+// record if its acknowledgement was lost. Call only after stream close or
+// terminal failure.
 func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 	batches, err := s.core.GetUnackedBatches()
 	return batches, wrapErr("GetUnackedBatches", err)
@@ -117,10 +119,14 @@ func (s *Stream) Close() error {
 }
 
 // CloseContext is Close with caller context. ctx bounds the final flush wait,
-// which otherwise lasts up to the flush timeout. If ctx ends first, the stream
-// is still torn down and the context error is returned; records that were not
-// acknowledged remain available from GetUnackedRecords. Like Close, it is
-// idempotent, and later calls return the same result.
+// which otherwise lasts up to the flush timeout. If ctx ends first, teardown
+// continues. After teardown, it returns nil only if all admitted records were
+// acknowledged and no terminal stream error occurred; otherwise it returns the
+// flush or terminal error. Records without an acknowledgement remain available
+// from GetUnackedRecords. Replay can duplicate a record if its acknowledgement
+// was lost. CloseContext can return up to 500 ms after ctx ends while the stream
+// drains. Concurrent CloseContext calls wait for the first close and return its
+// result.
 func (s *Stream) CloseContext(ctx context.Context) error {
 	err := errors.Join(s.core.CloseContext(ctx), s.closeStreamConn())
 	if s.sdk != nil {

@@ -15,7 +15,7 @@ import (
 // and context errors also flow through. Use errors.As to test for it, or the
 // package-level Retryable helper, which handles both cases:
 //
-//	if _, err := stream.IngestRecordOffset(rec); err != nil {
+//	if _, err := stream.IngestRecordOffsetContext(ctx, rec); err != nil {
 //	    if zerobus.Retryable(err) {
 //	        // transient — a retry or fresh stream may succeed
 //	    } else {

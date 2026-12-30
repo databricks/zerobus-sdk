@@ -1,6 +1,7 @@
 // Batch protobuf ingestion example.
 //
-// Uses IngestRecordsOffset with a descriptor from generated bindings.
+// Uses IngestRecordsOffsetContext with a generated descriptor, then waits for
+// the batch ack.
 //
 // Set these environment variables before running:
 //
@@ -80,12 +81,9 @@ func main() {
 		batch = append(batch, data)
 	}
 
-	batchOffset, ok, err := stream.IngestRecordsOffsetContext(ctx, batch)
+	batchOffset, _, err := stream.IngestRecordsOffsetContext(ctx, batch)
 	if err != nil {
 		log.Fatalf("ingest batch: %v", err)
-	}
-	if !ok {
-		log.Fatal("batch was not queued")
 	}
 	log.Printf("Batch of %d records queued; batch offset ID: %d", len(batch), batchOffset)
 

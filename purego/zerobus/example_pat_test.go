@@ -28,7 +28,7 @@ func ExampleSDK_CreateStreamWithPersonalAccessToken() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer stream.CloseContext(ctx)
+	defer stream.Close()
 
 	if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"id":1}`)); err != nil {
 		log.Fatal(err)
