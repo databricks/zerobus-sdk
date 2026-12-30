@@ -30,6 +30,7 @@ type callbackDispatcher struct {
 	streamID string
 	// workerID is the goroutine that runs callbacks, set when run starts.
 	workerID atomic.Uint64
+	panics   atomic.Uint64
 	mu       sync.Mutex
 	cond     *sync.Cond
 	queue    []callbackRange
@@ -71,26 +72,69 @@ func (d *callbackDispatcher) run() {
 		d.queue = d.queue[1:]
 		d.mu.Unlock()
 
+		var panicked bool
+		panics := 0
 		for offset := next.first; ; offset++ {
-			d.invoke(callbackEvent{offset: offset, err: next.err})
+			// Log only the first panic in a range; a callback that panics on
+			// every OnError of a large terminal range would log per offset.
+			if d.invoke(callbackEvent{offset: offset, err: next.err}, !panicked) {
+				panicked = true
+				panics++
+			}
 			if offset == next.last {
 				break
 			}
 		}
+		if panics > 1 {
+			d.logSuppressedPanics(next, panics-1)
+		}
 	}
 }
 
-// invoke prevents callback panics from stopping later callback delivery.
-// Recovered values are intentionally discarded until the public SDK exposes a
-// logger or callback-error sink; this internal package must not write to the
-// process-global standard logger.
-func (d *callbackDispatcher) invoke(event callbackEvent) {
-	defer func() { _ = recover() }()
+// invoke prevents callback panics from stopping later callback delivery. It
+// reports whether the callback panicked.
+func (d *callbackDispatcher) invoke(event callbackEvent, logPanic bool) (panicked bool) {
+	defer func() {
+		if value := recover(); value != nil {
+			d.panics.Add(1)
+			panicked = true
+			if logPanic {
+				kind := "OnAck"
+				if event.err != nil {
+					kind = "OnError"
+				}
+				d.logCallbackPanic(kind, event.offset, value)
+			}
+		}
+	}()
 	if event.err == nil {
 		d.callback.OnAck(event.offset)
-		return
+		return false
 	}
 	d.callback.OnError(event.offset, event.err)
+	return false
+}
+
+// logCallbackPanic reports one recovered callback panic. The user's slog
+// handler can panic too; a panic here would crash the worker, so it is
+// contained.
+func (d *callbackDispatcher) logCallbackPanic(kind string, offset int64, value any) {
+	defer func() { _ = recover() }()
+	d.logger.Error("stream callback panicked", "stream_id", d.streamID,
+		"callback", kind, "offset", offset, "panic", value)
+}
+
+// logSuppressedPanics reports how many further callbacks in one range panicked
+// after the first logged one.
+func (d *callbackDispatcher) logSuppressedPanics(next callbackRange, extra int) {
+	defer func() { _ = recover() }()
+	kind := "OnAck"
+	if next.err != nil {
+		kind = "OnError"
+	}
+	d.logger.Warn("stream callback panics suppressed", "stream_id", d.streamID,
+		"callback", kind, "first_offset", next.first, "last_offset", next.last,
+		"suppressed", extra)
 }
 
 // enqueueAcks queues and coalesces acknowledged offsets. Coalescing a range into

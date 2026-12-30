@@ -3486,6 +3486,98 @@ func TestCoreStreamLogsServerReconnect(t *testing.T) {
 	}
 }
 
+func TestCallbackDispatcherLogsAndCountsPanics(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	var errorsDelivered int
+	cb := &callbackFuncs{
+		onAck:   func(int64) { panic("ack panic") },
+		onError: func(int64, error) { errorsDelivered++; panic("error panic") },
+	}
+	dispatcher := newCallbackDispatcher(cb, logger, "test-stream")
+	dispatcher.enqueueAcks(3, 3)
+	dispatcher.enqueueErrors(4, 4, errors.New("failure"))
+	dispatcher.close()
+	dispatcher.wait(time.Second)
+	if got := dispatcher.panics.Load(); got != 2 {
+		t.Fatalf("panics = %d, want 2", got)
+	}
+	if errorsDelivered != 1 {
+		t.Fatalf("OnError calls = %d, want 1", errorsDelivered)
+	}
+	decoder := json.NewDecoder(&logs)
+	for _, want := range []struct {
+		kind   string
+		offset float64
+	}{{"OnAck", 3}, {"OnError", 4}} {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] != "stream callback panicked" || event["stream_id"] != "test-stream" ||
+			event["callback"] != want.kind || event["offset"] != want.offset {
+			t.Fatalf("event = %v", event)
+		}
+	}
+	if decoder.More() {
+		t.Fatal("unexpected additional log event")
+	}
+}
+
+// A panic on every OnError of one range logs the first panic and counts the
+// rest, so a large failed range does not log per offset.
+func TestCallbackDispatcherLogsFirstPanicPerRange(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	dispatcher := newCallbackDispatcher(&callbackFuncs{
+		onError: func(int64, error) { panic("error panic") },
+	}, logger, "test-stream")
+	dispatcher.enqueueErrors(5, 8, errors.New("failure"))
+	dispatcher.close()
+	dispatcher.wait(time.Second)
+	if got := dispatcher.panics.Load(); got != 4 {
+		t.Fatalf("panics = %d, want 4", got)
+	}
+	decoder := json.NewDecoder(&logs)
+	var first map[string]any
+	if err := decoder.Decode(&first); err != nil {
+		t.Fatal(err)
+	}
+	if first["msg"] != "stream callback panicked" || first["callback"] != "OnError" ||
+		first["offset"] != float64(5) {
+		t.Fatalf("first event = %v", first)
+	}
+	var summary map[string]any
+	if err := decoder.Decode(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary["msg"] != "stream callback panics suppressed" ||
+		summary["suppressed"] != float64(3) {
+		t.Fatalf("summary event = %v", summary)
+	}
+	if decoder.More() {
+		t.Fatal("unexpected additional log event")
+	}
+}
+
+// panickingHandler panics in Handle, like a user's broken slog handler.
+type panickingHandler struct{ slog.Handler }
+
+func (panickingHandler) Handle(context.Context, slog.Record) error { panic("handler panic") }
+
+// A panic inside the user's slog handler must not crash the callback worker.
+func TestCallbackDispatcherSurvivesPanickingLogger(t *testing.T) {
+	dispatcher := newCallbackDispatcher(&callbackFuncs{
+		onAck: func(int64) { panic("ack panic") },
+	}, slog.New(panickingHandler{}), "test-stream")
+	dispatcher.enqueueAcks(0, 1)
+	dispatcher.close()
+	dispatcher.wait(time.Second)
+	if got := dispatcher.panics.Load(); got != 2 {
+		t.Fatalf("panics = %d, want 2", got)
+	}
+}
+
 // goroutineID parses the runtime's stack header. A parse failure returning 0
 // for every goroutine would silently disable the callback wait, so the IDs
 // must be real and distinct per goroutine.
