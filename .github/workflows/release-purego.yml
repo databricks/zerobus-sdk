@@ -121,6 +121,8 @@ jobs:
           go test -tags zerobus_arrow ./...
           go test -tags "zerobus_arrow zerobus_pat" ./...
 
+      # The zerobus_arrow example steps compile the same code as the untagged
+      # build until the Arrow stream PR uses the tag in purego/zerobus.
       - name: Verify examples module
         working-directory: purego/examples
         shell: bash

@@ -161,7 +161,7 @@ func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
 	}
 
 	// A null selection can still create fixed-size children. Include a virtual
-	// entry when the dictionary is empty, then charge each output buffer per row.
+	// entry when the dictionary is empty, then use it as the null-row bound.
 	var largest int64
 	seen := make(map[*memory.Buffer]struct{})
 	for i := 0; i < max(values.Len(), 1); i++ {
@@ -169,7 +169,26 @@ func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
 		largest = max(largest, dictionaryEntryBytes(values, window, seen))
 	}
 	overhead := saturatingProduct(bufferEntryCount(values), 32)
-	return saturatingProduct(rows, saturatingSum(largest, overhead))
+	if rows == 0 {
+		return 0
+	}
+	total := overhead
+	for row := int64(0); row < rows; row++ {
+		index, valid, ok := dictionaryIndex(indices, row)
+		if !ok {
+			return math.MaxInt64
+		}
+		if !valid {
+			total = saturatingSum(total, largest)
+			continue
+		}
+		if index >= uint64(values.Len()) {
+			return -1
+		}
+		window := rowWindow{offset: int64(values.Offset()) + int64(index), length: 1}
+		total = saturatingSum(total, dictionaryEntryBytes(values, window, seen))
+	}
+	return total
 }
 
 // dictionaryIndex reads an index without making an Arrow array or a row copy.

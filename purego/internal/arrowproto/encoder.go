@@ -657,7 +657,11 @@ func ownedBufferSize(
 	if len(buffers) > 0 && buffers[0] != nil {
 		validityBytes = bitmapBytes(rows)
 	}
-	switch dataType := data.DataType().(type) {
+	dataType := data.DataType()
+	for dataType.ID() == arrow.EXTENSION {
+		dataType = dataType.(arrow.ExtensionType).StorageType()
+	}
+	switch dataType := dataType.(type) {
 	case *arrow.StringType, *arrow.BinaryType:
 		if valueBytes, ok := variableWidthValueBytes(data, window, false); ok {
 			return validityBytes + (rows+1)*4 + valueBytes

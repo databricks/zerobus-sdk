@@ -700,6 +700,124 @@ func TestDictionaryTypedAdmissionCommonShape(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("struct", func(t *testing.T) {
+		const structRows = 200_000
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		valueType := arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32},
+			arrow.Field{Name: "b", Type: arrow.PrimitiveTypes.Int64},
+		)
+		valuesBuilder := array.NewStructBuilder(mem, valueType)
+		valuesBuilder.Append(true)
+		valuesBuilder.FieldBuilder(0).(*array.Int32Builder).Append(1)
+		valuesBuilder.FieldBuilder(1).(*array.Int64Builder).Append(2)
+		values := valuesBuilder.NewArray()
+		valuesBuilder.Release()
+		defer values.Release()
+
+		indicesBuilder := array.NewInt32Builder(mem)
+		for range structRows {
+			indicesBuilder.Append(0)
+		}
+		indices := indicesBuilder.NewArray()
+		indicesBuilder.Release()
+		defer indices.Release()
+		dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: valueType}
+		column := array.NewDictionaryArray(dictType, indices, values)
+		defer column.Release()
+		schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType}}, nil)
+		batch := array.NewRecordBatch(schema, []arrow.Array{column}, structRows)
+		defer batch.Release()
+		p, err := New(schema, Options{Allocator: mem})
+		if err != nil {
+			t.Fatal(err)
+		}
+		estimate, err := p.EstimateRecordBatchRetainedSize(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := p.EncodeRecordBatch(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if estimate < payload.RetainedSize() || estimate >= 8<<20 {
+			t.Fatalf("struct estimate %d, retained %d; want an estimate below 8 MiB", estimate, payload.RetainedSize())
+		}
+	})
+}
+
+func TestOwnedBufferSizeUsesExtensionStorageLayout(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	storageBuilder := array.NewStringBuilder(mem)
+	storageBuilder.Append("x")
+	storageBuilder.Append(strings.Repeat("y", 1<<20))
+	storage := storageBuilder.NewArray()
+	storageBuilder.Release()
+	defer storage.Release()
+	extensionType := extensions.NewOpaqueType(arrow.BinaryTypes.String, "text", "test")
+	doc := array.NewExtensionArrayWithStorage(extensionType, storage)
+	defer doc.Release()
+	values, err := array.NewStructArray(
+		[]arrow.Array{doc}, []string{"doc"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer values.Release()
+
+	got := arrayDataSize(values.Data(), rowWindow{offset: 0, length: 1}, make(map[*memory.Buffer]struct{}))
+	if got != 10 {
+		t.Fatalf("one-row struct size = %d, want 10 bytes", got)
+	}
+}
+
+func TestDictionaryTypedExpansionUsesSelectedNestedEntries(t *testing.T) {
+	const rows = 100
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	valueType := arrow.StructOf(arrow.Field{Name: "doc", Type: arrow.BinaryTypes.String})
+	valuesBuilder := array.NewStructBuilder(mem, valueType)
+	docs := valuesBuilder.FieldBuilder(0).(*array.StringBuilder)
+	valuesBuilder.Append(true)
+	docs.Append("x")
+	valuesBuilder.Append(true)
+	docs.Append(strings.Repeat("y", 1<<20))
+	values := valuesBuilder.NewArray()
+	valuesBuilder.Release()
+	defer values.Release()
+
+	indicesBuilder := array.NewInt32Builder(mem)
+	for range rows {
+		indicesBuilder.Append(0)
+	}
+	indices := indicesBuilder.NewArray()
+	indicesBuilder.Release()
+	defer indices.Release()
+	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: valueType}
+	column := array.NewDictionaryArray(dictType, indices, values)
+	defer column.Release()
+
+	seen := make(map[*memory.Buffer]struct{})
+	selected := dictionaryEntryBytes(
+		values.Data(), rowWindow{offset: int64(values.Data().Offset()), length: 1}, seen,
+	)
+	largest := dictionaryEntryBytes(
+		values.Data(), rowWindow{offset: int64(values.Data().Offset()) + 1, length: 1}, seen,
+	)
+	want := saturatingSum(
+		saturatingProduct(rows, selected),
+		saturatingProduct(bufferEntryCount(values.Data()), 32),
+	)
+	got := dictionaryTypedExpansion(column.Data())
+	if got != want {
+		t.Fatalf("expansion = %d, want selected-entry bound %d", got, want)
+	}
+	if got >= saturatingProduct(rows, largest) {
+		t.Fatalf("expansion %d did not beat largest-entry bound %d", got, rows*largest)
+	}
 }
 
 func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
