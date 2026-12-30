@@ -209,6 +209,8 @@ pub struct ZerobusArrowStream {
     is_closed: Arc<AtomicBool>,
     /// Set when the caller starts closing the stream.
     user_closed: AtomicBool,
+    /// Allows one recreate of this stream to replay its batches.
+    pub(crate) recreate_state: crate::stream::recreate_claim::RecreateState,
     /// Rejects new ingests once terminal finalization or a failed enqueue owns admission.
     admission_closed: Arc<AtomicBool>,
     /// Coordinates one resumable explicit-close request with the recovery supervisor.
@@ -364,6 +366,7 @@ impl ZerobusArrowStream {
             _last_ack_rx,
             is_closed,
             user_closed: AtomicBool::new(false),
+            recreate_state: Default::default(),
             admission_closed,
             close,
             supervisor_task,

@@ -24,17 +24,24 @@ pub(crate) struct ArrowRecreateSource {
     headers_provider: Arc<dyn crate::HeadersProvider>,
     options: crate::ArrowStreamConfigurationOptions,
     stats_exporter: Option<Arc<dyn crate::stats::StatsExporter>>,
+    claim: crate::stream::recreate_claim::RecreateClaim,
 }
 
 #[cfg(feature = "arrow-flight")]
 impl ArrowRecreateSource {
-    pub(crate) fn capture(stream: &ZerobusArrowStream) -> Self {
-        Self {
+    /// Claims the stream for one recreate and captures its configuration.
+    ///
+    /// Call it before the unacknowledged-batch snapshot, so two recreates
+    /// cannot both replay the same batches.
+    pub(crate) fn capture(stream: &ZerobusArrowStream) -> ZerobusResult<Self> {
+        let claim = stream.recreate_state.claim()?;
+        Ok(Self {
             table_properties: stream.table_properties.clone(),
             headers_provider: stream.headers_provider(),
             options: stream.options().clone(),
             stats_exporter: stream.stats_exporter(),
-        }
+            claim,
+        })
     }
 }
 
@@ -262,9 +269,18 @@ impl ZerobusSdk {
     ///
     /// A new `ZerobusStream` with unacknowledged records already submitted.
     ///
+    /// Each stream can be recreated once. Recreate the stream that this method
+    /// returns, not the source again: a second recreate of the source would
+    /// replay the same records twice. If the new stream fails to open or to take
+    /// the replay, or this future is dropped before it completes, the source
+    /// stays recreatable, so the call can be retried. A failed or dropped replay
+    /// may already have re-sent records, so a retry can write them twice.
+    ///
     /// # Errors
     ///
-    /// Returns any errors from stream creation or re-ingestion.
+    /// * `InvalidStateError` - If the source was already recreated, or another
+    ///   recreate of it is running. This error is not retryable.
+    /// * Any error from stream creation or re-ingestion.
     ///
     /// # Examples
     ///
@@ -284,6 +300,8 @@ impl ZerobusSdk {
     /// ```
     #[instrument(level = "debug", skip_all)]
     pub async fn recreate_stream(&self, stream: &ZerobusStream) -> ZerobusResult<ZerobusStream> {
+        // Claim before the snapshot, so two recreates cannot both replay it.
+        let claim = stream.recreate_state.claim()?;
         let batches = stream.get_unacked_batches().await?;
         let channel = self.stream_channel_source();
         let new_stream = ZerobusStream::new_stream(
@@ -320,6 +338,8 @@ impl ZerobusSdk {
                     }
                 }
 
+                // Only now: a failed or dropped replay leaves the records in the source.
+                claim.complete();
                 Ok(new_stream)
             }
             Err(e) => {
@@ -349,9 +369,18 @@ impl ZerobusSdk {
     /// A new `ZerobusArrowStream` with the same configuration, with unacked batches
     /// already queued for ingestion.
     ///
+    /// Each stream can be recreated once. Recreate the stream that this method
+    /// returns, not the source again: a second recreate of the source would
+    /// replay the same batches twice. If the new stream fails to open or to take
+    /// the replay, or this future is dropped before it completes, the source
+    /// stays recreatable, so the call can be retried. A failed or dropped replay
+    /// may already have re-sent batches, so a retry can write them twice.
+    ///
     /// # Errors
     ///
-    /// * `InvalidStateError` - If the source stream is still active
+    /// * `InvalidStateError` - If the source stream is still active, was already
+    ///   recreated, or another recreate of it is running. This error is not
+    ///   retryable.
     /// * `CreateStreamError` - If stream creation fails
     ///
     /// # Examples
@@ -384,18 +413,9 @@ impl ZerobusSdk {
         &self,
         stream: &ZerobusArrowStream,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        let source = ArrowRecreateSource::capture(stream)?;
         let batches = stream.get_unacked_batches().await?;
-        self.recreate_arrow_stream_from_batches(stream, batches)
-            .await
-    }
-
-    #[cfg(feature = "arrow-flight")]
-    pub(crate) async fn recreate_arrow_stream_from_batches(
-        &self,
-        stream: &ZerobusArrowStream,
-        batches: Vec<crate::RecordBatch>,
-    ) -> ZerobusResult<ZerobusArrowStream> {
-        self.recreate_arrow_stream_from_source(ArrowRecreateSource::capture(stream), batches)
+        self.recreate_arrow_stream_from_source(source, batches)
             .await
     }
 
@@ -405,6 +425,7 @@ impl ZerobusSdk {
         source: ArrowRecreateSource,
         batches: Vec<crate::RecordBatch>,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        let claim = source.claim;
         let new_stream = ZerobusArrowStream::new(
             &self.zerobus_endpoint,
             Arc::clone(&self.tls_config),
@@ -433,6 +454,8 @@ impl ZerobusSdk {
                     }
                 }
 
+                // Only now: a failed or dropped replay leaves the batches in the source.
+                claim.complete();
                 Ok(new_stream)
             }
             Err(e) => {
