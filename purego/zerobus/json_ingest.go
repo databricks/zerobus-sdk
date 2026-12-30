@@ -19,7 +19,9 @@ func (s *Stream) MessageDescriptor() protoreflect.MessageDescriptor {
 }
 
 // IngestJSONOffset queues one JSON payload.
-// Proto streams convert it to protobuf before ingestion.
+// Proto streams convert it to protobuf before ingestion. A null array or map
+// field is read as empty, the same as [], {} or an omitted field. A null array
+// element or map value cannot be encoded, and the record is rejected.
 func (s *Stream) IngestJSONOffset(record []byte) (int64, error) {
 	return s.IngestJSONOffsetContext(context.Background(), record)
 }
@@ -33,10 +35,6 @@ func (s *Stream) IngestJSONOffsetContext(ctx context.Context, record []byte) (in
 	if err := s.validateJSONBatch(1, len(record)); err != nil {
 		return -1, &Error{Op: "IngestJSONOffset", cause: err, retryable: false}
 	}
-	if err := s.acquireConversion(ctx); err != nil {
-		return -1, &Error{Op: "IngestJSONOffset", cause: err, retryable: false}
-	}
-	defer s.releaseConversion()
 	if err := ctx.Err(); err != nil {
 		return -1, &Error{Op: "IngestJSONOffset", cause: err, retryable: false}
 	}
@@ -49,7 +47,10 @@ func (s *Stream) IngestJSONOffsetContext(ctx context.Context, record []byte) (in
 }
 
 // IngestJSONRecordsOffset queues JSON payloads as one batch.
-// Proto streams convert them to protobuf before ingestion.
+// Proto streams convert them to protobuf before ingestion, with the null rule
+// of IngestJSONOffset: a null array or map field is read as empty, and a null
+// array element or map value is rejected. If one record fails conversion, no
+// record of the batch is queued.
 func (s *Stream) IngestJSONRecordsOffset(records [][]byte) (int64, error) {
 	return s.IngestJSONRecordsOffsetContext(context.Background(), records)
 }
@@ -70,10 +71,6 @@ func (s *Stream) IngestJSONRecordsOffsetContext(ctx context.Context, records [][
 	if len(records) == 0 {
 		return -1, nil
 	}
-	if err := s.acquireConversion(ctx); err != nil {
-		return -1, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
-	}
-	defer s.releaseConversion()
 	batch, err := s.encodeJSONBatchContext(ctx, records)
 	if err != nil {
 		return -1, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
@@ -128,27 +125,6 @@ func (s *Stream) validateJSONBatch(recordCount, rawBytes int) error {
 			stream.ErrPayloadTooLarge, maxBufferedBytes)
 	}
 	return nil
-}
-
-func (s *Stream) acquireConversion(ctx context.Context) error {
-	if s.jsonConverterErr != nil {
-		return fmt.Errorf("JSON conversion is unavailable: %w", s.jsonConverterErr)
-	}
-	if s.conversionGate == nil {
-		return fmt.Errorf("JSON conversion is unavailable")
-	}
-	select {
-	case s.conversionGate <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (s *Stream) releaseConversion() {
-	if s.conversionGate != nil {
-		<-s.conversionGate
-	}
 }
 
 func totalByteLength(records [][]byte) (int, error) {

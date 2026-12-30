@@ -119,3 +119,6 @@ func ResolveUnaryConfig(opts ...UnaryOption) (retries int, backoff, attemptTimeo
 	c := resolveUnaryConfig(opts)
 	return c.retries, c.backoff, c.attemptTimeout, c.maxPayloadBytes
 }
+
+// AdmissionWaiters reports how many ingest calls wait for stream capacity.
+func (s *Stream) AdmissionWaiters() int { return s.core.AdmissionWaiters() }

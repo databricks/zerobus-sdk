@@ -2,6 +2,7 @@ package schema
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -71,85 +72,66 @@ func TestDescriptorFromUCColumns_ComplexTypes(t *testing.T) {
 	}
 }
 
-func TestDescriptorFromUCColumns_RejectsUnrepresentableCollectionNullability(t *testing.T) {
+func TestDescriptorFromUCColumns_CollectionNullability(t *testing.T) {
 	tests := []struct {
 		name   string
 		column UcColumn
-		want   string
 	}{
-		{
-			name: "nullable array",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "ARRAY",
-				TypeJSON: `{"type":"array","elementType":"long","containsNull":false}`,
-				Nullable: true,
-			},
-			want: "nullable array",
-		},
-		{
-			name: "nullable map",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "MAP",
-				TypeJSON: `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":false}`,
-				Nullable: true,
-			},
-			want: "nullable map",
-		},
-		{
-			name: "nullable array elements",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "ARRAY",
-				TypeJSON: `{"type":"array","elementType":"long","containsNull":true}`,
-			},
-			want: "allows null elements",
-		},
-		{
-			name: "nullable map values",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "MAP",
-				TypeJSON: `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":true}`,
-			},
-			want: "allows null values",
-		},
-		{
-			name: "array missing containsNull",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "ARRAY",
-				TypeJSON: `{"type":"array","elementType":"long"}`,
-			},
-			want: "missing containsNull",
-		},
-		{
-			name: "map missing valueContainsNull",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "MAP",
-				TypeJSON: `{"type":"map","keyType":"string","valueType":"long"}`,
-			},
-			want: "missing valueContainsNull",
-		},
-		{
-			name: "nested nullable array",
-			column: UcColumn{
-				Name:     "payload",
-				TypeName: "STRUCT",
-				TypeJSON: `{"type":"struct","fields":[{"name":"items","type":{"type":"array","elementType":"long","containsNull":false},"nullable":true}]}`,
-			},
-			want: "nullable array",
-		},
+		{"nullable array", UcColumn{Name: "items", TypeName: "ARRAY", Nullable: true, TypeJSON: `{"type":"array","elementType":"long","containsNull":false}`}},
+		{"nullable map", UcColumn{Name: "items", TypeName: "MAP", Nullable: true, TypeJSON: `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":false}`}},
+		{"nullable array elements", UcColumn{Name: "items", TypeName: "ARRAY", TypeJSON: `{"type":"array","elementType":"long","containsNull":true}`}},
+		{"nullable struct elements", UcColumn{Name: "items", TypeName: "ARRAY", TypeJSON: `{"type":"array","elementType":{"type":"struct","fields":[{"name":"k","type":"string","nullable":true}]},"containsNull":true}`}},
+		{"nullable map values", UcColumn{Name: "items", TypeName: "MAP", TypeJSON: `{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true}`}},
+		{"nested collections", UcColumn{Name: "payload", TypeName: "STRUCT", TypeJSON: `{"type":"struct","fields":[{"name":"items","type":{"type":"array","elementType":"long","containsNull":true},"nullable":true},{"name":"props","type":{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true},"nullable":true}]}`}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := DescriptorFromUCColumns([]UcColumn{tc.column}, "Message")
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("DescriptorFromUCColumns() error = %v, want %q", err, tc.want)
+			desc, err := DescriptorFromUCColumns([]UcColumn{tc.column}, "Message")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{Name: proto.String("test.proto"), Syntax: proto.String("proto2"), MessageType: []*descriptorpb.DescriptorProto{desc}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			fields := desc.GetField()
+			if tc.column.TypeName == "STRUCT" {
+				fields = desc.GetNestedType()[0].GetField()
+			}
+			for _, field := range fields {
+				if field.GetLabel() != descriptorpb.FieldDescriptorProto_LABEL_REPEATED {
+					t.Fatalf("field %s is not repeated", field.GetName())
+				}
+			}
+			if tc.column.TypeName == "MAP" {
+				entry := desc.GetNestedType()[0]
+				wantValue := descriptorpb.FieldDescriptorProto_TYPE_INT64
+				if tc.name == "nullable map values" {
+					wantValue = descriptorpb.FieldDescriptorProto_TYPE_INT32
+				}
+				if !entry.GetOptions().GetMapEntry() || fieldByName(t, entry, "key").GetType() != descriptorpb.FieldDescriptorProto_TYPE_STRING || fieldByName(t, entry, "value").GetType() != wantValue {
+					t.Fatalf("bad map entry: %v", entry)
+				}
 			}
 		})
+	}
+}
+
+func TestDescriptorFromUCColumns_RejectsMissingCollectionNullability(t *testing.T) {
+	for _, tc := range []struct {
+		column UcColumn
+		want   string
+	}{
+		{UcColumn{Name: "items", TypeName: "ARRAY", TypeJSON: `{"type":"array","elementType":"long"}`}, "missing containsNull"},
+		{UcColumn{Name: "items", TypeName: "MAP", TypeJSON: `{"type":"map","keyType":"string","valueType":"long"}`}, "missing valueContainsNull"},
+		{UcColumn{Name: "payload", TypeName: "STRUCT", TypeJSON: `{"type":"struct","fields":[` +
+			`{"name":"items","type":{"type":"array","elementType":"long"},"nullable":true}]}`}, "missing containsNull"},
+		{UcColumn{Name: "payload", TypeName: "STRUCT", TypeJSON: `{"type":"struct","fields":[` +
+			`{"name":"props","type":{"type":"map","keyType":"string","valueType":"long"},"nullable":true}]}`}, "missing valueContainsNull"},
+	} {
+		_, err := DescriptorFromUCColumns([]UcColumn{tc.column}, "Message")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("error = %v, want %q", err, tc.want)
+		}
 	}
 }
 
@@ -199,58 +181,93 @@ func TestDescriptorFromUCColumns_ReservesMapEntryNamesBeforeStructNames(t *testi
 	}
 }
 
+// Two map columns whose entries get one name share the entry when the protobuf
+// entry is the same. The null flags do not change the entry, so a difference
+// in them, also inside the map values, still shares it.
 func TestDescriptorFromUCColumns_SharesCompatibleMapEntryNameCollision(t *testing.T) {
-	desc, err := DescriptorFromUCColumns([]UcColumn{
+	structValue := func(containsNull, nullable bool) string {
+		return fmt.Sprintf(`{"type":"map","keyType":"string","valueType":{"type":"struct","fields":[`+
+			`{"name":"tags","type":{"type":"array","elementType":"long","containsNull":%t},"nullable":%t}]},`+
+			`"valueContainsNull":false}`, containsNull, nullable)
+	}
+	for _, tc := range []struct {
+		name         string
+		first, other string
+	}{
 		{
-			Name:     "a_b",
-			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
-			Position: 0,
+			"same flags",
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
 		},
 		{
-			Name:     "a__b",
-			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
-			Position: 1,
+			"different valueContainsNull",
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true}`,
 		},
-	}, "Message")
-	if err != nil {
-		t.Fatalf("DescriptorFromUCColumns() error = %v", err)
-	}
-	if got := fieldByName(t, desc, "a_b").GetTypeName(); got != "ABEntry" {
-		t.Fatalf("a_b entry name = %q, want ABEntry", got)
-	}
-	if got := fieldByName(t, desc, "a__b").GetTypeName(); got != "ABEntry" {
-		t.Fatalf("a__b entry name = %q, want ABEntry", got)
-	}
-	if _, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
-		Name:        proto.String("map_entry_collision_test.proto"),
-		Syntax:      proto.String("proto2"),
-		MessageType: []*descriptorpb.DescriptorProto{desc},
-	}, nil); err != nil {
-		t.Fatalf("generated descriptor is invalid: %v", err)
+		{"different containsNull inside the values", structValue(false, true), structValue(true, true)},
+		// An array field is repeated whether or not it is nullable.
+		{"different nullable on an array inside the values", structValue(false, true), structValue(false, false)},
+		// LONG and TIMESTAMP values are both int64 in the descriptor.
+		{
+			"same protobuf value type",
+			`{"type":"map","keyType":"string","valueType":"long","valueContainsNull":false}`,
+			`{"type":"map","keyType":"string","valueType":"timestamp","valueContainsNull":false}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			desc, err := DescriptorFromUCColumns([]UcColumn{
+				{Name: "a_b", TypeName: "MAP", TypeJSON: tc.first, Position: 0},
+				{Name: "a__b", TypeName: "MAP", TypeJSON: tc.other, Position: 1},
+			}, "Message")
+			if err != nil {
+				t.Fatalf("DescriptorFromUCColumns() error = %v", err)
+			}
+			if got := fieldByName(t, desc, "a_b").GetTypeName(); got != "ABEntry" {
+				t.Fatalf("a_b entry name = %q, want ABEntry", got)
+			}
+			if got := fieldByName(t, desc, "a__b").GetTypeName(); got != "ABEntry" {
+				t.Fatalf("a__b entry name = %q, want ABEntry", got)
+			}
+			if _, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
+				Name:        proto.String("map_entry_collision_test.proto"),
+				Syntax:      proto.String("proto2"),
+				MessageType: []*descriptorpb.DescriptorProto{desc},
+			}, nil); err != nil {
+				t.Fatalf("generated descriptor is invalid: %v", err)
+			}
+		})
 	}
 }
 
 func TestDescriptorFromUCColumns_RejectsIncompatibleMapEntryNameCollision(t *testing.T) {
-	_, err := DescriptorFromUCColumns([]UcColumn{
+	structValue := func(nullable bool) string {
+		return fmt.Sprintf(`{"type":"map","keyType":"string","valueType":{"type":"struct","fields":[`+
+			`{"name":"id","type":"long","nullable":%t}]},"valueContainsNull":false}`, nullable)
+	}
+	for _, tc := range []struct {
+		name         string
+		first, other string
+	}{
 		{
-			Name:     "a_b",
-			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
-			Position: 0,
+			"different value types",
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
+			`{"type":"map","keyType":"string","valueType":"string","valueContainsNull":false}`,
 		},
-		{
-			Name:     "a__b",
-			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"string","valueContainsNull":false}`,
-			Position: 1,
-		},
-	}, "Message")
-	if err == nil ||
-		!strings.Contains(err.Error(), `"a_b"`) ||
-		!strings.Contains(err.Error(), `"a__b"`) {
-		t.Fatalf("collision error = %v, want both map field names", err)
+		// A nullable scalar field is optional, a non-nullable one is required.
+		{"different nullable on a scalar inside the values", structValue(true), structValue(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DescriptorFromUCColumns([]UcColumn{
+				{Name: "a_b", TypeName: "MAP", TypeJSON: tc.first, Position: 0},
+				{Name: "a__b", TypeName: "MAP", TypeJSON: tc.other, Position: 1},
+			}, "Message")
+			if err == nil ||
+				!strings.Contains(err.Error(), `incompatible protobuf entries named "ABEntry"`) ||
+				!strings.Contains(err.Error(), `"a_b"`) ||
+				!strings.Contains(err.Error(), `"a__b"`) {
+				t.Fatalf("collision error = %v, want both map field names", err)
+			}
+		})
 	}
 }
 
@@ -473,5 +490,18 @@ func TestDescriptorFromUCSchema_DerivesName(t *testing.T) {
 	}
 	if got := desc.GetName(); got != "AnalyticsEvents" {
 		t.Fatalf("message name = %q, want AnalyticsEvents", got)
+	}
+}
+
+func TestDescriptorFromUCColumns_NullableArray(t *testing.T) {
+	column := UcColumn{Name: "tags", TypeName: "ARRAY", Nullable: true,
+		TypeJSON: `{"type":"array","elementType":"long","containsNull":true}`}
+	desc, err := DescriptorFromUCColumns([]UcColumn{column}, "Message")
+	if err != nil {
+		t.Fatalf("DescriptorFromUCColumns() error = %v", err)
+	}
+	field := fieldByName(t, desc, "tags")
+	if field.GetLabel() != descriptorpb.FieldDescriptorProto_LABEL_REPEATED || field.GetType() != descriptorpb.FieldDescriptorProto_TYPE_INT64 {
+		t.Fatalf("array field = %v, want repeated int64", field)
 	}
 }

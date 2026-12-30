@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -1233,7 +1234,7 @@ func TestNewSendsComposedUserAgent(t *testing.T) {
 	}
 }
 
-func dialEcho(t *testing.T, srv *echoServer) *transport.Conn {
+func dialEcho(t testing.TB, srv *echoServer) *transport.Conn {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	gsrv := grpc.NewServer()
@@ -1919,12 +1920,16 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 						"type_name": "STRUCT",
 						"type_json": `{"type":"struct","fields":[` +
 							`{"name":"name","type":"string","nullable":false},` +
-							`{"name":"tags","type":{"type":"array","elementType":"long","containsNull":false},"nullable":false},` +
-							`{"name":"attributes","type":{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false},"nullable":false}` +
+							`{"name":"tags","type":{"type":"array","elementType":"long","containsNull":true},"nullable":true},` +
+							`{"name":"attributes","type":{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true},"nullable":true}` +
 							`]}`,
 						"nullable": true,
 						"position": 2,
 					},
+					{"name": "tags", "type_name": "ARRAY", "nullable": true, "position": 3,
+						"type_json": `{"type":"array","elementType":"long","containsNull":true}`},
+					{"name": "attributes", "type_name": "MAP", "nullable": true, "position": 4,
+						"type_json": `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":true}`},
 				},
 			})
 		default:
@@ -1973,6 +1978,37 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 	}
 	defer dynamic.Close()
 
+	// A null array element or map value cannot be encoded. A null array or map
+	// field is read as empty; the converter tests cover it.
+	for _, record := range []string{
+		`{"id":1,"tags":[null]}`,
+		`{"id":1,"attributes":{"x":null}}`,
+		`{"id":1,"payload":{"name":"bad","tags":[null]}}`,
+		`{"id":1,"payload":{"name":"bad","attributes":{"x":null}}}`,
+	} {
+		for _, batch := range []bool{false, true} {
+			var err error
+			if batch {
+				_, err = dynamic.IngestJSONRecordsOffset([][]byte{[]byte(record)})
+			} else {
+				_, err = dynamic.IngestJSONOffset([]byte(record))
+			}
+			var zerr *zerobus.Error
+			if !errors.As(err, &zerr) || zerobus.Retryable(err) {
+				t.Errorf("record %s batch %t: error %v, want non-retryable error", record, batch, err)
+			}
+		}
+	}
+	// One bad record keeps the whole batch out of the stream.
+	if _, err := dynamic.IngestJSONRecordsOffset([][]byte{
+		[]byte(`{"id":"9","payload":{"name":"good"}}`),
+		[]byte(`{"id":"9","tags":[null]}`),
+	}); err == nil || zerobus.Retryable(err) {
+		t.Fatalf("mixed batch: error %v, want non-retryable error", err)
+	}
+	if got := len(ingests); got != 0 {
+		t.Fatalf("mixed batch queued %d requests, want 0", got)
+	}
 	if _, err := dynamic.IngestJSONOffset(
 		[]byte(`{"payload":{"name":"missing id"}}`),
 	); err == nil {
@@ -2059,5 +2095,153 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 	batch := <-ingests
 	if got := len(batch.GetIngestRecordBatch().GetProtoEncodedBatch().GetRecords()); got != 2 {
 		t.Fatalf("dynamic batch records = %d, want 2", got)
+	}
+}
+
+func jsonIngestDescriptor(tb testing.TB) []byte {
+	tb.Helper()
+	b, err := proto.Marshal(&descriptorpb.DescriptorProto{
+		Name: proto.String("Record"),
+		Field: []*descriptorpb.FieldDescriptorProto{{
+			Name: proto.String("id"), Number: proto.Int32(1),
+			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+			Type:  descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum(),
+		}},
+	})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return b
+}
+
+// TestJSONConversionWhileAnotherProducerIsBackpressured blocks several JSON
+// producers on stream capacity. Another producer must still convert its record
+// and get its own conversion error at once, not wait behind them.
+func TestJSONConversionWhileAnotherProducerIsBackpressured(t *testing.T) {
+	const blocked = 3
+	for _, batch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("batch=%t", batch), func(t *testing.T) {
+			conn := dialEcho(t, &echoServer{streamID: "stream-backpressure", noAcks: true})
+			sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
+			t.Cleanup(func() { _ = sdk.Close() })
+			st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+				zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+				zerobus.WithProto(jsonIngestDescriptor(t)), zerobus.WithMaxInflight(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+				t.Fatal(err)
+			}
+			blockedCtx, cancelBlocked := context.WithCancel(context.Background())
+			defer cancelBlocked()
+			blockedDone := make(chan error, blocked)
+			for i := range blocked {
+				go func() {
+					var err error
+					if i%2 == 0 {
+						_, err = st.IngestJSONOffsetContext(blockedCtx, []byte(`{"id":2}`))
+					} else {
+						_, err = st.IngestJSONRecordsOffsetContext(blockedCtx, [][]byte{[]byte(`{"id":3}`)})
+					}
+					blockedDone <- err
+				}()
+			}
+			waitFor(t, func() bool { return st.AdmissionWaiters() == blocked },
+				"every blocked producer to wait for stream capacity")
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if batch {
+				_, err = st.IngestJSONRecordsOffsetContext(ctx, [][]byte{[]byte(`{"id":"invalid"}`)})
+			} else {
+				_, err = st.IngestJSONOffsetContext(ctx, []byte(`{"id":"invalid"}`))
+			}
+			var zerr *zerobus.Error
+			if !errors.As(err, &zerr) || errors.Is(err, context.DeadlineExceeded) || zerobus.Retryable(err) {
+				t.Errorf("converting producer error = %v, want non-retryable conversion error", err)
+			}
+			cancelBlocked()
+			for range blocked {
+				if err := <-blockedDone; !errors.Is(err, context.Canceled) {
+					t.Errorf("blocked producer error = %v, want canceled", err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkConcurrentJSONProtoIngest(b *testing.B) {
+	const goroutines = 4
+	conn := dialEcho(b, &echoServer{streamID: "stream-benchmark"})
+	sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
+	defer sdk.Close()
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+		zerobus.WithProto(jsonIngestDescriptor(b)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+	var next atomic.Int64
+	var failed atomic.Bool
+	payload := []byte(`{"id":123}`)
+	var wg sync.WaitGroup
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range goroutines {
+		wg.Go(func() {
+			for next.Add(1) <= int64(b.N) {
+				if _, err := st.IngestJSONOffset(payload); err != nil {
+					failed.Store(true)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	b.StopTimer()
+	if failed.Load() {
+		b.Fatal("ingest failed")
+	}
+	if err := st.Flush(); err != nil {
+		b.Fatal(err)
+	}
+}
+
+func TestConcurrentJSONProtoIngest(t *testing.T) {
+	const workers, records = 8, 50
+	conn := dialEcho(t, &echoServer{streamID: "concurrent-json"})
+	sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
+	t.Cleanup(func() { _ = sdk.Close() })
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+		zerobus.WithProto(jsonIngestDescriptor(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			for range records {
+				var err error
+				if i%2 == 0 {
+					_, err = st.IngestJSONOffset([]byte(`{"id":1}`))
+				} else {
+					_, err = st.IngestJSONRecordsOffset([][]byte{[]byte(`{"id":2}`), []byte(`{"id":3}`)})
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

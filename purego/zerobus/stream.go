@@ -18,7 +18,6 @@ type Stream struct {
 	recordType              zerobuspb.RecordType
 	jsonConverter           *dynamicproto.Converter
 	jsonConverterErr        error
-	conversionGate          chan struct{}
 	maxBatchRecords         int
 	maxBufferedPayloadBytes int64
 	streamConn              io.Closer
