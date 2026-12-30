@@ -289,6 +289,179 @@ mod tests {
         (stream, error_tx)
     }
 
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn mux_ordered_flush_uses_call_deadline_for_held_turn() {
+        let (stream, _errors) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let mux = MultiplexedStream::from_streams(vec![stream]);
+        let held = mux.ffi_admission_ticket().wait().await;
+        let started_at = tokio::time::Instant::now();
+        tokio::time::advance(Duration::from_millis(1_001)).await;
+        let error = mux.flush_ordered(started_at).await.unwrap_err();
+        assert!(error.is_retryable());
+        match error {
+            ZerobusError::StreamClosedError(status) => {
+                assert_eq!(status.code(), GrpcCode::DeadlineExceeded);
+                assert_eq!(status.message(), "Flush timed out");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        drop(held);
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn mux_ordered_flush_returns_terminal_lane_cause_on_turn_expiry() {
+        let (stream, _errors) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let terminal_error = Arc::clone(&stream.terminal_error);
+        let is_closed = Arc::clone(&stream.is_closed);
+        let terminal_token = stream.terminal_token.clone();
+        let mux = MultiplexedStream::from_streams(vec![stream]);
+        let held = mux.ffi_admission_ticket().wait().await;
+        let started_at = tokio::time::Instant::now();
+        let flush = mux.flush_ordered(started_at);
+        tokio::pin!(flush);
+        assert!(futures::poll!(&mut flush).is_pending());
+
+        tokio::time::advance(Duration::from_millis(1_001)).await;
+        let cause = ZerobusError::StreamClosedError(GrpcStatus::permission_denied("denied"));
+        terminal_error.set(cause.clone()).unwrap();
+        is_closed.store(true, Ordering::Release);
+        terminal_token.cancel();
+
+        let error = flush.await.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::PermissionDenied && status.message() == "denied"),
+            "expected terminal lane cause, got {error:?}"
+        );
+        drop(held);
+    }
+
+    // The lane stores its cause before it sets `is_closed`. A turn that expires in
+    // that window must still report the stored cause, not a retryable timeout.
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn mux_ordered_flush_reads_published_cause_before_is_closed() {
+        let (stream, _errors) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let terminal_error = Arc::clone(&stream.terminal_error);
+        let mux = MultiplexedStream::from_streams(vec![stream]);
+        let held = mux.ffi_admission_ticket().wait().await;
+        let started_at = tokio::time::Instant::now();
+        let flush = mux.flush_ordered(started_at);
+        tokio::pin!(flush);
+        assert!(futures::poll!(&mut flush).is_pending());
+
+        tokio::time::advance(Duration::from_millis(1_001)).await;
+        // Publish the cause only. `is_closed` and `terminal_token` stay unset.
+        let cause = ZerobusError::StreamClosedError(GrpcStatus::permission_denied("denied"));
+        terminal_error.set(cause).unwrap();
+
+        let error = flush.await.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::PermissionDenied && status.message() == "denied"),
+            "expected published lane cause, got {error:?}"
+        );
+        drop(held);
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn mux_ordered_flush_waits_for_healthy_lane_then_returns_published_cause() {
+        let (first, _first_errors) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let (second, _second_errors) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let terminal_error = Arc::clone(&first.terminal_error);
+        let mux = MultiplexedStream::from_streams(vec![first, second]);
+        let mut tickets = mux.ffi_flush_tickets().into_iter();
+        let first_turn = tickets.next().unwrap().wait().await;
+        let second_turn = tickets.next().unwrap().wait().await;
+        let flush = mux.flush_ordered(tokio::time::Instant::now());
+        tokio::pin!(flush);
+        assert!(futures::poll!(&mut flush).is_pending());
+
+        // Publish the cause while the flush waits, before the lane is marked closed.
+        terminal_error
+            .set(ZerobusError::StreamClosedError(
+                GrpcStatus::permission_denied("denied"),
+            ))
+            .unwrap();
+        drop(first_turn);
+
+        // The healthy lane's turn is still held: the flush waits for it, like a
+        // flush over every lane, before it reports the failed lane.
+        assert!(futures::poll!(&mut flush).is_pending());
+        drop(second_turn);
+        let error = match futures::poll!(&mut flush) {
+            std::task::Poll::Ready(Err(error)) => error,
+            std::task::Poll::Ready(Ok(())) => panic!("flush succeeded after the lane failed"),
+            std::task::Poll::Pending => panic!("flush did not report the published lane cause"),
+        };
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::PermissionDenied && status.message() == "denied"),
+            "expected published lane cause, got {error:?}"
+        );
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn mux_ordered_flush_covers_ingest_admitted_before_its_turn() {
+        let (stream, _errors) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let ack_tx = stream.logical_last_received_offset_id_tx.clone();
+        let mux = MultiplexedStream::from_streams(vec![stream]);
+        let held = mux.ffi_admission_ticket().wait().await;
+        let ingest_ticket = mux.ffi_admission_ticket();
+        let started_at = tokio::time::Instant::now();
+        let flush = mux.flush_ordered(started_at);
+        tokio::pin!(flush);
+        assert!(futures::poll!(&mut flush).is_pending());
+
+        drop(held);
+        let ingest_admission = ingest_ticket.wait().await;
+        let id = mux.ingest_record(vec![1]).await.unwrap();
+        drop(ingest_admission);
+        assert!(
+            futures::poll!(&mut flush).is_pending(),
+            "flush must snapshot its target after taking its turn"
+        );
+
+        ack_tx.send(Some(id.sub_offset())).unwrap();
+        flush.await.unwrap();
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn mux_ordered_flush_shares_turn_and_ack_deadline() {
+        let (stream, _errors) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let mux = MultiplexedStream::from_streams(vec![stream]);
+        let held = mux.ffi_admission_ticket().wait().await;
+        let ingest_ticket = mux.ffi_admission_ticket();
+        let started_at = tokio::time::Instant::now();
+        let flush = mux.flush_ordered(started_at);
+        tokio::pin!(flush);
+        assert!(futures::poll!(&mut flush).is_pending());
+
+        tokio::time::advance(Duration::from_millis(800)).await;
+        drop(held);
+        let ingest_admission = ingest_ticket.wait().await;
+        mux.ingest_record(vec![1]).await.unwrap();
+        drop(ingest_admission);
+        assert!(futures::poll!(&mut flush).is_pending());
+
+        tokio::time::advance(Duration::from_millis(201)).await;
+        let error = match futures::poll!(&mut flush) {
+            std::task::Poll::Ready(Err(error)) => error,
+            std::task::Poll::Ready(Ok(())) => panic!("flush succeeded before the target was acked"),
+            std::task::Poll::Pending => panic!("flush must expire on the original call deadline"),
+        };
+        assert!(error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::DeadlineExceeded && status.message() == "Flush timed out"),
+            "expected shared flush deadline, got {error:?}"
+        );
+    }
+
     // An ingest in the window between the `is_closed` store and the watch publish must
     // read the stored `terminal_error`, not a synthetic retryable one.
     #[cfg(feature = "test-hooks")]

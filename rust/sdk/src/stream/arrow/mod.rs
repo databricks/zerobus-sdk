@@ -824,7 +824,7 @@ impl ZerobusArrowStream {
     /// Internal method to wait for a specific offset to be acknowledged.
     /// Used by `flush()`, `wait_for_offset()` and the ordered async waits. The wait
     /// ends `flush_timeout_ms` after `started_at`.
-    async fn wait_for_offset_internal(
+    pub(crate) async fn wait_for_offset_internal(
         &self,
         offset_to_wait: OffsetId,
         operation_name: &str,
@@ -919,6 +919,12 @@ impl ZerobusArrowStream {
                 ))
             }
         }
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) async fn mux_last_target(&self) -> Option<OffsetId> {
+        let _guard = self.ingest_mutex.lock().await;
+        self.offset_generator.last()
     }
 
     /// Waits after terminal admission is claimed but before finalization publishes its result.
@@ -1568,6 +1574,12 @@ impl ZerobusArrowStream {
     /// `recreate_arrow_stream`.
     pub(crate) fn stats_exporter(&self) -> Option<Arc<dyn StatsExporter>> {
         self.stats_exporter.clone()
+    }
+
+    /// The failure outcome already published by finalization, read without waiting. `None`
+    /// until finalization publishes one, and after a clean close.
+    pub(crate) fn published_terminal_cause(&self) -> Option<ZerobusError> {
+        self.close.outcome().and_then(Result::err)
     }
 
     pub(crate) fn is_ingest_admission_closed(&self) -> bool {
