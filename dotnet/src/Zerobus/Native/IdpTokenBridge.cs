@@ -47,21 +47,30 @@ internal sealed class IdpTokenBridge
     /// own exception, not an AggregateException, so it is classified like a sync
     /// supplier's. A null task reads as no token.
     /// </summary>
-    internal static Func<string> BlockOn(Func<CancellationToken, Task<string>> supplier) => () =>
+    internal static Func<string> BlockOn(Func<CancellationToken, Task<string>> supplier, CancellationToken cancellationToken) => () =>
     {
-        Task<string>? pending;
-        var synchronizationContext = SynchronizationContext.Current;
+        if (cancellationToken.IsCancellationRequested)
+            throw StreamAuth.CanceledCredentialError();
         try
         {
-            SynchronizationContext.SetSynchronizationContext(null);
-            pending = supplier(CancellationToken.None);
-        }
-        finally
-        {
-            SynchronizationContext.SetSynchronizationContext(synchronizationContext);
-        }
+            Task<string>? pending;
+            var synchronizationContext = SynchronizationContext.Current;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(null);
+                pending = supplier(cancellationToken);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(synchronizationContext);
+            }
 
-        return pending is null ? null! : pending.GetAwaiter().GetResult();
+            return pending is null ? null! : pending.GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw StreamAuth.CanceledCredentialError();
+        }
     };
 
     /// <summary>
