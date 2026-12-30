@@ -274,30 +274,6 @@ mod single_stream_tests {
 
     const TABLE: &str = "single.schema.table";
 
-    /// An idle mux without recovery closes cleanly every time: each lane's clean
-    /// half-close and EOF is not a "closed by server without errors" failure.
-    #[tokio::test]
-    async fn test_idle_close_without_recovery_succeeds_repeatedly(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        setup_tracing();
-        let (_mock_server, server_url) = start_mock_server().await?;
-        let sdk = create_test_sdk(&server_url).await?;
-        for attempt in 0..50 {
-            let mut mux = sdk
-                .stream_builder()
-                .table(TABLE)
-                .headers_provider(Arc::new(TestHeadersProvider::default()))
-                .compiled_proto(create_test_descriptor_proto().unwrap())
-                .recovery(false)
-                .multiplexed(2)
-                .build()
-                .await?;
-            let result = mux.close().await;
-            assert!(result.is_ok(), "close {attempt}: {result:?}");
-        }
-        Ok(())
-    }
-
     #[tokio::test]
     async fn test_ingest_single_record() -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
@@ -474,6 +450,30 @@ mod multi_stream_tests {
         tokio::time::timeout(COMPLETION_TIMEOUT, future)
             .await
             .expect(message)
+    }
+
+    /// An idle mux without recovery closes cleanly when each lane's receiver sees the
+    /// server's EOF before its sender finishes: that EOF answers the caller's half-close
+    /// and is not a "closed by server without errors" failure (#1125).
+    #[tokio::test]
+    async fn test_idle_close_without_recovery_succeeds_when_eof_precedes_sender_exit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (_mock_server, server_url) = start_mock_server().await?;
+        let sdk = create_test_sdk(&server_url).await?;
+        let stream_a = create_test_stream(&sdk, TABLE_A, default_options()).await?;
+        let stream_b = create_test_stream(&sdk, TABLE_B, default_options()).await?;
+
+        // Each sender stops after its half-close, so the receiver gets EOF first.
+        let (reached_a, _proceed_a) = stream_a.arm_after_half_close_barrier().await;
+        let (reached_b, _proceed_b) = stream_b.arm_after_half_close_barrier().await;
+        let mut mux = MultiplexedStream::new(vec![stream_a, stream_b]);
+
+        let result = expect_completion(mux.close(), "close must finish").await;
+        assert!(result.is_ok(), "close: {result:?}");
+        expect_completion(reached_a.notified(), "sender A must half-close").await;
+        expect_completion(reached_b.notified(), "sender B must half-close").await;
+        Ok(())
     }
 
     #[tokio::test]
