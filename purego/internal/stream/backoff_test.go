@@ -63,6 +63,22 @@ func TestRetryDelayIgnoresRetryInfoOnOtherCodes(t *testing.T) {
 	}
 }
 
+// ServerRetryDelay, for stats, reports the hint from any status; the wait the
+// SDK applies still honors it only for ResourceExhausted.
+func TestServerRetryDelayReportsHintFromAnyStatus(t *testing.T) {
+	err := errWithRetryInfo(t, codes.Unavailable, 1500*time.Millisecond)
+	got, ok := ServerRetryDelay(err)
+	if !ok || got != 1500*time.Millisecond {
+		t.Fatalf("ServerRetryDelay = %v, %v; want 1500ms, true", got, ok)
+	}
+	if code, ok := StatusCode(err); !ok || code != uint32(codes.Unavailable) {
+		t.Fatalf("StatusCode = %d, %v; want Unavailable", code, ok)
+	}
+	if d := retryDelay(time.Second, err); d < time.Second || d >= 2*time.Second {
+		t.Fatalf("retryDelay with an Unavailable hint = %v, want the base only", d)
+	}
+}
+
 func TestRetryDelayZeroBaseWithoutHintIsZero(t *testing.T) {
 	if got := retryDelay(0, nil); got != 0 {
 		t.Fatalf("retryDelay(0) = %v, want 0", got)

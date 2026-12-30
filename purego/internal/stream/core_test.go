@@ -3534,7 +3534,7 @@ func TestCoreStreamLogsSuccessfulReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	rpc.closeSignal() // clean server EOF: no wait beyond the drawn backoff
-	waitCondition(t, func() bool { return cs.opens.Load() == 2 }, time.Second)
+	waitCondition(t, func() bool { return cs.Counters().Reconnects == 1 }, time.Second)
 	if err := cs.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -3592,6 +3592,9 @@ func TestCallbackDispatcherLogsPanics(t *testing.T) {
 	dispatcher.enqueueErrors(4, 4, errors.New("failure"))
 	dispatcher.close()
 	dispatcher.wait(time.Second)
+	if got := dispatcher.panics.Load(); got != 2 {
+		t.Fatalf("panics = %d, want 2", got)
+	}
 	if errorsDelivered != 1 {
 		t.Fatalf("OnError calls = %d, want 1", errorsDelivered)
 	}
@@ -3625,6 +3628,9 @@ func TestCallbackDispatcherLogsFirstPanicPerRange(t *testing.T) {
 	dispatcher.enqueueErrors(5, 8, errors.New("failure"))
 	dispatcher.close()
 	dispatcher.wait(time.Second)
+	if got := dispatcher.panics.Load(); got != 4 {
+		t.Fatalf("panics = %d, want 4", got)
+	}
 	decoder := json.NewDecoder(&logs)
 	var first map[string]any
 	if err := decoder.Decode(&first); err != nil {
@@ -3660,8 +3666,9 @@ func TestCallbackDispatcherSurvivesPanickingLogger(t *testing.T) {
 	dispatcher.enqueueAcks(0, 1)
 	dispatcher.close()
 	dispatcher.wait(time.Second)
-	// The test passes when it reaches here: a panic in the user's slog handler
-	// did not crash the worker.
+	if got := dispatcher.panics.Load(); got != 2 {
+		t.Fatalf("panics = %d, want 2", got)
+	}
 }
 
 // goroutineID parses the runtime's stack header. A parse failure returning 0
@@ -3678,6 +3685,139 @@ func TestGoroutineIDIsUniquePerGoroutine(t *testing.T) {
 		t.Fatalf("goroutineID() = %d on a second goroutine, main = %d; want distinct non-zero IDs",
 			got, main)
 	}
+}
+
+func TestCoreStreamCountersTrackRecordsAndAcks(t *testing.T) {
+	ctx := context.Background()
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), nil)
+	defer cs.Close()
+	if err := cs.WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := cs.Counters(); got.LastAckedOffset != -1 || got.RecordsInFlight != 0 {
+		t.Fatalf("fresh counters = %+v", got)
+	}
+	if _, err := cs.Ingest(ctx, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.IngestBatch(ctx, [][]byte{[]byte(`{}`), []byte(`{}`), []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cs.Counters().RecordsInFlight; got != 4 {
+		t.Fatalf("RecordsInFlight before acks = %d, want 4 (one record plus a three-record batch)", got)
+	}
+	// An ack for an offset the sender has not written is a protocol error, so
+	// wait until both requests are on the wire.
+	waitCondition(t, func() bool { return len(rpc.sends) == 2 }, time.Second)
+	rpc.ack(0)
+	if err := cs.WaitForOffset(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := cs.Counters(); got.RecordsInFlight != 3 || got.LastAckedOffset != 0 {
+		t.Fatalf("counters after first ack = %+v, want 3 in flight and offset 0", got)
+	}
+	rpc.ack(1)
+	if err := cs.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := cs.Counters(); got.RecordsInFlight != 0 || got.LastAckedOffset != 1 {
+		t.Fatalf("counters after flush = %+v, want 0 in flight and offset 1", got)
+	}
+}
+
+func TestCoreStreamCountersCountReconnectsNotRoutineEOF(t *testing.T) {
+	first, second := newFakeRPC(), newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(first, second), nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := cs.Counters().Reconnects; got != 0 {
+		t.Fatalf("Reconnects after first open = %d, want 0", got)
+	}
+	first.close()
+	waitCondition(t, func() bool { return cs.Counters().Reconnects == 1 }, time.Second)
+	// A bare server EOF carries no close signal, so like the Rust core it is
+	// recorded as the last error, as a retryable server close.
+	got := cs.Counters().LastError
+	if got == nil || !errors.Is(got, errServerClosedStream) {
+		t.Fatalf("LastError after a bare server EOF = %v, want the server-closed error", got)
+	}
+}
+
+// A failed open that a later attempt fixes is not recorded: Stats().LastError
+// stays nil, like the Rust core. The terminal path still records its cause.
+func TestCoreStreamCountersSkipRecoveredOpenFailure(t *testing.T) {
+	rpc := newFakeRPC()
+	opener := &failFirstOpen{fakeOpener: newFakeOpener(rpc)}
+	cfg := testConfig()
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := opener.openCount(); got != 2 {
+		t.Fatalf("Open attempts = %d, want 2 (one failed, one fixed it)", got)
+	}
+	if got := cs.Counters().LastError; got != nil {
+		t.Fatalf("LastError after a recovered failed open = %v, want nil", got)
+	}
+}
+
+func TestCoreStreamCountersRecordTerminalError(t *testing.T) {
+	rpc := newScriptedRPC()
+	cs := newCoreForTest(testParams(), testConfig(), &scriptedOpener{rpc: rpc}, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rpc.fail(status.Error(codes.InvalidArgument, "bad record"))
+	waitCondition(t, cs.IsClosed, time.Second)
+	got := cs.Counters()
+	if got.LastError == nil || got.LastErrorAt.IsZero() {
+		t.Fatalf("LastError = %v at %v, want the terminal cause", got.LastError, got.LastErrorAt)
+	}
+	if !strings.Contains(got.LastError.Error(), "bad record") {
+		t.Fatalf("LastError = %v, want the server message", got.LastError)
+	}
+	if code, ok := statusCodeOf(got.LastError); !ok || code != codes.InvalidArgument {
+		t.Fatalf("LastError status = %v, %v; want InvalidArgument", code, ok)
+	}
+}
+
+func TestCoreStreamCountersRecordExhaustionAsTerminal(t *testing.T) {
+	cfg := testConfig()
+	cfg.RecoveryRetries = 1
+	rpc := newFakeRPC()
+	rpc.close()
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	got := cs.Counters().LastError
+	if got == nil || !strings.Contains(got.Error(), "recovery exhausted") {
+		t.Fatalf("LastError = %v, want recovery exhausted", got)
+	}
+}
+
+func TestCoreStreamCountersReportCallbackPanics(t *testing.T) {
+	cb := &callbackFuncs{onAck: func(int64) { panic("ack panic") }}
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), cb)
+	defer cs.Close()
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	rpc.ack(0)
+	waitCondition(t, func() bool { return cs.Counters().CallbackPanics == 1 }, time.Second)
+}
+
+// statusCodeOf reports the gRPC code carried by err, for test assertions.
+func statusCodeOf(err error) (codes.Code, bool) {
+	st, ok := status.FromError(err)
+	return st.Code(), ok
 }
 
 func TestCoreStreamConfigCallbackMaxWaitDefaults(t *testing.T) {
@@ -3898,3 +4038,30 @@ func TestCoreStreamCloseFromCallbackDoesNotDeadlock(t *testing.T) {
 
 // GetUnacked keeps the never-acknowledged records of a terminal failure,
 // before and after Close, not only on an empty stream.
+func TestCoreStreamCountersKeepInFlightAfterTerminalFailure(t *testing.T) {
+	ctx := context.Background()
+	rpc := newScriptedRPC()
+	cs := newCoreForTest(testParams(), testConfig(), &scriptedOpener{rpc: rpc}, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := cs.Ingest(ctx, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 3 }, time.Second)
+	rpc.ack(0)
+	waitCondition(t, func() bool { return cs.Counters().RecordsInFlight == 2 }, time.Second)
+	rpc.fail(status.Error(codes.InvalidArgument, "bad record"))
+	waitCondition(t, cs.IsClosed, time.Second)
+	if got := cs.Counters().RecordsInFlight; got != 2 {
+		t.Fatalf("RecordsInFlight after terminal failure = %d, want 2", got)
+	}
+	// Close returns the terminal failure here; only the counter matters.
+	_ = cs.Close()
+	if got := cs.Counters().RecordsInFlight; got != 2 {
+		t.Fatalf("RecordsInFlight after Close = %d, want 2", got)
+	}
+}

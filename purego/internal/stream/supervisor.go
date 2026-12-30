@@ -136,7 +136,7 @@ superviseLoop:
 			// failure is being retried: reason names the gRPC code or error
 			// class, never the error text, which can carry response bodies or
 			// credentials. A first-open retry is not a reconnect, so it gets
-			// its own message.
+			// its own message and does not read as Stats.Reconnects.
 			msg := "reconnecting stream"
 			if !openedOnce {
 				msg = "retrying first open"
@@ -223,15 +223,26 @@ superviseLoop:
 			continue
 		}
 
+		// A server pause is routine, so it is not recorded for Stats.
 		if runErr == nil {
 			// Server closed the stream cleanly (EOF). Treat as a retryable
 			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
 			// after a clean end of stream, this waits the retry delay first.
+			// The close carries no close signal, so like the Rust core it is
+			// recorded for Stats; a rotation (close signal, then EOF) is the
+			// pause path above and stays unrecorded.
 			runErr = errServerClosedStream
 		}
 
 		var openErr *openFailure
 		isOpenFailure := errors.As(runErr, &openErr)
+		// A failed open is not recorded while a later attempt can still fix it,
+		// matching the Rust core: Stats().LastError keeps the stream's real
+		// failure instead of a rejection the next open recovers from. The
+		// terminal path below still records the final cause.
+		if !isOpenFailure {
+			cs.recordError(runErr, false)
+		}
 		// The one-shot credential refresh belongs to the first open: it is
 		// available only while a first-open retry remains, under the same
 		// effective budget the open itself retries with. Unlike Rust's
@@ -283,6 +294,7 @@ superviseLoop:
 			"reason", logReason(err), "retryable", isRetryable(err))
 	}
 	cs.signalReady(err)
+	cs.recordError(err, true)
 	cs.wm.fail(err)
 	cs.setTerminalErr(err)
 

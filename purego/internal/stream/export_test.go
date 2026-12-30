@@ -19,7 +19,7 @@ func (b *buffer[Req]) enqueue(ctx context.Context, offset int64, msg Req) error 
 
 // append adds a single-unit item, the shape every atomic-protocol test uses.
 func (b *buffer[Req]) append(offset int64, msg Req, weight int64) error {
-	return b.appendUnits(offset, msg, 1, weight)
+	return b.appendUnits(offset, msg, 1, 1, weight)
 }
 
 // requeue replays the in-flight set without a payload slicer.
