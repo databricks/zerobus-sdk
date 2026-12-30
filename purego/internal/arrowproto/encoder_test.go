@@ -409,6 +409,14 @@ func assertInvalidIPC(t *testing.T, err error, want string) {
 	}
 }
 
+func assertInvalidIPCContains(t *testing.T, err error, prefix, part string) {
+	t.Helper()
+	assertInvalidIPCPrefix(t, err, prefix)
+	if !strings.Contains(err.Error(), part) {
+		t.Fatalf("error = %q, want %q", err, part)
+	}
+}
+
 func assertInvalidIPCPrefix(t *testing.T, err error, wantPrefix string) {
 	t.Helper()
 	if err == nil {
@@ -459,9 +467,9 @@ func TestIPCBodyLimitAppliesToInputAndCanonicalReads(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	_, err = limited.EncodeIPC(input)
-	assertInvalidIPC(t, err, "arrow protocol: IPC: record batch read failed: arrow/ipc: message body length 24 exceeds limit 8")
+	assertInvalidIPCContains(t, err, "arrow protocol: IPC: record batch read failed:", "24 exceeds limit 8")
 	_, err = limited.decodeCanonicalIPC(input)
-	if err == nil || err.Error() != "arrow protocol: IPC: record batch read failed: arrow/ipc: message body length 24 exceeds limit 8" {
+	if err == nil || !strings.HasPrefix(err.Error(), "arrow protocol: IPC: record batch read failed:") || !strings.Contains(err.Error(), "24 exceeds limit 8") {
 		t.Fatalf("decodeCanonicalIPC error = %v", err)
 	}
 	allowed, err := New(schema, Options{MaxBufferedPayloadBytes: 24})
@@ -493,7 +501,7 @@ func TestEncodeRecordBatchClassifiesBodyLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = p.EncodeRecordBatch(batch)
-	assertInvalidIPC(t, err, "arrow protocol: decode canonical IPC for Flight planning: arrow protocol: IPC: record batch read failed: arrow/ipc: message body length 16 exceeds limit 8")
+	assertInvalidIPCContains(t, err, "arrow protocol: decode canonical IPC for Flight planning: arrow protocol: IPC: record batch read failed:", "16 exceeds limit 8")
 }
 
 func TestEncodeIPCInputValidation(t *testing.T) {

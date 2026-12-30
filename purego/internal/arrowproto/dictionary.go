@@ -118,9 +118,6 @@ func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
 	}
 	rows := int64(indices.Len())
 	typ := values.DataType()
-	for typ.ID() == arrow.EXTENSION {
-		typ = typ.(arrow.ExtensionType).StorageType()
-	}
 	validity := rows / 8
 	if rows%8 != 0 {
 		validity++

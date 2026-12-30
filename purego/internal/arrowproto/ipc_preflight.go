@@ -63,8 +63,10 @@ type ipcExpansion struct {
 	// bufferEntries counts buffer vector entries, variadic included.
 	bufferEntries int64
 	// Dictionary entries and batch rows bound hydration before admission.
-	dictionaryPerRow int64
-	rows             int64
+	dictionaryPerRow   int64
+	dictionaryBitmaps  int64
+	dictionaryOverhead int64
+	rows               int64
 }
 
 func (e *ipcExpansion) add(other ipcExpansion) error {
@@ -215,7 +217,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema) (expansion ipcExpa
 			if err != nil {
 				return ipcExpansion{}, err
 			}
-			perRow, ok := ipcDictionaryPerRow(header, recordBatch, body, dictionaryTypes)
+			perRow, bitmaps, overhead, ok := ipcDictionaryPerRow(header, recordBatch, body, dictionaryTypes)
 			if !ok {
 				uses := int64(1)
 				if schema != nil {
@@ -225,8 +227,22 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema) (expansion ipcExpa
 					}
 				}
 				perRow = saturatingProduct(uses, saturatingSum(batchExpansion.decodedBodyBytes, saturatingProduct(batchExpansion.bufferEntries, 32)))
+				if id, valid := ipcInt64Field(header, 4); valid && dictionaryTypes[id].value != nil {
+					typ := dictionaryTypes[id].value
+					if arrow.IsBinaryLike(typ.ID()) || arrow.IsLargeBinaryLike(typ.ID()) {
+						width := int64(4)
+						if arrow.IsLargeBinaryLike(typ.ID()) {
+							width = 8
+						}
+						perRow = saturatingProduct(uses, saturatingSum(batchExpansion.decodedBodyBytes, width))
+						bitmaps = uses
+						overhead = saturatingProduct(uses, saturatingSum(width, saturatingProduct(batchExpansion.bufferEntries, 32)))
+					}
+				}
 			}
 			expansion.dictionaryPerRow = saturatingSum(expansion.dictionaryPerRow, perRow)
+			expansion.dictionaryBitmaps = saturatingSum(expansion.dictionaryBitmaps, bitmaps)
+			expansion.dictionaryOverhead = saturatingSum(expansion.dictionaryOverhead, overhead)
 		case ipcHeaderRecordBatch:
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf(

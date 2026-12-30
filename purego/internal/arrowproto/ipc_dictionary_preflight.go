@@ -106,52 +106,77 @@ func ipcVector(table flatbuffers.Table, slot, width uint64) (uint64, uint64, boo
 	return start, count, true
 }
 
-// ipcDictionaryPerRow walks uncompressed dictionary entries once. It wraps
-// buffers without decoding them. Non-native offset buffers need a swapped copy.
-func ipcDictionaryPerRow(header, batch flatbuffers.Table, body []byte, types map[int64]ipcDictionaryType) (int64, bool) {
-	_, compressed, err := ipcTableField(batch, recordBatchCompressionSlot, 4)
-	if err != nil || compressed {
-		return 0, false
-	}
+// ipcDictionaryPerRow bounds fixed-width values without reading the body. It
+// walks uncompressed variable-width entries; non-native offsets need a copy.
+func ipcDictionaryPerRow(header, batch flatbuffers.Table, body []byte, types map[int64]ipcDictionaryType) (perRow, bitmaps, overhead int64, ok bool) {
 	id, ok := ipcInt64Field(header, 4)
 	if !ok {
-		return 0, false
+		return 0, 0, 0, false
 	}
 	typ, ok := types[id]
 	if !ok {
-		return 0, false
+		return 0, 0, 0, false
+	}
+	if fixed, ok := typ.value.(arrow.FixedWidthDataType); ok {
+		width, maps := int64(fixed.BitWidth()/8), int64(1)
+		if fixed.BitWidth() < 8 {
+			maps++
+		}
+		return saturatingProduct(width, typ.uses), saturatingProduct(maps, typ.uses), saturatingProduct(64, typ.uses), true
+	}
+	_, compressed, err := ipcTableField(batch, recordBatchCompressionSlot, 4)
+	if err != nil || compressed {
+		return 0, 0, 0, false
 	}
 	nodes, nodeCount, ok := ipcVector(batch, recordBatchNodesSlot, 16)
 	if !ok {
-		return 0, false
+		return 0, 0, 0, false
 	}
 	buffers, bufferCount, ok := ipcVector(batch, recordBatchBuffersSlot, 16)
 	if !ok {
-		return 0, false
+		return 0, 0, 0, false
 	}
 	reader := ipcDictionaryBuffers{metadata: batch.Bytes, body: body, nodes: nodes, nodeCount: nodeCount, buffers: buffers, bufferCount: bufferCount, swap: typ.swap}
 	data, ok := reader.read(typ.value)
 	if !ok {
-		return 0, false
+		return 0, 0, 0, false
 	}
 	defer data.Release()
 	if reader.nodeCount != 0 || reader.bufferCount != 0 {
-		return 0, false
+		return 0, 0, 0, false
 	}
 	count := max(data.Len(), 1)
 	if ipcFixedDictionaryValue(typ.value) {
 		count = 1
 	} else if data.Len() > max(4096, len(body)) {
 		// Malformed metadata can claim billions of values with no body bytes.
-		return 0, false
+		return 0, 0, 0, false
 	}
 	seen := make(map[*memory.Buffer]struct{})
 	var largest int64
+	large := arrow.IsLargeBinaryLike(typ.value.ID())
+	binary := arrow.IsBinaryLike(typ.value.ID()) || large
 	for i := 0; i < count; i++ {
-		largest = max(largest, dictionaryEntryBytes(data, rowWindow{offset: int64(i), length: 1}, seen))
+		window := rowWindow{offset: int64(i), length: 1}
+		if binary {
+			first, last, valid := offsetRange(data, window, large)
+			if !valid || len(data.Buffers()) < 3 || (data.Buffers()[2] == nil && last != 0) || (data.Buffers()[2] != nil && last > int64(data.Buffers()[2].Len())) {
+				return 0, 0, 0, false
+			}
+			largest = max(largest, last-first)
+		} else {
+			largest = max(largest, dictionaryEntryBytes(data, window, seen))
+		}
 	}
-	perRow := saturatingSum(largest, saturatingProduct(bufferEntryCount(data), 32))
-	return saturatingProduct(perRow, typ.uses), true
+	framing := saturatingProduct(bufferEntryCount(data), 32)
+	if binary {
+		width := int64(4)
+		if large {
+			width = 8
+		}
+		return saturatingProduct(saturatingSum(largest, width), typ.uses), typ.uses, saturatingProduct(saturatingSum(framing, width), typ.uses), true
+	}
+	return saturatingProduct(largest, typ.uses), 0, saturatingProduct(framing, typ.uses), true
 }
 
 func ipcFixedDictionaryValue(typ arrow.DataType) bool {

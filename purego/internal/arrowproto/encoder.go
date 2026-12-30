@@ -229,8 +229,9 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 // stream with the exact schema and metadata, and one non-empty RecordBatch. An
 // end-of-stream marker is optional; no bytes may follow it. It supports
 // LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same unmodified bytes.
-// It includes a bound for dictionary hydration. Invalid input is non-retryable,
-// and EncodeIPC does not retain a reference to data.
+// It bounds dictionary hydration. For compressed binary or nested dictionaries,
+// it charges the full decoded dictionary per row and may reject small batches.
+// Invalid input is non-retryable; EncodeIPC does not retain data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	var schema *arrow.Schema
 	if p.dictionaryColumns > 0 {
@@ -246,6 +247,8 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	}
 	if p.dictionaryColumns > 0 {
 		bound := saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
+		bound = saturatingSum(bound, saturatingProduct(expansion.rows/8+min(expansion.rows%8, 1), expansion.dictionaryBitmaps))
+		bound = saturatingSum(bound, expansion.dictionaryOverhead)
 		inputBytes, err = addInt64Saturating(inputBytes, bound)
 		if err != nil {
 			return math.MaxInt64, nil
@@ -275,7 +278,7 @@ func (p *Protocol) EstimateRecordBatchRetainedSize(
 		return 0, err
 	}
 	inputBytes, err := addInt64Saturating(
-		totalRecordBufferSize(batch),
+		totalRecordBufferSize(batch, p.dictionaryColumns > 0),
 		recordBatchMetadataSize(batch),
 	)
 	if err != nil {
@@ -490,18 +493,21 @@ func absentArrayData(data arrow.ArrayData) bool {
 	return ok && concrete == nil
 }
 
-// totalRecordBufferSize sums the bytes a batch's columns hold. A slice shares
-// its parent's buffers, so a buffer's own length reports the parent's whole
+// totalRecordBufferSize sums the bytes a batch's columns hold, except skipped
+// dictionaries. A slice shares its parent's buffers, so their length reports the
 // extent: charging that would reject a ten-row slice of a million-row batch.
 // Every node — nested children included — is therefore charged from the row
 // window the batch covers rather than from buffer lengths. Layouts with no
 // per-row rule (list-view, union, run-end-encoded) still fall back to whole
 // buffers, an over-estimate that reconciliation corrects once the payload
 // exists.
-func totalRecordBufferSize(batch arrow.RecordBatch) int64 {
+func totalRecordBufferSize(batch arrow.RecordBatch, skipDictionaries bool) int64 {
 	seen := make(map[*memory.Buffer]struct{})
 	var total int64
 	for _, column := range batch.Columns() {
+		if skipDictionaries && column.DataType().ID() == arrow.DICTIONARY {
+			continue
+		}
 		data := column.Data()
 		size, err := addInt64Saturating(
 			total,

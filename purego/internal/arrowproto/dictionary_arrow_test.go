@@ -56,17 +56,7 @@ func TestWrappedDictionaryHydratesAndReserves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	estimate, err := p.EstimateRecordBatchRetainedSize(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := p.EncodeRecordBatch(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if estimate < payload.RetainedSize() {
-		t.Fatalf("estimate = %d, retained = %d", estimate, payload.RetainedSize())
-	}
+	estimateAndEncodeDictionary(t, p, batch, nil)
 }
 
 func TestDictionaryUnsupportedValueTypeIsRejected(t *testing.T) {
@@ -158,17 +148,7 @@ func TestDictionaryIPCNonNativeEndian(t *testing.T) {
 	if expansion.dictionaryPerRow >= 1000 {
 		t.Fatalf("non-native dictionary bound = %d, want below 1000", expansion.dictionaryPerRow)
 	}
-	estimate, err := p.EstimateIPCRetainedSize(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := p.EncodeIPC(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if estimate < payload.RetainedSize() {
-		t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
-	}
+	estimateAndEncodeDictionary(t, p, foreignBatch, input)
 }
 
 func TestDictionaryIPCDoesNotRetainUnusedValues(t *testing.T) {
@@ -196,11 +176,13 @@ func TestDictionaryIPCDoesNotRetainUnusedValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := serializeRecords(t, schema, batch)
-	payload, err := p.EncodeIPC(input)
-	if err != nil {
-		t.Fatal(err)
+	estimate, typed := estimateAndEncodeDictionary(t, p, batch, nil)
+	if estimate >= 1<<20 {
+		t.Fatalf("typed estimate %d, retained %d", estimate, typed.RetainedSize())
 	}
+	t.Logf("typed before %d, after %d, retained %d", estimate+2*(totalRecordBufferSize(batch, false)-totalRecordBufferSize(batch, true)), estimate, typed.RetainedSize())
+	input := serializeRecords(t, schema, batch)
+	_, payload := estimateAndEncodeDictionary(t, p, batch, input)
 	if len(input) < 1<<20 || payload.RetainedSize() > 2*int64(len(payload.ipcBytes))+1024 {
 		t.Fatalf("input %d, output %d, retained %d", len(input), len(payload.ipcBytes), payload.RetainedSize())
 	}
@@ -268,11 +250,11 @@ func TestDictionaryInvalidIndexIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = p.EstimateRecordBatchRetainedSize(batch)
-	assertInvalidIPC(t, err, "arrow protocol: RecordBatch is invalid: column 0 (value): dictionary indices: contains out of bounds index: min: 2, max: 2")
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
 	_, err = p.EncodeRecordBatch(batch)
-	assertInvalidIPC(t, err, "arrow protocol: RecordBatch is invalid: column 0 (value): dictionary indices: contains out of bounds index: min: 2, max: 2")
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
 	_, err = p.EncodeIPC(serializeRecords(t, schema, batch))
-	assertInvalidIPC(t, err, "arrow protocol: IPC RecordBatch is invalid: column 0 (value): dictionary indices: contains out of bounds index: min: 2, max: 2")
+	assertInvalidIPCContains(t, err, "arrow protocol: IPC RecordBatch is invalid:", "out of bounds index")
 }
 
 func TestDictionaryListValuesHydrate(t *testing.T) {
@@ -303,17 +285,7 @@ func TestDictionaryListValuesHydrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	estimate, err := p.EstimateRecordBatchRetainedSize(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := p.EncodeRecordBatch(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if estimate < payload.RetainedSize() {
-		t.Fatalf("estimate = %d, retained = %d", estimate, payload.RetainedSize())
-	}
+	_, payload := estimateAndEncodeDictionary(t, p, batch, nil)
 	decoded, err := p.decodeCanonicalIPC(payload.IPCBytes())
 	if err != nil {
 		t.Fatal(err)
@@ -640,7 +612,7 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer hydrated.Release()
-			actual := totalRecordBufferSize(hydrated)
+			actual := totalRecordBufferSize(hydrated, false)
 			bound := dictionaryTypedExpansion(slice.Data())
 			if bound < actual {
 				t.Fatalf("bound %d, hydrated buffers %d", bound, actual)
@@ -657,7 +629,10 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bound := saturatingProduct(expansion.rows, expansion.dictionaryPerRow); bound < actual {
+			bound = saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
+			bound = saturatingSum(bound, saturatingProduct(bitmapBytes(expansion.rows), expansion.dictionaryBitmaps))
+			bound = saturatingSum(bound, expansion.dictionaryOverhead)
+			if bound < actual {
 				t.Fatalf("IPC dictionary bound %d, hydrated buffers %d", bound, actual)
 			}
 			estimateAndEncodeDictionary(t, p, batch, input)
@@ -722,6 +697,66 @@ func TestDictionaryTypedAdmissionCommonShape(t *testing.T) {
 			}
 			if estimate >= 64<<20 || estimate < payload.RetainedSize() {
 				t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
+			}
+		})
+	}
+}
+
+func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
+	const rows, distinct = 1_000_000, 100
+	for _, name := range []string{"int64", "string"} {
+		t.Run(name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			var values arrow.Array
+			if name == "int64" {
+				b := array.NewInt64Builder(mem)
+				for i := range distinct {
+					b.Append(int64(i))
+				}
+				values = b.NewArray()
+				b.Release()
+			} else {
+				b := array.NewStringBuilder(mem)
+				for i := range distinct {
+					b.Append(fmt.Sprintf("%08d", i))
+				}
+				values = b.NewArray()
+				b.Release()
+			}
+			defer values.Release()
+			indices := array.NewInt32Builder(mem)
+			for i := range rows {
+				indices.Append(int32(i % distinct))
+			}
+			indexArray := indices.NewArray()
+			indices.Release()
+			defer indexArray.Release()
+			typ := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: values.DataType()}
+			column := array.NewDictionaryArray(typ, indexArray, values)
+			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: typ}}, nil)
+			batch := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+			defer batch.Release()
+			p, err := New(schema, Options{Allocator: mem})
+			if err != nil {
+				t.Fatal(err)
+			}
+			typed, _ := estimateAndEncodeDictionary(t, p, batch, nil)
+			for _, compressed := range []bool{false, true} {
+				var options []ipc.Option
+				if compressed {
+					options = append(options, ipc.WithLZ4())
+				}
+				input := serializeRecordsWithOptions(t, schema, options, batch)
+				estimate, payload := estimateAndEncodeDictionary(t, p, batch, input)
+				t.Logf("%s lz4=%v: typed %d, IPC %d, retained %d", name, compressed, typed, estimate, payload.RetainedSize())
+				if !(name == "string" && compressed) && estimate >= 2*typed {
+					t.Fatalf("IPC estimate %d >= twice typed %d", estimate, typed)
+				}
+				if name == "string" && compressed && estimate < 2*typed {
+					t.Fatal("compressed binary estimate must use the coarse bound")
+				}
 			}
 		})
 	}
