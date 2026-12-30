@@ -10,6 +10,7 @@ Examples are organized by data format and ingestion pattern:
 | ------------ | ---------------- | ------------------- | ------------------------------- |
 | JSON Single  | JSON             | Single-record       | `examples/json/single/main.go`  |
 | JSON Batch   | JSON             | Batch               | `examples/json/batch/main.go`   |
+| JSON Ack Callback (Beta) | JSON | Single-record, ack callback | `examples/json/ack_callback/main.go` |
 | JSON PAT     | JSON             | Single-record       | `examples/json/pat/main.go`     |
 | Proto Single | Protocol Buffers | Single-record       | `examples/proto/single/main.go` |
 | Proto Batch  | Protocol Buffers | Batch               | `examples/proto/batch/main.go`  |
@@ -72,6 +73,10 @@ go run main.go
 
 # Batch
 cd examples/json/batch
+go run main.go
+
+# Ack callback (Beta)
+cd examples/json/ack_callback
 go run main.go
 
 # Personal access token (Private Preview; needs DATABRICKS_TOKEN and the build tag)
