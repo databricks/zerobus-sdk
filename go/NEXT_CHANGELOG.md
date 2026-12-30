@@ -8,6 +8,17 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `IngestRecordNowait` and `IngestRecordsNowait` now
+  check the input as `IngestRecordOffset` and `IngestRecordsOffset` do before they
+  return. A record or batch over the payload limit (10,420,224 bytes) or a payload
+  that does not match the stream's record type now returns a non-retryable
+  `ZerobusError` and nothing is queued; a closed or failed stream returns its error.
+  Before, the call returned `nil` and the background task dropped the records with
+  no error, so they were lost and `Flush()` still succeeded
+  ([#1659](https://github.com/databricks/zerobus-sdk/issues/1659)).
+  Migration: check the error of the nowait calls. For a size error, split the batch
+  and send the parts again; don't resend only the records from the index the error
+  names.
 - The JSON ingest calls now reject a record that contains a NUL byte with a
   non-retryable `ZerobusError`. Before, the record was cut at the NUL, only the part
   before it was sent, and the call reported success. This applies to `string`

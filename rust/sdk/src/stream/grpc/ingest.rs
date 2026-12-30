@@ -192,7 +192,7 @@ impl ZerobusStream {
     }
 
     #[allow(clippy::result_large_err)]
-    fn check_open(&self) -> ZerobusResult<()> {
+    pub(crate) fn check_open(&self) -> ZerobusResult<()> {
         if self.user_closed.load(Ordering::Acquire) {
             return Err(ZerobusError::InvalidStateError("Stream is closed".into()));
         }
@@ -249,7 +249,10 @@ impl ZerobusStream {
     ///
     /// Returns the logical offset directly without waiting for acknowledgment.
     /// Used by the public `ingest_*_offset` methods.
-    async fn enqueue_prepared_batch(&self, encoded_batch: EncodedBatch) -> ZerobusResult<OffsetId> {
+    pub(crate) async fn enqueue_prepared_batch(
+        &self,
+        encoded_batch: EncodedBatch,
+    ) -> ZerobusResult<OffsetId> {
         let reservation = self.reserve_capacity().await?;
         self.enqueue_reserved_admitted(encoded_batch, reservation, || Ok(()))
             .await

@@ -674,8 +674,8 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 }
 
 // IngestRecordNowait ingests a record into the stream without waiting for it to be queued (fire-and-forget).
-// The function returns immediately after spawning a background task to queue the record.
-// Ingestion errors from the background task are silently ignored.
+// It checks the record as IngestRecordOffset() does, then returns after spawning a
+// background task to queue it. Errors from the background task are silently ignored.
 //
 // Nothing reports when the task has queued the record. Flush() and Close() cover only
 // records that are already queued, so they can return before this record is queued
@@ -687,15 +687,17 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 //   - string for JSON encoded records; a string that contains a NUL byte fails
 //     with a non-retryable *ZerobusError
 //
-// Returns an error only for argument validation failures (e.g. nil stream, invalid payload type,
-// a JSON record that contains a NUL byte).
+// Returns a non-retryable *ZerobusError, and queues nothing, for an invalid payload
+// type, a JSON record that contains a NUL byte, a payload that does not match the
+// stream's record type, or a record over the payload limit (10,420,224 bytes). On a
+// closed or failed stream it returns the same error as IngestRecordOffset().
 //
-// If the stream closes before the background task queues the record, the record
-// is dropped and nothing reports it.
+// If the stream closes after this call returns and before the background task
+// queues the record, the record is dropped and nothing reports it.
 //
 // Example:
 //
-//	// Only argument validation errors are returned; the record can still be lost.
+//	// The record can still be lost after a nil error.
 //	if err := stream.IngestRecordNowait(`{"field": "value"}`); err != nil {
 //	    log.Fatal(err)
 //	}
@@ -722,7 +724,8 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 }
 
 // IngestRecordsNowait ingests a batch of records without waiting for them to be queued (fire-and-forget).
-// Returns immediately after the records are handed off; ingestion errors from the background task are silently ignored.
+// It checks the batch as IngestRecordsOffset() does, then returns after the records are
+// handed off; errors from the background task are silently ignored.
 //
 // Nothing reports when the task has queued the batch. Flush() and Close() cover only
 // records that are already queued, so they can return before this batch is queued
@@ -735,15 +738,20 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 //     batch fails with a non-retryable *ZerobusError and nothing is queued
 //
 // All records in the batch must be of the same type.
-// Returns an error only for argument validation failures (nil stream, mixed types, invalid payload type,
-// a JSON record that contains a NUL byte).
+// Returns a non-retryable *ZerobusError, and queues nothing, for mixed or invalid
+// payload types, a JSON record that contains a NUL byte, records that do not match
+// the stream's record type, or a batch whose total size is over the payload limit
+// (10,420,224 bytes). The size error names the 0-based index of the first record
+// over the limit; split the batch, and don't resend only the records from that
+// index on. On a closed or failed stream it returns the same error as
+// IngestRecordsOffset().
 //
-// If the stream closes before the background task queues the batch, the batch is
-// dropped and nothing reports it.
+// If the stream closes after this call returns and before the background task
+// queues the batch, the batch is dropped and nothing reports it.
 //
 // Example:
 //
-//	// Only argument validation errors are returned; the records can still be lost.
+//	// The records can still be lost after a nil error.
 //	err := stream.IngestRecordsNowait([]interface{}{
 //	    `{"field": "value1"}`,
 //	    `{"field": "value2"}`,

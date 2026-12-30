@@ -12,7 +12,8 @@ use crate::federated::{
 };
 use databricks_zerobus_ingest_sdk::internal::{
     arrow_stream_has_ingested_c_data, capture_arrow_recreate_source, close_stream,
-    flush_grpc_stream_ordered, grpc_admission_ticket, grpc_admission_ticket_timed,
+    enqueue_prepared_grpc_batch, flush_grpc_stream_ordered, grpc_admission_ticket,
+    grpc_admission_ticket_timed, prepare_grpc_record, prepare_grpc_records,
     recreate_arrow_stream_from_source,
 };
 use databricks_zerobus_ingest_sdk::{
@@ -2286,10 +2287,31 @@ pub(crate) unsafe fn clone_stream_arc(stream: *mut CZerobusStream) -> Arc<Zerobu
     Arc::from_raw(stream as *const ZerobusStream)
 }
 
+/// Writes the result of a nowait call's checks, and on success spawns the task
+/// that queues the prepared batch. That task drops a later error, such as the
+/// stream closing before the batch is queued.
+fn finish_nowait(
+    stream_arc: Arc<ZerobusStream>,
+    prepared: ZerobusResult<databricks_zerobus_ingest_sdk::EncodedBatch>,
+    result: *mut CResult,
+) {
+    match prepared {
+        Ok(batch) => {
+            write_success_result(result);
+            RUNTIME.spawn(async move {
+                let _ = enqueue_prepared_grpc_batch(&stream_arc, batch).await;
+            });
+        }
+        Err(err) => write_result(result, CResult::error(err)),
+    }
+}
+
 /// Ingest a protobuf record without waiting for the record to be queued (fire-and-forget).
 ///
-/// Spawns a background task to queue the record and returns immediately.
-/// The result only reflects argument validation errors; ingestion errors are silently ignored.
+/// Checks the record at the call, as `zerobus_stream_ingest_proto_record` does, then
+/// spawns a background task to queue it and returns. The result reports the
+/// argument checks, a closed stream, and a record over the payload limit
+/// (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`); errors after that are dropped.
 ///
 /// # Safety
 /// Keep the handle valid until this call returns. The task retains its own
@@ -2318,21 +2340,18 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_nowait(
         }
 
         let data_slice = unsafe { std::slice::from_raw_parts(data, data_len) };
-        let data_vec = data_slice.to_vec();
         let stream_arc = unsafe { clone_stream_arc(stream) };
-
-        write_success_result(result);
-        RUNTIME.spawn(async move {
-            let payload = EncodedRecord::Proto(data_vec);
-            let _ = stream_arc.ingest_record_offset(payload).await;
-        });
+        let prepared = prepare_grpc_record(&stream_arc, EncodedRecord::Proto(data_slice.to_vec()));
+        finish_nowait(stream_arc, prepared, result);
     })
 }
 
 /// Ingest a JSON record without waiting for the record to be queued (fire-and-forget).
 ///
-/// Spawns a background task to queue the record and returns immediately.
-/// The result only reflects argument validation errors; ingestion errors are silently ignored.
+/// Checks the record at the call, as `zerobus_stream_ingest_json_record` does, then
+/// spawns a background task to queue it and returns. The result reports the
+/// argument checks, a closed stream, and a record over the payload limit
+/// (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`); errors after that are dropped.
 ///
 /// # Safety
 /// Keep the handle valid until this call returns. The task retains its own
@@ -2358,19 +2377,19 @@ pub extern "C" fn zerobus_stream_ingest_json_record_nowait(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
-
-        write_success_result(result);
-        RUNTIME.spawn(async move {
-            let payload = EncodedRecord::Json(json_str);
-            let _ = stream_arc.ingest_record_offset(payload).await;
-        });
+        let prepared = prepare_grpc_record(&stream_arc, EncodedRecord::Json(json_str));
+        finish_nowait(stream_arc, prepared, result);
     })
 }
 
 /// Ingest a batch of protobuf records without waiting (fire-and-forget).
 ///
-/// Copies all record data before spawning the background task, so the caller's
-/// memory is safe to release immediately after this function returns.
+/// Checks the batch at the call, as `zerobus_stream_ingest_proto_records` does,
+/// then spawns a background task to queue it and returns. The result reports the
+/// argument checks, a closed stream, and a batch over the payload limit
+/// (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; nothing is queued); errors
+/// after that are dropped. Copies all record data before it returns, so the
+/// caller's memory is safe to release immediately after this function returns.
 ///
 /// # Safety
 /// Keep the handle valid until this call returns. The task retains its own
@@ -2404,30 +2423,29 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
             return;
         }
 
-        let records_vec: Vec<Vec<u8>> = unsafe {
+        let stream_arc = unsafe { clone_stream_arc(stream) };
+        let prepared = unsafe {
             let records_slice = std::slice::from_raw_parts(records, num_records);
             let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-            records_slice
-                .iter()
-                .zip(lens_slice.iter())
-                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
-                .collect()
+            prepare_grpc_records(
+                &stream_arc,
+                records_slice
+                    .iter()
+                    .zip(lens_slice.iter())
+                    .map(|(ptr, len)| EncodedRecord::Proto(record_bytes(*ptr, *len).to_vec())),
+            )
         };
-
-        let stream_arc = unsafe { clone_stream_arc(stream) };
-
-        write_success_result(result);
-        RUNTIME.spawn(async move {
-            let payloads: Vec<EncodedRecord> =
-                records_vec.into_iter().map(EncodedRecord::Proto).collect();
-            let _ = stream_arc.ingest_records_offset(payloads).await;
-        });
+        finish_nowait(stream_arc, prepared, result);
     })
 }
 
 /// Ingest a batch of JSON records without waiting (fire-and-forget).
 ///
-/// Copies all strings before spawning the background task, so the caller's
+/// Checks the batch at the call, as `zerobus_stream_ingest_json_records` does,
+/// then spawns a background task to queue it and returns. The result reports the
+/// argument checks, a closed stream, and a batch over the payload limit
+/// (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; nothing is queued); errors
+/// after that are dropped. Copies all strings before it returns, so the caller's
 /// memory is safe to release immediately after this function returns.
 ///
 /// # Safety
@@ -2478,13 +2496,9 @@ pub extern "C" fn zerobus_stream_ingest_json_records_nowait(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
-
-        write_success_result(result);
-        RUNTIME.spawn(async move {
-            let payloads: Vec<EncodedRecord> =
-                json_vec.into_iter().map(EncodedRecord::Json).collect();
-            let _ = stream_arc.ingest_records_offset(payloads).await;
-        });
+        let prepared =
+            prepare_grpc_records(&stream_arc, json_vec.into_iter().map(EncodedRecord::Json));
+        finish_nowait(stream_arc, prepared, result);
     })
 }
 

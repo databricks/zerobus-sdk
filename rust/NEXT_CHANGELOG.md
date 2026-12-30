@@ -17,6 +17,10 @@
 ### Internal Changes
 
 - Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
+- Native bindings can run the checks of `ingest_record_offset` and
+  `ingest_records_offset` (open stream, record type, payload limit) at the call and
+  queue the checked batch later, so a nowait ingest reports these errors
+  ([#1659](https://github.com/databricks/zerobus-sdk/issues/1659)).
 
 ### Breaking Changes
 

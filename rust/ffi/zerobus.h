@@ -2368,8 +2368,10 @@ bool zerobus_stream_ingest_json_records_async(struct CZerobusStream *stream,
 /**
  * Ingest a protobuf record without waiting for the record to be queued (fire-and-forget).
  *
- * Spawns a background task to queue the record and returns immediately.
- * The result only reflects argument validation errors; ingestion errors are silently ignored.
+ * Checks the record at the call, as `zerobus_stream_ingest_proto_record` does, then
+ * spawns a background task to queue it and returns. The result reports the
+ * argument checks, a closed stream, and a record over the payload limit
+ * (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`); errors after that are dropped.
  *
  * # Safety
  * Keep the handle valid until this call returns. The task retains its own
@@ -2383,8 +2385,10 @@ void zerobus_stream_ingest_proto_record_nowait(struct CZerobusStream *stream,
 /**
  * Ingest a JSON record without waiting for the record to be queued (fire-and-forget).
  *
- * Spawns a background task to queue the record and returns immediately.
- * The result only reflects argument validation errors; ingestion errors are silently ignored.
+ * Checks the record at the call, as `zerobus_stream_ingest_json_record` does, then
+ * spawns a background task to queue it and returns. The result reports the
+ * argument checks, a closed stream, and a record over the payload limit
+ * (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`); errors after that are dropped.
  *
  * # Safety
  * Keep the handle valid until this call returns. The task retains its own
@@ -2397,8 +2401,12 @@ void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
 /**
  * Ingest a batch of protobuf records without waiting (fire-and-forget).
  *
- * Copies all record data before spawning the background task, so the caller's
- * memory is safe to release immediately after this function returns.
+ * Checks the batch at the call, as `zerobus_stream_ingest_proto_records` does,
+ * then spawns a background task to queue it and returns. The result reports the
+ * argument checks, a closed stream, and a batch over the payload limit
+ * (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; nothing is queued); errors
+ * after that are dropped. Copies all record data before it returns, so the
+ * caller's memory is safe to release immediately after this function returns.
  *
  * # Safety
  * Keep the handle valid until this call returns. The task retains its own
@@ -2413,7 +2421,11 @@ void zerobus_stream_ingest_proto_records_nowait(struct CZerobusStream *stream,
 /**
  * Ingest a batch of JSON records without waiting (fire-and-forget).
  *
- * Copies all strings before spawning the background task, so the caller's
+ * Checks the batch at the call, as `zerobus_stream_ingest_json_records` does,
+ * then spawns a background task to queue it and returns. The result reports the
+ * argument checks, a closed stream, and a batch over the payload limit
+ * (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; nothing is queued); errors
+ * after that are dropped. Copies all strings before it returns, so the caller's
  * memory is safe to release immediately after this function returns.
  *
  * # Safety
