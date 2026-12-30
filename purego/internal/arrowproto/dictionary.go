@@ -228,7 +228,8 @@ func dictionaryIndex(data arrow.ArrayData, row int64) (uint64, bool, bool) {
 	if position < 0 || len(buffers) == 0 {
 		return 0, false, false
 	}
-	if buffers[0] != nil {
+	// With no nulls, arrow-go's take reads every index and ignores the bitmap.
+	if buffers[0] != nil && data.NullN() != 0 {
 		bitmap := buffers[0].Bytes()
 		if position/8 >= int64(len(bitmap)) {
 			return 0, false, false
@@ -263,12 +264,17 @@ func dictionaryIndex(data arrow.ArrayData, row int64) (uint64, bool, bool) {
 
 // validateRecordFull avoids arrow-go's signed dictionary bound conversion,
 // which wraps when the dictionary length exceeds the signed index maximum.
+// Other columns use arrow-go's check.
 func validateRecordFull(batch arrow.RecordBatch) error {
 	for i, col := range batch.Columns() {
 		data := col.Data()
 		dict, ok := data.DataType().(*arrow.DictionaryType)
-		var err error
+		var bits uint
 		if ok && arrow.IsSignedInteger(dict.IndexType.ID()) {
+			bits = uint(dict.IndexType.(arrow.FixedWidthDataType).BitWidth())
+		}
+		var err error
+		if bits > 0 && uint64(data.Dictionary().Len()) >= 1<<(bits-1) {
 			err = array.Validate(col)
 			if err == nil {
 				values := array.MakeFromData(data.Dictionary())
@@ -276,10 +282,10 @@ func validateRecordFull(batch arrow.RecordBatch) error {
 				values.Release()
 			}
 			if err == nil {
-				bits := uint(dict.IndexType.(arrow.FixedWidthDataType).BitWidth())
+				limit := min(uint64(1)<<(bits-1), uint64(data.Dictionary().Len()))
 				for row := int64(0); row < int64(data.Len()); row++ {
 					index, valid, readable := dictionaryIndex(data, row)
-					if !readable || (valid && (index >= 1<<(bits-1) || index >= uint64(data.Dictionary().Len()))) {
+					if !readable || (valid && index >= limit) {
 						err = fmt.Errorf("dictionary indices: contains out of bounds index")
 						break
 					}

@@ -272,6 +272,10 @@ func TestDictionarySignedIndexBoundaries(t *testing.T) {
 		{"int16 boundary", arrow.PrimitiveTypes.Int16, 32768, 32767, true},
 		{"int16 out of bounds", arrow.PrimitiveTypes.Int16, 32767, 32767, false},
 		{"int16 negative", arrow.PrimitiveTypes.Int16, 32768, -1, false},
+		// Raw 128 and 32768 are below the dictionary length; only the sign
+		// makes them invalid.
+		{"int8 negative in range", arrow.PrimitiveTypes.Int8, 200, -128, false},
+		{"int16 negative in range", arrow.PrimitiveTypes.Int16, 40000, -32768, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
@@ -310,6 +314,46 @@ func TestDictionarySignedIndexBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With a null count of 0, arrow-go's take reads every index, so a zeroed
+// validity bitmap must not hide an out-of-range index.
+func TestDictionaryIndexIgnoresBitmapWithoutNulls(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	for range 200 {
+		values.Append("v")
+	}
+	indexData := array.NewData(arrow.PrimitiveTypes.Int8, 1, []*memory.Buffer{
+		memory.NewBufferBytes([]byte{0}), memory.NewBufferBytes([]byte{0xff}),
+	}, nil, 0, 0)
+	indices := array.MakeFromData(indexData)
+	indexData.Release()
+	_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, buildTestArray(values), indices, false)
+	defer batch.Release()
+	_, err := p.EncodeRecordBatch(batch)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
+}
+
+// A dictionary long enough for the signed-index path still checks its values.
+func TestDictionarySignedIndexPathValidatesValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	values.Append("valid")
+	values.Append("\xff")
+	for range 200 {
+		values.Append("v")
+	}
+	indices := array.NewInt8Builder(mem)
+	indices.Append(0)
+	schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, buildTestArray(values), buildTestArray(indices), false)
+	defer batch.Release()
+	_, err := p.EncodeRecordBatch(batch)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "not valid utf8")
+	_, err = p.EncodeIPC(serializeRecords(t, schema, batch))
+	assertInvalidIPCContains(t, err, "arrow protocol: IPC RecordBatch is invalid:", "not valid utf8")
 }
 
 func TestDictionaryListValuesHydrate(t *testing.T) {
@@ -693,29 +737,81 @@ func TestOwnedBufferSizeUsesExtensionStorageLayout(t *testing.T) {
 	}
 }
 
+// A null row selects no list entry. Entry 0 is empty and entry 1, never
+// selected, is large: the bound and the hydrated size stay small. Map and
+// extension values cannot be hydrated here, so only their bound is checked.
 func TestDictionaryNullListExpansion(t *testing.T) {
-	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-	defer mem.AssertSize(t, 0)
-	b := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
-	b.Append(true)
-	b.Append(true)
-	for range 100_000 {
-		b.ValueBuilder().(*array.Int32Builder).Append(1)
+	appendLists := func(b array.ListLikeBuilder) {
+		b.Append(true)
+		b.Append(true)
+		for range 100_000 {
+			if mb, ok := b.(*array.MapBuilder); ok {
+				mb.KeyBuilder().(*array.Int32Builder).Append(1)
+				mb.ItemBuilder().(*array.Int32Builder).Append(1)
+			} else {
+				b.ValueBuilder().(*array.Int32Builder).Append(1)
+			}
+		}
 	}
-	values := buildTestArray(b)
-	defer values.Release()
-	idx := array.NewInt8Builder(mem)
-	for range 200 {
-		idx.AppendNull()
-		idx.Append(0)
-	}
-	indices := buildTestArray(idx)
-	defer indices.Release()
-	column := newDictionaryColumn(arrow.PrimitiveTypes.Int8, values, indices)
-	defer column.Release()
-	bound := dictionaryTypedExpansion(column.Data())
-	if bound >= 1<<20 {
-		t.Fatalf("null list expansion = %d, want below 1 MiB", bound)
+	for _, tc := range []struct {
+		name    string
+		hydrate bool
+		build   func(memory.Allocator) arrow.Array
+	}{
+		{"list", true, func(mem memory.Allocator) arrow.Array {
+			b := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
+			appendLists(b)
+			return buildTestArray(b)
+		}},
+		{"large list", true, func(mem memory.Allocator) arrow.Array {
+			b := array.NewLargeListBuilder(mem, arrow.PrimitiveTypes.Int32)
+			appendLists(b)
+			return buildTestArray(b)
+		}},
+		{"map", false, func(mem memory.Allocator) arrow.Array {
+			b := array.NewMapBuilder(mem, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int32, false)
+			appendLists(b)
+			return buildTestArray(b)
+		}},
+		{"extension list", false, func(mem memory.Allocator) arrow.Array {
+			b := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
+			appendLists(b)
+			storage := buildTestArray(b)
+			defer storage.Release()
+			typ := extensions.NewOpaqueType(storage.DataType(), "lists", "test")
+			return array.NewExtensionArrayWithStorage(typ, storage)
+		}},
+	} {
+		for _, allNull := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/all null %v", tc.name, allNull), func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+				idx := array.NewInt8Builder(mem)
+				for range 200 {
+					idx.AppendNull()
+					if !allNull {
+						idx.Append(0)
+					}
+				}
+				if !tc.hydrate {
+					values, indices := tc.build(mem), buildTestArray(idx)
+					defer values.Release()
+					defer indices.Release()
+					column := newDictionaryColumn(arrow.PrimitiveTypes.Int8, values, indices)
+					defer column.Release()
+					if bound := dictionaryTypedExpansion(column.Data()); bound < 0 || bound >= 1<<20 {
+						t.Fatalf("bound = %d, want 0 <= bound < 1 MiB", bound)
+					}
+					return
+				}
+				_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, tc.build(mem), buildTestArray(idx), true)
+				defer batch.Release()
+				estimate, payload := estimateAndEncodeDictionary(t, p, batch, nil)
+				if payload.RetainedSize() > estimate || estimate >= 1<<20 {
+					t.Fatalf("estimate %d, retained %d; want retained <= estimate < 1 MiB", estimate, payload.RetainedSize())
+				}
+			})
+		}
 	}
 }
 
