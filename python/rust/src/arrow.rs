@@ -745,6 +745,7 @@ pub fn recreate_arrow_stream_async<'py>(
     sdk: &Arc<RwLock<RustSdk>>,
     py: Python<'py>,
     old_stream: &AsyncZerobusArrowStream,
+    handoff: Option<Py<PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let sdk = sdk.clone();
     let old = old_stream.inner.clone();
@@ -756,8 +757,15 @@ pub fn recreate_arrow_stream_async<'py>(
             .recreate_arrow_stream(&*old_guard)
             .await
             .map_err(map_error)?;
-        Ok(AsyncZerobusArrowStream {
-            inner: Arc::new(RwLock::new(stream)),
+        Python::attach(|py| {
+            let stream = Py::new(
+                py,
+                AsyncZerobusArrowStream {
+                    inner: Arc::new(RwLock::new(stream)),
+                },
+            )?;
+            crate::async_wrapper::hand_over(py, handoff.as_ref(), stream.clone_ref(py).into_any())?;
+            Ok(stream)
         })
     })
 }

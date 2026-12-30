@@ -719,19 +719,30 @@ impl ZerobusSdk {
     }
 
     /// Recreate a closed Arrow stream (async).
+    ///
+    /// `handoff` is internal: see `recreate_stream`.
+    #[pyo3(signature = (old_stream, handoff = None))]
     fn recreate_arrow_stream<'py>(
         &self,
         py: Python<'py>,
         old_stream: &AsyncZerobusArrowStream,
+        handoff: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        arrow::recreate_arrow_stream_async(&self.inner, py, old_stream)
+        arrow::recreate_arrow_stream_async(&self.inner, py, old_stream, handoff)
     }
 
     /// Recreate a stream from an old stream (async)
+    ///
+    /// `handoff` is internal to `zerobus.sdk.aio`: an object whose `put` receives
+    /// the new stream as soon as the core recreate returns, in the same poll. If
+    /// the awaiting task is cancelled before the result reaches it, the new
+    /// stream stays in `handoff`, so a retry can return it instead of losing it.
+    #[pyo3(signature = (old_stream, handoff = None))]
     fn recreate_stream<'py>(
         &self,
         py: Python<'py>,
         old_stream: &ZerobusStream,
+        handoff: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let sdk = self.inner.clone();
         let old_stream_inner = old_stream.inner.clone();
@@ -748,11 +759,31 @@ impl ZerobusSdk {
                 .await
                 .map_err(map_error)?;
 
-            Ok(ZerobusStream {
-                inner: Arc::new(RwLock::new(new_stream)),
-                format,
-                idp_holder,
+            Python::attach(|py| {
+                let stream = Py::new(
+                    py,
+                    ZerobusStream {
+                        inner: Arc::new(RwLock::new(new_stream)),
+                        format,
+                        idp_holder,
+                    },
+                )?;
+                hand_over(py, handoff.as_ref(), stream.clone_ref(py).into_any())?;
+                Ok(stream)
             })
         })
     }
+}
+
+/// Gives a recreated stream to the caller's handoff before the result reaches
+/// the event loop, so a cancel at that point does not drop the stream.
+pub(crate) fn hand_over(
+    py: Python<'_>,
+    handoff: Option<&Py<PyAny>>,
+    stream: Py<PyAny>,
+) -> PyResult<()> {
+    if let Some(handoff) = handoff {
+        handoff.call_method1(py, "put", (stream,))?;
+    }
+    Ok(())
 }

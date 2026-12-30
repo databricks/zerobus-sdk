@@ -62,6 +62,35 @@ _RustAsyncZerobusArrowStream = _core.arrow.AsyncZerobusArrowStream
 _RustPersistentStream = _core.aio.PersistentStream
 
 
+class _RecreateHandoff:
+    """Keeps a recreated stream until a recreate call returns it.
+
+    The core gives the new stream to ``put`` as soon as the recreate finishes. If
+    the awaiting task is cancelled before it gets the result, the stream stays
+    here, and the next recreate of the same source returns it with no new replay.
+    """
+
+    __slots__ = ("_stream",)
+
+    def __init__(self):
+        self._stream = None
+
+    def put(self, stream):
+        self._stream = stream
+
+    def take(self):
+        stream, self._stream = self._stream, None
+        return stream
+
+
+def _recreate_handoff(old_stream) -> _RecreateHandoff:
+    handoff = getattr(old_stream, "_recreate_handoff", None)
+    if handoff is None:
+        handoff = _RecreateHandoff()
+        old_stream._recreate_handoff = handoff
+    return handoff
+
+
 class ZerobusStream:
     """
     Python wrapper around Rust ZerobusStream that provides optimized ingest_record.
@@ -513,17 +542,21 @@ class ZerobusSdk:
         stream can be retried, but the retry can write batches twice.
 
         To apply a timeout without cancelling the recreate, keep its task and use
-        `asyncio.shield`, as shown in `recreate_stream`. If the task is cancelled,
-        the new stream can be lost after batches were queued on it. The old stream
-        can then be used up. As a fallback, ingest batches from
-        `await old_stream.get_unacked_batches()` into a new stream. This can write
-        batches twice because the lost stream may already have sent them.
+        `asyncio.shield`, as shown in `recreate_stream`. If the task is cancelled
+        after the recreate finished, the new stream is kept: call
+        `recreate_arrow_stream(old_stream)` again to get it, with no second replay.
+        If it is cancelled earlier, the recreate stops, and a retry can write
+        batches twice.
 
         Raises:
             NonRetriableException: The stream was already recreated, or another
                 recreate of it is running.
         """
-        rust_stream = await self._inner.recreate_arrow_stream(old_stream._inner)
+        handoff = _recreate_handoff(old_stream)
+        rust_stream = handoff.take()
+        if rust_stream is None:
+            rust_stream = await self._inner.recreate_arrow_stream(old_stream._inner, handoff)
+            handoff.take()
         return ZerobusArrowStream(rust_stream)
 
     async def create_stream(
@@ -683,18 +716,20 @@ class ZerobusSdk:
             except asyncio.TimeoutError:
                 new_stream = await task
 
-        If the task is cancelled, the new stream can be lost after records were
-        queued on it. The old stream can then be used up. As a fallback, ingest
-        records from `await old_stream.get_unacked_records()` into a new stream.
-        This can write records twice because the lost stream may already have sent
-        them. For a JSON stream, decode each returned `bytes` record with
-        `.decode("utf-8")` before ingesting it.
+        If the task is cancelled after the recreate finished, the new stream is
+        kept: call `recreate_stream(old_stream)` again to get it, with no second
+        replay. If it is cancelled earlier, the recreate stops, and a retry can
+        write records twice.
 
         Raises:
             NonRetriableException: The stream was already recreated, or another
                 recreate of it is running.
         """
-        rust_stream = await self._inner.recreate_stream(old_stream._inner)
+        handoff = _recreate_handoff(old_stream)
+        rust_stream = handoff.take()
+        if rust_stream is None:
+            rust_stream = await self._inner.recreate_stream(old_stream._inner, handoff)
+            handoff.take()
         return ZerobusStream(rust_stream, avro_encoder=old_stream._avro)
 
 

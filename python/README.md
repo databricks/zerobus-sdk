@@ -747,12 +747,10 @@ except asyncio.TimeoutError:
     new_stream = await task
 ```
 
-The same pattern works for `recreate_arrow_stream()`. If the recreate task is cancelled,
-the new stream can be lost after records or batches were queued on it, and the old stream
-can be used up. As a fallback, get its unacknowledged records or Arrow batches and ingest
-them into a new stream. This can write data twice because the lost stream may already have
-sent it. For a JSON stream, decode each `bytes` record returned by
-`get_unacked_records()` with `.decode("utf-8")` before ingesting it.
+The same pattern works for `recreate_arrow_stream()`. If the recreate task is cancelled
+after the recreate finished, the SDK keeps the new stream: call `recreate_stream()` (or
+`recreate_arrow_stream()`) on the old stream again to get it, with no second replay. If the
+task is cancelled earlier, the recreate stops, and a retry can write records twice.
 
 ```python
 from zerobus.sdk.shared import ZerobusException
