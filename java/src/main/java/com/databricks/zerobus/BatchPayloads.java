@@ -11,8 +11,8 @@ import java.util.List;
  * first record that takes the batch over the limit. That record is the last one in the list, so the
  * core checks the stream first and then rejects the batch at that record with its usual error. The
  * rest of the {@code Iterable} is not read, so an oversized {@code Iterable}, or an endless one
- * whose records add up past the limit, is not encoded in full. A batch within the limit is
- * returned in full.
+ * whose records add up past the limit, is not encoded in full. A batch within the limit is returned
+ * in full.
  */
 final class BatchPayloads {
 
