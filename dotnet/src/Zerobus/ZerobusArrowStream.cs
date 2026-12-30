@@ -236,8 +236,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null.</exception>
     /// <exception cref="ZerobusException">
-    /// The batch fails the pre-export schema, type, length, ownership or size checks
-    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable; the batch stays usable), the stream
+    /// The batch fails the pre-export schema, type, length, ownership, size or layout (offsets,
+    /// dictionary keys, UTF-8) checks (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable;
+    /// the batch stays usable), the stream
     /// is claimed (<see cref="ZerobusErrorCode.InvalidState"/>; the batch stays usable), or the native
     /// ingest failed after export started, with any code (the batch is consumed).
     /// </exception>
@@ -318,8 +319,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
     /// <exception cref="ZerobusException">
-    /// The returned task reports a pre-export schema, type, length, ownership or size rejection
-    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable; the batch stays usable), a claimed
+    /// The returned task reports a pre-export schema, type, length, ownership, size or layout
+    /// (offsets, dictionary keys, UTF-8) rejection (<see cref="ZerobusErrorCode.InvalidArgument"/>,
+    /// non-retryable; the batch stays usable), a claimed
     /// stream (<see cref="ZerobusErrorCode.InvalidState"/>; the batch stays usable), or an operation
     /// failure after export started, with any code, including
     /// <see cref="ZerobusErrorCode.InvalidArgument"/> from the native import (the batch is consumed).
