@@ -45,7 +45,8 @@
   calls. Previously it returned without waiting, so
   callbacks could still run after `Close` returned. The wait starts after the
   flush and teardown, and repeated `Close` calls share one deadline. `SDK.Close`
-  waits the same way for each stream it terminates. Migration: pass
+  releases each stream's connection first, then waits the same way for its
+  pending callbacks. Migration: pass
   `WithCallbackMaxWait(0)` to return without waiting.
 
 ### Deprecations

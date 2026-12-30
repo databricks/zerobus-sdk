@@ -195,8 +195,11 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 // with a non-empty batch fail, and an IngestRecords call in flight returns
 // without a retry. Close does not wait for such a call, so its headers
 // provider can still run briefly after Close returns.
-// Each terminating stream waits up to WithCallbackMaxWait for its pending
-// AckCallback calls; the waits run in parallel.
+// After all streams are torn down and their connections released, Close waits
+// up to WithCallbackMaxWait for each stream's pending AckCallback calls, in
+// sequence on the calling goroutine. The waits share the deadline each stream
+// recorded at its teardown, so they do not add up. A Close called from a
+// callback does not wait for the callback it runs in.
 func (s *SDK) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -233,6 +236,13 @@ func (s *SDK) Close() error {
 	// Close the shared connection after stream teardown.
 	if conn != nil {
 		errs[len(open)] = conn.Close()
+	}
+	// The connections are released. Wait for each stream's pending callbacks
+	// here, on the calling goroutine: a callback that calls Close then skips
+	// the wait for the stream it runs in, instead of deadlocking on a worker
+	// joined from another goroutine.
+	for _, st := range open {
+		st.core.WaitCallbacks()
 	}
 	return wrapErr("Close", errors.Join(errs...))
 }

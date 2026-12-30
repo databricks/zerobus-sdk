@@ -116,7 +116,11 @@ func (s *Stream) Close() error {
 	return wrapErr("Close", err)
 }
 
-// terminate tears down the stream without a final flush (used by SDK.Close).
+// terminate tears down the stream and releases its connection, without a
+// final flush (used by SDK.Close). The connection is released before any
+// callback wait: SDK.Close waits for pending callbacks after all streams are
+// torn down and their connections are closed, so a blocked callback cannot
+// keep a connection open.
 func (s *Stream) terminate() error {
 	return wrapErr("Close", errors.Join(s.core.Terminate(), s.closeStreamConn()))
 }

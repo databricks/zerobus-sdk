@@ -847,9 +847,10 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 //
 // It is idempotent, blocks until lifecycle teardown completes, and shares its
 // once-guard with Close, so whichever call runs first decides the result both
-// report. Like Close, it then waits up to CallbackMaxWait for pending
-// AckCallback calls, until the deadline recorded at the first Close or
-// Terminate. It returns any terminal stream failure, nil otherwise.
+// report. Like Close, it records the callback-wait deadline at teardown (see
+// WaitCallbacks), but it does not wait for the callbacks itself: the caller
+// waits after releasing the transport, so a blocked callback cannot keep the
+// connection open. It returns any terminal stream failure, nil otherwise.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.closeOnce.Do(func() {
 		cs.offsetMu.Lock()
@@ -862,9 +863,6 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 		cs.closeErr = cs.terminalErr()
 		cs.startCallbackWait()
 	})
-	// Outside the once: a callback that calls Terminate while another
-	// Terminate waits here must not block behind that once.
-	cs.WaitCallbacks()
 	return cs.closeErr
 }
 

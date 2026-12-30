@@ -443,8 +443,11 @@ blocks delays the rest. `Stream.Close` flushes, releases the connection, then
 waits up to `WithCallbackMaxWait` for pending callbacks, 5 s by default. A
 whole `Close` call is bounded by the flush timeout, plus teardown, plus that
 wait. Repeated `Close` calls share one wait: its deadline is set at the first
-`Close`. `SDK.Close` waits the same way for each stream it terminates; the
-waits run in parallel. Use `WithCallbackMaxWait(0)` to return from `Close`
+`Close`. `SDK.Close` terminates all streams and releases their connections
+first, then waits up to `WithCallbackMaxWait` for each stream's pending
+callbacks, in sequence; the waits share each stream's teardown deadline, so
+they do not add up. A `Close` called from a callback does not wait for the
+callback it runs in. Use `WithCallbackMaxWait(0)` to return from `Close`
 without waiting, or `zerobus.CallbackWaitUnbounded` to wait with no limit. Go
 cannot stop a blocked callback, so a callback can keep running after `Close`
 returns.
