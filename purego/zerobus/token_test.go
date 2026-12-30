@@ -176,6 +176,24 @@ func TestGetTokenRejectsInvalidInputWithoutRequest(t *testing.T) {
 	}
 }
 
+// GetToken builds its own default HTTP client, and the loopback token servers
+// of the other tests connect directly. This test pins that the client selects
+// a proxy for a remote workspace host.
+func TestGetTokenRejectsInvalidProxy(t *testing.T) {
+	clearProxyEnvironment(t)
+	t.Setenv("grpc_proxy", "socks5://proxy.example:1080")
+
+	_, err := zerobus.GetToken(context.Background(),
+		"https://workspace.example.com", "cat.sch.tbl", "id", "secret", "12345")
+	var zerr *zerobus.Error
+	if !errors.As(err, &zerr) || zerr.Op != "GetToken" || zerr.Retryable() {
+		t.Fatalf("err = %v, want non-retryable *zerobus.Error with Op GetToken", err)
+	}
+	if want := "proxy URL in grpc_proxy must use http or https and have a host"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %q, want it to contain %q", err, want)
+	}
+}
+
 func TestOAuthTokenFormattingRedactsAccessToken(t *testing.T) {
 	expiresAt := time.Date(2026, time.November, 5, 15, 45, 0, 0, time.UTC)
 	cases := []struct {

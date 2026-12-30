@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -52,6 +53,8 @@ func TestGRPCTarget(t *testing.T) {
 		{name: "IPv6 URL with port", endpoint: "https://[::1]:8443", want: "[::1]:8443"},
 		{name: "bare IPv6", endpoint: "::1", want: "[::1]:443"},
 		{name: "bracketed IPv6 with port", endpoint: "[::1]:8443", want: "[::1]:8443"},
+		{name: "scoped IPv6 URL", endpoint: "https://[fe80::1%25eth0]:8443", want: "[fe80::1%25eth0]:8443"},
+		{name: "scoped IPv6 dns target", endpoint: "dns:///[fe80::1%25eth0]:443", want: "dns:///[fe80::1%25eth0]:443"},
 		{name: "resolver target passthrough", endpoint: "passthrough:///bufnet", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
 		{name: "dns authority rejected", endpoint: "dns://authority/workspace.example.com", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
 		{name: "unix resolver rejected", endpoint: "unix:///tmp/zerobus.sock", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
@@ -96,18 +99,25 @@ func TestNewAcceptsEndpointForms(t *testing.T) {
 		{name: "bare host", endpoint: "workspace.example.com"},
 		{name: "host and port", endpoint: "workspace.example.com:9000"},
 		{name: "uppercase HTTPS scheme", endpoint: "HTTPS://workspace.example.com"},
+		{name: "scoped IPv6 URL", endpoint: "https://[fe80::1%25eth0]:443"},
+		{name: "scoped IPv6 dns target", endpoint: "dns:///[fe80::1%25eth0]:443"},
 	}
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			clearProxyEnvironment(t)
-			sdk, err := zerobus.New(tc.endpoint, "https://workspace.example.com")
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-			if err := sdk.Close(); err != nil {
-				t.Errorf("Close: %v", err)
-			}
-		})
+		// A shared connection builds the gRPC client in New, so New also
+		// checks that grpc-go accepts the target.
+		for _, perStream := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/per stream %v", tc.name, perStream), func(t *testing.T) {
+				clearProxyEnvironment(t)
+				sdk, err := zerobus.New(tc.endpoint, "https://workspace.example.com",
+					zerobus.WithConnectionPerStream(perStream))
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				if err := sdk.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -341,6 +351,33 @@ func TestNewRejectsInvalidWorkspaceProxyConfiguration(t *testing.T) {
 	}
 	if zerobus.Retryable(err) {
 		t.Errorf("error %v is retryable, want permanent", err)
+	}
+}
+
+type replacedTransport struct{}
+
+func (replacedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("replaced transport")
+}
+
+// An application can replace http.DefaultTransport with a RoundTripper that is
+// not an *http.Transport. The SDK then uses it with its own proxy settings, so
+// New must not check the workspace proxy.
+func TestNewSkipsWorkspaceProxyCheckForReplacedTransport(t *testing.T) {
+	clearProxyEnvironment(t)
+	t.Setenv("HTTPS_PROXY", "socks5://proxy.example:1080")
+	zerobus.SetDefaultHTTPClient(t, func(timeout time.Duration) *http.Client {
+		return &http.Client{Transport: replacedTransport{}, Timeout: timeout}
+	})
+
+	// The loopback Zerobus host connects directly, so only the workspace
+	// host would select the socks5 proxy.
+	sdk, err := zerobus.New("https://127.0.0.1:8443", "https://workspace.example.com")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Errorf("Close: %v", err)
 	}
 }
 

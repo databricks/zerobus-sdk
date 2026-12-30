@@ -30,8 +30,27 @@ func (*roundTripperStub) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestConfigureDefaultTransportPreservesReplacement(t *testing.T) {
 	replacement := &roundTripperStub{}
-	if got := configureDefaultTransport(replacement); got != replacement {
+	got, proxied := configureDefaultTransport(replacement)
+	if got != replacement {
 		t.Errorf("transport = %T, want the replaced DefaultTransport", got)
+	}
+	if proxied {
+		t.Error("replaced DefaultTransport reported as selecting proxies with HTTPProxy")
+	}
+	if _, proxied := configureDefaultTransport(&http.Transport{}); !proxied {
+		t.Error("*http.Transport not reported as selecting proxies with HTTPProxy")
+	}
+}
+
+func TestSelectsProxyOnlyForSharedTransport(t *testing.T) {
+	if !SelectsProxy(DefaultHTTPClient(time.Second)) {
+		t.Error("SelectsProxy(DefaultHTTPClient) = false, want true")
+	}
+	if SelectsProxy(&http.Client{Transport: &roundTripperStub{}}) {
+		t.Error("SelectsProxy(custom transport) = true, want false")
+	}
+	if SelectsProxy(nil) {
+		t.Error("SelectsProxy(nil) = true, want false")
 	}
 }
 

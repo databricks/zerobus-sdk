@@ -98,25 +98,42 @@ func Dialer(proxyURL *url.URL) func(context.Context, string) (net.Conn, error) {
 }
 
 var (
-	defaultTransportOnce sync.Once
-	defaultTransport     http.RoundTripper
+	defaultTransportOnce    sync.Once
+	defaultTransport        http.RoundTripper
+	defaultTransportProxied bool
 )
+
+func sharedTransport() (http.RoundTripper, bool) {
+	defaultTransportOnce.Do(func() {
+		defaultTransport, defaultTransportProxied = configureDefaultTransport(http.DefaultTransport)
+	})
+	return defaultTransport, defaultTransportProxied
+}
 
 // DefaultHTTPClient returns a client that uses the shared proxy-aware transport.
 func DefaultHTTPClient(timeout time.Duration) *http.Client {
-	defaultTransportOnce.Do(func() {
-		defaultTransport = configureDefaultTransport(http.DefaultTransport)
-	})
-	return &http.Client{Transport: defaultTransport, Timeout: timeout}
+	transport, _ := sharedTransport()
+	return &http.Client{Transport: transport, Timeout: timeout}
 }
 
-func configureDefaultTransport(transport http.RoundTripper) http.RoundTripper {
+// SelectsProxy reports whether client uses the shared transport and that
+// transport selects its proxy with HTTPProxy. It is false when the application
+// replaced http.DefaultTransport with a RoundTripper that is not an
+// *http.Transport: the SDK uses that RoundTripper with its own proxy settings.
+func SelectsProxy(client *http.Client) bool {
+	transport, proxied := sharedTransport()
+	return proxied && client != nil && client.Transport == transport
+}
+
+// configureDefaultTransport returns the transport for SDK-managed HTTP
+// requests, and whether it selects its proxy with HTTPProxy.
+func configureDefaultTransport(transport http.RoundTripper) (http.RoundTripper, bool) {
 	if httpTransport, ok := transport.(*http.Transport); ok {
 		httpTransport = httpTransport.Clone()
 		httpTransport.Proxy = HTTPProxy
-		return httpTransport
+		return httpTransport, true
 	}
-	return transport
+	return transport, false
 }
 
 func firstEnvironmentValue(names []string) string {

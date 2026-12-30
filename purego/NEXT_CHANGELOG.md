@@ -59,9 +59,13 @@
     ignored.
   - CIDR and `host:port` entries in the bypass variables no longer bypass the
     proxy. Go's default client matches them.
+  - A `*.example.com` entry, or a `*` inside a list such as `localhost,*`, no
+    longer bypasses the proxy. Go's default client reads `*.example.com` as a
+    subdomain match and any `*` entry as a bypass for all hosts.
   Migration: use an `http://` or `https://` proxy URL. Make sure `grpc_proxy` and
   `https_proxy` name the proxy you expect. Use host names in `no_proxy`, not CIDR
-  or port entries.
+  or port entries. Use `.example.com` for subdomains, and `*` only as the whole
+  value.
 - Stream connections send keepalive pings after 30 seconds without received
   traffic and close if they do not get a reply within 10 seconds. On Linux,
   grpc-go also sets `TCP_USER_TIMEOUT` to 10 seconds on a plain TCP connection

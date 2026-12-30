@@ -131,9 +131,9 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // cloud-specific formats.
 //
 // New validates both endpoint shapes and returns a non-retryable error for
-// invalid values. A non-empty workspace URL must use https. The http scheme is
-// allowed only for loopback hosts. The URL must not include userinfo, a query,
-// or a fragment.
+// invalid values. A port must be from 1 to 65535. A non-empty workspace URL
+// must use https. The http scheme is allowed only for loopback hosts. The URL
+// must not include userinfo, a query, or a fragment.
 // These checks also apply to PAT and custom-header SDKs. Pass an https://
 // workspace URL, or an empty string for PAT and custom-header SDKs. TLS uses
 // host root CAs unless overridden by WithTLSConfig.
@@ -145,7 +145,9 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 //
 // gRPC uses the proxy chosen when New runs. SDK-managed HTTP requests read the
 // proxy environment variables again on each request, in gRPC's precedence
-// order. An HTTP client passed with WithHTTPClient keeps its proxy settings.
+// order. A request on an open HTTP/2 connection reuses that connection and is
+// not routed again. An HTTP client passed with WithHTTPClient keeps its proxy
+// settings.
 // See the README's Proxies and keepalive section and the top-level README's
 // HTTP Proxy Support section.
 //
@@ -164,7 +166,8 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	}
 	// DNS resolver targets have no URL host, so use the parsed target host for
 	// proxy setup and pass it to OAuth providers when a stream is created.
-	authEndpoint := strings.TrimPrefix(target, "dns:///")
+	targetEndpoint := strings.TrimPrefix(target, "dns:///")
+	authEndpoint := strings.Replace(targetEndpoint, "%25", "%", 1)
 	if strings.TrimSpace(ucEndpoint) != "" {
 		if err := auth.ValidateWorkspaceEndpoint(ucEndpoint); err != nil {
 			return nil, &Error{Op: "New", cause: err, retryable: false}
@@ -175,9 +178,8 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	if err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
-	useDefaultHTTPClient := cfg.httpClient == nil
-	if useDefaultHTTPClient {
-		cfg.httpClient = proxy.DefaultHTTPClient(30 * time.Second)
+	if cfg.httpClient == nil {
+		cfg.httpClient = defaultHTTPClient(30 * time.Second)
 	}
 	proxyHost, _, splitErr := net.SplitHostPort(authEndpoint)
 	if splitErr != nil {
@@ -187,7 +189,10 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	if err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
-	if useDefaultHTTPClient && strings.TrimSpace(ucEndpoint) != "" {
+	// Check the workspace proxy only when SDK-managed HTTP requests select it.
+	// A WithHTTPClient client, or a replaced http.DefaultTransport that is not
+	// an *http.Transport, keeps its own proxy settings.
+	if proxy.SelectsProxy(cfg.httpClient) && strings.TrimSpace(ucEndpoint) != "" {
 		workspaceURL, err := url.Parse(strings.TrimSpace(ucEndpoint))
 		if err != nil {
 			return nil, &Error{Op: "New", cause: err, retryable: false}
@@ -204,7 +209,7 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	} else {
 		// The proxy must resolve the endpoint. A DNS resolver would resolve it
 		// locally before the dialer can send CONNECT.
-		target = "passthrough:///" + authEndpoint
+		target = "passthrough:///" + targetEndpoint
 		grpcOpts = append(grpcOpts, grpc.WithContextDialer(proxy.Dialer(proxyURL)))
 	}
 	dialOpts := []transport.DialOption{
@@ -651,6 +656,10 @@ func (s *SDK) isClosed() bool {
 	return s.closed
 }
 
+// defaultHTTPClient builds the HTTP client for SDK-managed requests when
+// WithHTTPClient is not set. Tests replace it.
+var defaultHTTPClient = proxy.DefaultHTTPClient
+
 // grpcTarget converts endpoint input to a grpc.NewClient target.
 func grpcTarget(endpoint string) (string, error) {
 	endpoint = strings.TrimSpace(endpoint)
@@ -692,5 +701,8 @@ func grpcTarget(endpoint string) (string, error) {
 	} else if !proxy.ValidPort(port) {
 		return "", fmt.Errorf("zerobusEndpoint port must be between 1 and 65535")
 	}
+	// url.Parse decodes an IPv6 zone ("%25eth0" to "%eth0"). grpc.NewClient
+	// parses the target as a URL again, so keep the zone escaped.
+	host = strings.Replace(host, "%", "%25", 1)
 	return prefix + net.JoinHostPort(host, port), nil
 }

@@ -35,8 +35,9 @@ defer stream.Close()
 `New` validates the Zerobus endpoint shape and any non-empty workspace URL
 before it returns. Invalid values produce a non-retryable configuration error.
 The SDK accepts HTTPS URLs, bare hosts, `host:port` values, and `dns:///`
-targets. A non-empty workspace URL must use `https://`; `http://` is allowed
-only for loopback hosts. It must not include userinfo, a query, or a fragment.
+targets. A port must be from 1 to 65535. A non-empty workspace URL must use
+`https://`; `http://` is allowed only for loopback hosts. It must not include
+userinfo, a query, or a fragment.
 These rules also apply to PAT and custom-header SDKs. Pass an `https://`
 workspace URL, or an empty string for PAT and custom-header SDKs.
 OAuth streams and OAuth unary clients derive a workspace ID from the first DNS
@@ -90,18 +91,25 @@ The SDK uses proxy environment variables for gRPC and SDK-managed HTTP requests.
 It checks `grpc_proxy`, `GRPC_PROXY`, `https_proxy`, `HTTPS_PROXY`, `http_proxy`,
 then `HTTP_PROXY`. It checks bypass variables in this order:
 `no_grpc_proxy`, `NO_GRPC_PROXY`, `no_proxy`, then `NO_PROXY`. A value of `*`
-bypasses all hosts. Other entries match a host or its subdomains. CIDR and port entries
-do not match. `localhost` and loopback IPs always connect directly. Proxy URLs
+alone bypasses all hosts; a `*` inside a list, such as `localhost,*`, matches no
+host. Other entries match a host or its subdomains, with or without a leading
+`.`. CIDR, port, and `*.example.com` entries do not match; use `.example.com`
+for subdomains. `localhost` and loopback IPs always connect directly. Proxy URLs
 must use `http://` or `https://`; a value without a scheme uses `http://`. `New`
 rejects a selected proxy URL with another scheme for the Zerobus or workspace
 host. SDK-managed HTTP requests, including `GetToken`, fail with a non-retryable
 error for such a proxy. An HTTP client passed to `WithHTTPClient` keeps its own
-proxy settings. For HTTPS proxies, the TLS hop uses system root CAs;
+proxy settings. If the application replaced `http.DefaultTransport` with a
+`RoundTripper` that is not an `*http.Transport`, the SDK uses that
+`RoundTripper` with its own proxy settings, and `New` does not check the
+workspace proxy. For HTTPS proxies, the TLS hop uses system root CAs;
 `WithTLSConfig` does not change that. See the
 [top-level proxy guide](../README.md#http-proxy-support).
 
 gRPC keeps the proxy chosen when `New` runs. SDK-managed HTTP requests read the
 proxy variables again on each request, so a change after `New` affects them only.
+A request on an open HTTP/2 connection reuses that connection and is not routed
+again.
 
 The Rust SDK's own HTTP requests (OAuth and schema fetch) do not use this order.
 They read `https_proxy`, `http_proxy`, `all_proxy`, and `NO_PROXY` through their
