@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"time"
 )
 
 var proxyEnv = []string{
@@ -84,27 +86,23 @@ func Dialer(proxyURL *url.URL) func(context.Context, string) (net.Conn, error) {
 	}
 }
 
-// ConfigureHTTPClient applies environment proxy selection to SDK HTTP requests.
-// It preserves an explicit proxy function and a custom RoundTripper.
-func ConfigureHTTPClient(client *http.Client) *http.Client {
-	configured := *client
-	switch transport := client.Transport.(type) {
-	case nil:
-		if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
-			defaultTransport = defaultTransport.Clone()
-			defaultTransport.Proxy = HTTPProxy
-			configured.Transport = defaultTransport
-		} else {
-			configured.Transport = http.DefaultTransport
-		}
-	case *http.Transport:
-		if transport.Proxy == nil {
+var (
+	defaultTransportOnce sync.Once
+	defaultTransport     http.RoundTripper
+)
+
+// DefaultHTTPClient returns a client that uses the shared proxy-aware transport.
+func DefaultHTTPClient(timeout time.Duration) *http.Client {
+	defaultTransportOnce.Do(func() {
+		if transport, ok := http.DefaultTransport.(*http.Transport); ok {
 			transport = transport.Clone()
 			transport.Proxy = HTTPProxy
-			configured.Transport = transport
+			defaultTransport = transport
+		} else {
+			defaultTransport = http.DefaultTransport
 		}
-	}
-	return &configured
+	})
+	return &http.Client{Transport: defaultTransport, Timeout: timeout}
 }
 
 func firstEnvironmentValue(names []string) string {

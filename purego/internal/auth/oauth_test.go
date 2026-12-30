@@ -1,10 +1,13 @@
 package auth
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
+	"github.com/databricks/zerobus-sdk/purego/internal/proxy"
 )
 
 // tokenServer is a minimal OAuth 2.0 token endpoint stub.
@@ -105,6 +109,93 @@ func newTestProvider(t *testing.T, srv *tokenServer) (*OAuthTokenProvider, *http
 		t.Fatalf("NewOAuthTokenProvider: %v", err)
 	}
 	return p, ts
+}
+
+func TestMintTokenUsesGRPCProxy(t *testing.T) {
+	for _, name := range []string{
+		"grpc_proxy", "GRPC_PROXY", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
+		"no_grpc_proxy", "NO_GRPC_PROXY", "no_proxy", "NO_PROXY",
+	} {
+		t.Setenv(name, "")
+	}
+
+	tokenServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"access_token":"token","expires_in":3600}`)
+	}))
+	defer tokenServer.Close()
+	_, port, err := net.SplitHostPort(tokenServer.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := "workspace.example.com:" + port
+
+	sharedTransport, ok := proxy.DefaultHTTPClient(defaultHTTPTimeout).Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("shared transport type = %T, want *http.Transport", proxy.DefaultHTTPClient(defaultHTTPTimeout).Transport)
+	}
+	oldTLSConfig := sharedTransport.TLSClientConfig
+	tlsConfig := tokenServer.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	tlsConfig.ServerName = "127.0.0.1"
+	sharedTransport.TLSClientConfig = tlsConfig
+	t.Cleanup(func() {
+		sharedTransport.CloseIdleConnections()
+		sharedTransport.TLSClientConfig = oldTLSConfig
+	})
+
+	proxyListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyListener.Close()
+	t.Setenv("grpc_proxy", "http://"+proxyListener.Addr().String())
+	requestSeen := make(chan string, 1)
+	proxyErr := make(chan error, 1)
+	go func() {
+		client, err := proxyListener.Accept()
+		if err != nil {
+			proxyErr <- err
+			return
+		}
+		defer client.Close()
+		reader := bufio.NewReader(client)
+		request, err := http.ReadRequest(reader)
+		if err != nil {
+			proxyErr <- err
+			return
+		}
+		requestSeen <- request.Host
+		upstream, err := net.Dial("tcp", tokenServer.Listener.Addr().String())
+		if err != nil {
+			proxyErr <- err
+			return
+		}
+		defer upstream.Close()
+		if _, err := io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			proxyErr <- err
+			return
+		}
+		go func() { _, _ = io.Copy(upstream, reader) }()
+		_, err = io.Copy(client, upstream)
+		proxyErr <- err
+	}()
+
+	got, _, err := MintToken(context.Background(), "https://"+target, "cat.sch.tbl", "id", "secret", "12345")
+	if err != nil {
+		t.Fatalf("MintToken: %v", err)
+	}
+	if got != "token" {
+		t.Fatalf("token = %q, want token", got)
+	}
+	select {
+	case got := <-requestSeen:
+		if got != target {
+			t.Errorf("CONNECT target = %q, want %q", got, target)
+		}
+	case err := <-proxyErr:
+		t.Fatalf("proxy: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("proxy received no CONNECT request")
+	}
 }
 
 func TestOAuthTokenProviderHappyPath(t *testing.T) {

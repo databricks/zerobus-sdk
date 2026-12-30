@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
+	"github.com/databricks/zerobus-sdk/purego/internal/proxy"
 )
 
 // OAuthTokenProvider obtains Unity Catalog OAuth 2.0 tokens using the client
@@ -258,7 +259,7 @@ func MintToken(
 		clientSecret: clientSecret,
 		workspaceID:  workspaceID,
 		ucEndpoint:   ucEndpoint,
-		client:       &http.Client{Timeout: defaultHTTPTimeout},
+		client:       proxy.DefaultHTTPClient(defaultHTTPTimeout),
 	}
 	sentAt := time.Now()
 	fetched, err := c.fetchToken(ctx, tableName)

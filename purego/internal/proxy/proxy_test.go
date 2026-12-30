@@ -147,7 +147,7 @@ func TestHTTPProxyUsesSameEnvironmentSelection(t *testing.T) {
 	t.Setenv("grpc_proxy", "http://grpc-proxy:3128")
 	t.Setenv("HTTPS_PROXY", "http://https-proxy:3128")
 
-	client := ConfigureHTTPClient(&http.Client{})
+	client := DefaultHTTPClient(5 * time.Second)
 	transport, ok := client.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("transport type = %T, want *http.Transport", client.Transport)
@@ -208,9 +208,9 @@ func TestHTTPClientUsesLocalConnectProxy(t *testing.T) {
 	}()
 
 	serverTransport := server.Client().Transport.(*http.Transport).Clone()
-	serverTransport.Proxy = nil
+	serverTransport.Proxy = HTTPProxy
 	serverTransport.TLSClientConfig.ServerName = "127.0.0.1"
-	client := ConfigureHTTPClient(&http.Client{Transport: serverTransport, Timeout: 5 * time.Second})
+	client := &http.Client{Transport: serverTransport, Timeout: 5 * time.Second}
 	defer client.CloseIdleConnections()
 	target := "https://service.example.com:" + strings.TrimPrefix(server.Listener.Addr().String(), "127.0.0.1:")
 	response, err := client.Get(target)
@@ -238,20 +238,15 @@ func TestHTTPClientUsesLocalConnectProxy(t *testing.T) {
 	}
 }
 
-func TestConfigureHTTPClientPreservesCustomProxy(t *testing.T) {
+func TestDefaultHTTPClientSharesTransport(t *testing.T) {
 	clearProxyEnvironment(t)
-	customURL, err := url.Parse("http://custom-proxy:3128")
-	if err != nil {
-		t.Fatal(err)
+	first := DefaultHTTPClient(5 * time.Second)
+	second := DefaultHTTPClient(10 * time.Second)
+	if first.Transport != second.Transport {
+		t.Fatal("DefaultHTTPClient returned different transports")
 	}
-	customTransport := &http.Transport{Proxy: http.ProxyURL(customURL)}
-	client := ConfigureHTTPClient(&http.Client{Transport: customTransport})
-	got, err := client.Transport.(*http.Transport).Proxy(&http.Request{URL: &url.URL{Host: "service.example.com"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Host != customURL.Host {
-		t.Errorf("proxy host = %q, want %q", got.Host, customURL.Host)
+	if first.Timeout != 5*time.Second || second.Timeout != 10*time.Second {
+		t.Errorf("timeouts = %v and %v, want 5s and 10s", first.Timeout, second.Timeout)
 	}
 }
 

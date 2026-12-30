@@ -175,7 +175,7 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
 	if cfg.httpClient == nil {
-		cfg.httpClient = proxy.ConfigureHTTPClient(&http.Client{Timeout: 30 * time.Second})
+		cfg.httpClient = proxy.DefaultHTTPClient(30 * time.Second)
 	}
 	proxyHost, _, splitErr := net.SplitHostPort(authEndpoint)
 	if splitErr != nil {
