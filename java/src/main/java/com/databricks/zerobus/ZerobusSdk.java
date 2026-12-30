@@ -683,8 +683,9 @@ public class ZerobusSdk implements AutoCloseable {
    * it opens. A cancel during the replay does not stop it: the records are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its records twice. If the replay fails, the SDK discards the new stream
-   * and logs the error; you can recreate the old stream again, and the records written before the
-   * failure are then written twice.
+   * and fails the future with the error; after a cancel, it logs the error instead. You can
+   * recreate the old stream again, and the records written before the failure are then written
+   * twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a future that completes with the new stream after unacked records are re-ingested
@@ -931,8 +932,9 @@ public class ZerobusSdk implements AutoCloseable {
    * it opens. A cancel during the replay does not stop it: the records are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its records twice. If the replay fails, the SDK discards the new stream
-   * and logs the error; you can recreate the old stream again, and the records written before the
-   * failure are then written twice.
+   * and fails the future with the error; after a cancel, it logs the error instead. You can
+   * recreate the old stream again, and the records written before the failure are then written
+   * twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1011,8 +1013,9 @@ public class ZerobusSdk implements AutoCloseable {
    * it opens. A cancel during the replay does not stop it: the records are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its records twice. If the replay fails, the SDK discards the new stream
-   * and logs the error; you can recreate the old stream again, and the records written before the
-   * failure are then written twice.
+   * and fails the future with the error; after a cancel, it logs the error instead. You can
+   * recreate the old stream again, and the records written before the failure are then written
+   * twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1089,8 +1092,9 @@ public class ZerobusSdk implements AutoCloseable {
    * it opens. A cancel during the replay does not stop it: the batches are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its batches twice. If the replay fails, the SDK discards the new stream
-   * and logs the error; you can recreate the old stream again, and the batches written before the
-   * failure are then written twice.
+   * and fails the future with the error; after a cancel, it logs the error instead. You can
+   * recreate the old stream again, and the batches written before the failure are then written
+   * twice.
    *
    * @param closedStream the closed Arrow stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked batches are
@@ -1165,8 +1169,9 @@ public class ZerobusSdk implements AutoCloseable {
    * it opens. A cancel during the replay does not stop it: the records are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its records twice. If the replay fails, the SDK discards the new stream
-   * and logs the error; you can recreate the old stream again, and the records written before the
-   * failure are then written twice.
+   * and fails the future with the error; after a cancel, it logs the error instead. You can
+   * recreate the old stream again, and the records written before the failure are then written
+   * twice.
    *
    * @param closedStream the closed stream to recreate
    * @param <RecordType> the Protocol Buffer message type
