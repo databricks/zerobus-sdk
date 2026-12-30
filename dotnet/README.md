@@ -1385,9 +1385,10 @@ buffer's ownership and size. Column lengths must equal the batch length. Buffers
 must cover each array's offset and length, including the last string or list offset. The first
 string or list offset must be between 0 and the last offset, and no offset may be less than the
 one before it. Each non-null dictionary key must be at least 0 and less than the dictionary length.
-These checks read every offset and key once per batch, which costs less than the encoder's own copy
-of the values. C Data currently rejects unions, list views and binary/string views. Use
-`IngestBatch` for those types. A batch that fails a check throws, and it stays usable. A pre-export
+String values must be valid UTF-8, and no string offset may point inside a character. These checks
+make one pass over each offsets, dictionary-key and UTF-8 value buffer per batch. C Data currently
+rejects unions, list views and binary/string views. Use `IngestBatch` for those types. A batch
+that fails a check throws, and it stays usable. A pre-export
 `ZerobusException` has `Data[ZerobusArrowStream.CDataBatchUsableKey]`
 (`"Zerobus.CDataBatchUsable"`) set to `true` (Beta). Errors after export starts do not have this
 key. If the SDK cannot read the stream schema, it skips the schema check; the native ingest then

@@ -193,6 +193,12 @@ public sealed class ArrowCDataBatchTests
         return first is null ? Batch(encoded) : new RecordBatch(schema, [first, encoded], 1);
     }
 
+    private static DictionaryArray Dictionary(IArrowArray keys, IArrowArray values) =>
+        new(new DictionaryType(keys.Data.DataType, values.Data.DataType, false), keys, values);
+
+    private static Int64Array Int64Range(int count) =>
+        new Int64Array.Builder().AppendRange(Enumerable.Range(0, count).Select(i => (long)i)).Build();
+
     // Each batch fails one pre-export check, named by the message part.
     private static IEnumerable<TestCaseData> Rejections() =>
         new (string Name, string Message, Func<RecordBatch> Build, Schema? StreamSchema)[]
@@ -257,7 +263,15 @@ public sealed class ArrowCDataBatchTests
             DictionaryBatch(StringType.Default, Strings(3, 0, Int32Offsets(0, 3, 1, 3), NativeBytes("abc"u8.ToArray()))), null),
         ("DictionaryKeyOutOfRange", "column 0 buffer 1", () =>
             DictionaryBatch(Int64Type.Default, new Int64Array.Builder().Append(17).Build().Data, key: 5), null),
+        // Read as unsigned, key -1 would be 255, inside the 256-value dictionary.
+        ("DictionaryInt8NegativeKey", "dictionary key -1", () =>
+            Batch(Dictionary(new Int8Array.Builder().Append(-1).Build(), Int64Range(256))), null),
         ("DecreasingStringOffsets", "column 0 buffer 1", () => Batch(new StringArray(DecreasingAtRowOne())), null),
+        // "é" is 0xC3 0xA9, so offset 1 starts row 1 at a continuation byte.
+        ("OffsetInsideUtf8Character", "offset 1 points inside a UTF-8 character", () =>
+            Batch(new StringArray(Strings(2, 0, Int32Offsets(0, 1, 2), NativeBytes("é"u8.ToArray())))), null),
+        ("InvalidUtf8Values", "column 0 buffer 2", () => Batch(new LargeStringArray(Strings(1, 0,
+            new Int64Array.Builder().Append(0).Append(1).Build().Data.Buffers[1], NativeBytes(0xFF), LargeStringType.Default))), null),
         ("DecreasingOffsetsAtListRows", "column 0 child 0 buffer 1", () => Batch(new ListArray(new ArrayData(
             new ListType(StringType.Default), 1, 0, 0, [ArrowBuffer.Empty, Int32Offsets(1, 2)], [DecreasingAtRowOne()]))), null),
         ("DecreasingOffsetsAtFixedSizeListRows", "column 0 child 0 buffer 1", () => Batch(new FixedSizeListArray(new ArrayData(
@@ -425,6 +439,30 @@ public sealed class ArrowCDataBatchTests
             new DictionaryType(Int32Type.Default, StringType.Default, false), 2, 1, 0,
             [new ArrowBuffer.Builder<byte>().Append(0x01).Build(), new Int32Array.Builder().Append(0).Append(5).Build().Data.Buffers[1]],
             [], dictionary: new StringArray.Builder().Append("a").Build().Data)));
+        // Keys 0 and 2 over three values, for every index type; the check reads each width and sign.
+        foreach (var (name, keys) in new (string, Func<IArrowArray>)[]
+        {
+            ("Int8", () => new Int8Array.Builder().Append(0).Append(2).Build()),
+            ("Int16", () => new Int16Array.Builder().Append(0).Append(2).Build()),
+            ("Int32", () => new Int32Array.Builder().Append(0).Append(2).Build()),
+            ("Int64", () => new Int64Array.Builder().Append(0).Append(2).Build()),
+            ("UInt8", () => new UInt8Array.Builder().Append(0).Append(2).Build()),
+            ("UInt16", () => new UInt16Array.Builder().Append(0).Append(2).Build()),
+            ("UInt32", () => new UInt32Array.Builder().Append(0).Append(2).Build()),
+            ("UInt64", () => new UInt64Array.Builder().Append(0).Append(2).Build()),
+        })
+        {
+            yield return Shape($"Dictionary{name}Keys", () =>
+                Dictionary(keys(), new StringArray.Builder().Append("a").Append("b").Append("c").Build()));
+        }
+        // Read as signed, key 200 would be -56 and fail.
+        yield return Shape("DictionaryUInt8KeyAbove127", () =>
+            Dictionary(new UInt8Array.Builder().Append(200).Build(), Int64Range(256)));
+        // Rows 1 and 2 of keys [5, 0, 5, 2]: key 0, then a null key 5. Row 0 is outside the slice.
+        yield return Shape("SlicedDictionaryNullKey", () => new DictionaryArray(new ArrayData(
+            new DictionaryType(Int32Type.Default, StringType.Default, false), 2, 1, 1,
+            [NativeBytes(0x0A), new Int32Array.Builder().Append(5).Append(0).Append(5).Append(2).Build().Data.Buffers[1]],
+            [], dictionary: new StringArray.Builder().Append("a").Append("b").Append("c").Build().Data)));
         yield return Shape("SlicedString", () =>
             new StringArray.Builder().Append("a").Append("bc").Append("def").Append("g").Build().Slice(1, 2));
         // Sliced parents read their children at rows other than the child's own first and last.
