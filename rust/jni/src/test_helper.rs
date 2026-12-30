@@ -493,6 +493,32 @@ fn complete_after_failed_build<'local>(
     future
 }
 
+/// Leaves an `IllegalStateException` pending, as a failed JNI call does, then
+/// calls both throw helpers. They must keep that exception: JNI allows no other
+/// call while one is pending.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestThrowWithPendingException<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    guard(env, |mut env| {
+        let class = &get_class_cache().illegal_state_exception_class;
+        let Some(pending) = crate::errors::create_exception(&mut env, class, "pending exception")
+        else {
+            return;
+        };
+        if env.throw(pending).is_err() {
+            return;
+        }
+        crate::errors::throw_zerobus_exception(&mut env, "must not replace the pending exception");
+        crate::errors::throw_non_retriable_exception(
+            &mut env,
+            "must not replace the pending exception",
+        );
+    })
+}
+
 /// Blocks on the SDK runtime, as the blocking stream methods (`flush`, `close`, ...) do.
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestBlockOn<'local>(
     env: JNIEnv<'local>,

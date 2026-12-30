@@ -67,6 +67,13 @@ public class NativeTestHelper {
   public static native void nativeTestPanic() throws ZerobusException;
 
   /**
+   * Leaves an exception pending in native code, then calls the native throw helpers.
+   *
+   * @throws IllegalStateException always: the pending exception, which the helpers must keep
+   */
+  public static native void nativeTestThrowWithPendingException();
+
+  /**
    * Starts a native async operation that panics, through the path the SDK's async methods use.
    *
    * @param returnsValue {@code true} for an operation that produces a {@code Long}, as {@code

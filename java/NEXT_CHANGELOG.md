@@ -12,6 +12,10 @@
 
 - The deprecated `ZerobusStream.ingestRecord()` waits for queue space before returning and no longer waits for the previous record's acknowledgment ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
 
+- When a JNI call in a native method fails and leaves a Java exception pending (for example an
+  `OutOfMemoryError` while `ZerobusSdk` reads its endpoint strings), the SDK no longer makes JNI
+  calls to build a new exception while that one is pending. The JNI specification forbids those
+  calls, and `-Xcheck:jni` reports them. The caller gets the original exception, as before.
 - Behavior change (no API change): stream creation now fails with a non-retryable
   exception when `StreamConfigurationOptions` sets `setMaxInflightRecords(0)` or
   `setServerLackOfAckTimeoutMs(0)`, or when `ArrowStreamConfigurationOptions` sets
