@@ -21,7 +21,7 @@ use databricks_zerobus_ingest_sdk::{
     AckCallback, FederatedTokenProvider, HeadersProvider, ZerobusError,
 };
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::{jboolean, jint};
+use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -418,7 +418,7 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCo
         let mut ran = false;
         let future = complete_after_failed_build(env, pending, |env, future| {
             ran = true;
-            complete_with_handle(env, future, CountedHandle, |_, _| {
+            complete_with_handle(env, future, CountedHandle(7), |_, _| {
                 Err(jni::errors::Error::NullPtr("test boxing failure"))
             })
         });
@@ -438,9 +438,19 @@ static COUNTED_HANDLE_DROPS: AtomicUsize = AtomicUsize::new(0);
 
 /// A test handle that counts its drops, freed through the same
 /// [`RawHandle`] path as the stream handles.
-struct CountedHandle;
+/// Not zero-sized, so the test frees a real allocation.
+struct CountedHandle(#[allow(dead_code)] u64);
 
-impl RawHandle for CountedHandle {}
+impl RawHandle for CountedHandle {
+    fn into_java_handle(self) -> jlong {
+        Box::into_raw(Box::new(self)) as jlong
+    }
+
+    unsafe fn drop_java_handle(raw: jlong) {
+        // Safety: the caller passes an unshared handle from `into_java_handle`.
+        drop(unsafe { Box::from_raw(raw as *mut Self) });
+    }
+}
 
 impl Drop for CountedHandle {
     fn drop(&mut self) {

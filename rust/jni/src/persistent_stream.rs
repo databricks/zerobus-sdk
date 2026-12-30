@@ -10,7 +10,7 @@
 
 #![allow(non_snake_case)]
 
-use crate::async_bridge::{create_completable_future, spawn_and_complete, TaskLabel};
+use crate::async_bridge::{create_completable_future, spawn_and_complete, RawHandle, TaskLabel};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::options::{
     apply_persistent_stream_options, extract_stream_options, ExtractedStreamOptions,
@@ -40,9 +40,6 @@ pub struct NativePersistentStreamHandle {
     pub resume_watermark: Option<OffsetId>,
 }
 
-// Same `Box` layout as `into_raw` and `from_raw` below.
-impl crate::async_bridge::RawHandle for NativePersistentStreamHandle {}
-
 impl NativePersistentStreamHandle {
     /// Wraps an opened stream and captures its identity and resume watermark.
     ///
@@ -61,22 +58,29 @@ impl NativePersistentStreamHandle {
         })
     }
 
-    pub fn into_raw(self) -> jlong {
-        Box::into_raw(Box::new(self)) as jlong
-    }
-
     /// # Safety
     ///
-    /// The pointer must have been created by `into_raw` and not freed.
+    /// The pointer must have been created by `RawHandle::into_java_handle` and not freed.
     pub unsafe fn from_raw(ptr: jlong) -> Box<Self> {
         Box::from_raw(ptr as *mut Self)
     }
 
     /// # Safety
     ///
-    /// The pointer must have been created by `into_raw` and not freed.
+    /// The pointer must have been created by `RawHandle::into_java_handle` and not freed.
     pub unsafe fn borrow_from_raw(ptr: jlong) -> &'static Self {
         &*(ptr as *const Self)
+    }
+}
+
+impl RawHandle for NativePersistentStreamHandle {
+    fn into_java_handle(self) -> jlong {
+        Box::into_raw(Box::new(self)) as jlong
+    }
+
+    unsafe fn drop_java_handle(raw: jlong) {
+        // Safety: the caller passes an unshared handle from `into_java_handle`.
+        drop(unsafe { Self::from_raw(raw) });
     }
 }
 

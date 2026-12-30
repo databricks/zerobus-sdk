@@ -175,15 +175,15 @@ fn complete_after_boxing_failed<'local>(
     }
 }
 
-/// A native handle that Java holds as a `jlong` made by `Box::into_raw`.
+/// A native handle that Java holds as a `jlong`.
 ///
-/// The async creates complete their future through [`spawn_and_complete`],
-/// which frees a handle Java never received with the type that made it.
+/// Each type implements this next to its own `from_raw`, so one file defines
+/// how its `jlong` is made and read. The async creates complete their future
+/// through [`spawn_and_complete`], which frees a handle Java never received
+/// with the type that made it.
 pub(crate) trait RawHandle: Sized + Send + 'static {
     /// Leaks `self` into the `jlong` that Java holds.
-    fn into_java_handle(self) -> jni::sys::jlong {
-        Box::into_raw(Box::new(self)) as jni::sys::jlong
-    }
+    fn into_java_handle(self) -> jni::sys::jlong;
 
     /// Frees a handle that Java never received.
     ///
@@ -191,10 +191,7 @@ pub(crate) trait RawHandle: Sized + Send + 'static {
     ///
     /// `raw` must come from [`RawHandle::into_java_handle`] on this type, and
     /// nothing else may own or use it.
-    unsafe fn drop_java_handle(raw: jni::sys::jlong) {
-        // Safety: the caller guarantees `raw` is an unshared `Box<Self>`.
-        drop(unsafe { Box::from_raw(raw as *mut Self) });
-    }
+    unsafe fn drop_java_handle(raw: jni::sys::jlong);
 }
 
 /// Completes `future` with a `Long` holding `handle`, boxed by `box_long`.
