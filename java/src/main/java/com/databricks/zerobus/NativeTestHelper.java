@@ -141,6 +141,12 @@ public class NativeTestHelper {
    */
   public static native String nativeTestFederatedProviderSupplierError(IdpTokenSupplier supplier);
 
+  /**
+   * Returns the {@code user-agent} value that the native SDK behind {@code sdk} sends on its gRPC
+   * channels, or an error description that starts with {@code ERROR:}.
+   */
+  static native String nativeTestSdkUserAgent(ZerobusSdk sdk);
+
   /** Shortens one cached account-level token to enter proactive refresh without invalidating it. */
   static native String nativeTestAgeFederatedToken(
       ZerobusSdk sdk, String cacheIdentity, String tableName);

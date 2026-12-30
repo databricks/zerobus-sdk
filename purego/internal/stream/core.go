@@ -254,7 +254,9 @@ func (w *watermark) closeForClean() {
 func (w *watermark) waitFor(ctx context.Context, target int64) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := ctx.Err(); err != nil {
+	// A context that ends fails the wait only while the target is still not
+	// acknowledged, so durable records never report a timeout.
+	if err := ctx.Err(); err != nil && w.offset < target {
 		return err
 	}
 	for w.offset < target && !w.terminal {
@@ -266,8 +268,8 @@ func (w *watermark) waitFor(ctx context.Context, target int64) error {
 		})
 		w.cond.Wait()
 		stop()
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil && w.offset < target {
+			return err
 		}
 	}
 	if w.offset >= target {
@@ -717,10 +719,21 @@ func (cs *CoreStream[Req, Resp]) flushThrough(ctx context.Context, target int64)
 // caller context expires, FlushTimeout expires, or the stream fails. Prefer
 // Flush, which waits for exactly the records ingested so far.
 func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64) error {
-	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
+	boundedCtx, cancel := context.WithTimeoutCause(ctx, cs.cfg.FlushTimeout, errFlushTimeout)
 	defer cancel()
-	return cs.wm.waitFor(boundedCtx, offset)
+	err := cs.wm.waitFor(boundedCtx, offset)
+	// Only FlushTimeout is the SDK's own timeout; a caller's context that ended
+	// keeps its own error. The cause tells which one ended first, even if the
+	// caller's context ends after FlushTimeout fired.
+	if err == context.DeadlineExceeded && errors.Is(context.Cause(boundedCtx), errFlushTimeout) {
+		return &deadlineExceeded{cause: err}
+	}
+	return err
 }
+
+// errFlushTimeout is the cause of the bounded context in WaitForOffset when
+// FlushTimeout fires.
+var errFlushTimeout = errors.New("stream: flush timeout")
 
 // GetUnackedBatches returns records that were ingested but never acknowledged,
 // grouped by the call that submitted them: one entry per Ingest or IngestBatch,
@@ -1743,9 +1756,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			if cs.buf.inFlight() == 0 {
 				continue
 			}
-			handleTerminal(fmt.Errorf(
+			handleTerminal(&deadlineExceeded{cause: fmt.Errorf(
 				"stream: no ack from server for %s", cs.cfg.LackOfAckTimeout,
-			))
+			)})
 			return
 		case <-pauseC:
 			pauseTimer = nil
