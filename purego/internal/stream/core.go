@@ -902,15 +902,19 @@ func (e *partialSubmissionFailure) Unwrap() error { return e.cause }
 
 // runOnce operates one transport stream until a worker exits. lifecycleCtx owns
 // the live connection after open; openingCtx bounds only this open attempt.
-// resetRecoveryBudget reports durable progress or a stable connection.
+// provider supplies this attempt's headers. resetRecoveryBudget reports durable
+// progress or a stable connection.
 func (cs *CoreStream[Req, Resp]) runOnce(
 	lifecycleCtx, openingCtx context.Context,
+	provider transport.HeadersProvider,
 ) (cause error, resetRecoveryBudget bool) {
 	openCtx, cancelOpen := context.WithTimeout(openingCtx, cs.cfg.RecoveryTimeout)
 	// SDK/Stream Close owns lifecycleCtx. Link it into the bounded open attempt
 	// without making caller cancellation own the post-handshake connection.
 	stopLifecycleCancel := context.AfterFunc(lifecycleCtx, cancelOpen)
-	stream, err := cs.opener.Open(openCtx, cs.params)
+	params := cs.params
+	params.HeadersProvider = provider
+	stream, err := cs.opener.Open(openCtx, params)
 	openTimedOut := errors.Is(openCtx.Err(), context.DeadlineExceeded)
 	openingCtxDone := openingCtx.Err() != nil
 	stopLifecycleCancel()
