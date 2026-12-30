@@ -843,10 +843,10 @@ func (p *Protocol) decodeIPCWithValidation(
 	if batch.NumRows() <= 0 {
 		return result, fmt.Errorf("arrow protocol: IPC RecordBatch must contain at least one row")
 	}
+	if err := checkColumnRows(batch); err != nil {
+		return result, err
+	}
 	if validateRecord {
-		if err := checkColumnRows(batch); err != nil {
-			return result, err
-		}
 		if err := array.ValidateRecordFull(batch); err != nil {
 			return result, fmt.Errorf("arrow protocol: IPC RecordBatch is invalid: %w", err)
 		}
