@@ -190,7 +190,8 @@ func (st *ZerobusStream) enter() (ptr unsafe.Pointer, ok bool) {
 		return nil, false
 	}
 	st.mu.RLock()
-	if st.closed.Load() {
+	// A zero-value stream has no native pointer; it reads as closed.
+	if st.closed.Load() || st.ptr == nil {
 		st.mu.RUnlock()
 		return nil, false
 	}
@@ -1076,6 +1077,9 @@ func (st *ZerobusStream) Close() error {
 	defer st.closeMu.Unlock()
 	if st.closed.Load() {
 		return nil // Already closed
+	}
+	if st.ptr == nil {
+		return nil // Zero-value stream: nothing to close
 	}
 
 	// Mark closed before the FFI drain. Calls that start from now on fail,
