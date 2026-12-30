@@ -71,7 +71,18 @@ func newTestCA(t *testing.T, name string) testCA {
 	return testCA{cert: cert, key: key, certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 }
 
+// issue returns a leaf for localhost and 127.0.0.1 when server is true, or a
+// client leaf otherwise.
 func (ca testCA) issue(t *testing.T, commonName string, server bool) testCredential {
+	t.Helper()
+	if !server {
+		return ca.issueWithNames(t, commonName, x509.ExtKeyUsageClientAuth, nil, nil)
+	}
+	return ca.issueWithNames(t, commonName, x509.ExtKeyUsageServerAuth,
+		[]string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+}
+
+func (ca testCA) issueWithNames(t *testing.T, commonName string, usage x509.ExtKeyUsage, dnsNames []string, ips []net.IP) testCredential {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -81,10 +92,6 @@ func (ca testCA) issue(t *testing.T, commonName string, server bool) testCredent
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage := x509.ExtKeyUsageClientAuth
-	if server {
-		usage = x509.ExtKeyUsageServerAuth
-	}
 	template := &x509.Certificate{
 		SerialNumber: serial.Add(serial, big.NewInt(1)),
 		Subject:      pkix.Name{CommonName: commonName},
@@ -92,10 +99,8 @@ func (ca testCA) issue(t *testing.T, commonName string, server bool) testCredent
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:  []x509.ExtKeyUsage{usage},
-	}
-	if server {
-		template.DNSNames = []string{"localhost"}
-		template.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+		DNSNames:     dnsNames,
+		IPAddresses:  ips,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
@@ -293,6 +298,87 @@ func TestTLSHelpersRejectMissingClientCertificate(t *testing.T) {
 		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
 	if err == nil {
 		t.Fatal("CreateStreamWithProvider succeeded without the required client certificate")
+	}
+}
+
+// receiveWithin waits for a test signal and fails the test instead of hanging.
+func receiveWithin[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a test signal")
+		var zero T
+		return zero
+	}
+}
+
+// An IP endpoint has no SNI. The server name check must still run against the
+// dialed IP, so a certificate that does not cover it is rejected.
+func TestTLSHelpersRejectServerCertificateForIPEndpoint(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	otherCA := newTestCA(t, "other-ca")
+	clientCert := ca.issue(t, "client", false)
+	for _, tc := range []struct {
+		name   string
+		server testCredential
+	}{
+		{name: "certificate for another name", server: ca.issueWithNames(t, "other", x509.ExtKeyUsageServerAuth, []string{"other.example"}, nil)},
+		{name: "certificate from untrusted CA", server: otherCA.issue(t, "server", true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, _, _, _ := startMTLSGRPC(t, tc.server, rootsFor(t, ca))
+			sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+				zerobus.WithCACertificatePEM(ca.certPEM),
+				zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sdk.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
+				zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}),
+				zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+			if err == nil {
+				t.Fatal("stream opened to an IP endpoint with a server certificate that does not match it")
+			}
+		})
+	}
+}
+
+// The OAuth token request goes to an IP workspace URL. Its server certificate
+// must match the IP too.
+func TestTLSHelpersRejectServerCertificateForIPWorkspaceURL(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	grpcServer := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "oauth-client", false)
+	grpcAddr, _, _, _ := startMTLSGRPC(t, grpcServer, rootsFor(t, ca))
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+	}))
+	httpServer.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{ca.issueWithNames(t, "other", x509.ExtKeyUsageServerAuth, []string{"other.example"}, nil).cert},
+	}
+	httpServer.StartTLS()
+	defer httpServer.Close()
+
+	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
+		zerobus.WithCACertificatePEM(ca.certPEM),
+		zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStream(ctx, "catalog.schema.table", "client-id", "client-secret",
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if err == nil {
+		_ = stream.Close()
+		t.Fatal("OAuth token request to an IP workspace URL accepted a certificate for another name")
 	}
 }
 

@@ -142,15 +142,15 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 		}
 	}
 
-	tlsConfig := cfg.tlsConfig
-	if tlsConfig == nil && (len(cfg.tlsSources.ca) != 0 || cfg.tlsSources.identity != nil) {
-		var err error
-		tlsConfig, err = newManagedTLSConfig(cfg.tlsSources)
+	var managed *managedTLS
+	if cfg.tlsConfig == nil && (len(cfg.tlsSources.ca) != 0 || cfg.tlsSources.identity != nil) {
+		m, err := newManagedTLS(cfg.tlsSources)
 		if err != nil {
 			return nil, &Error{Op: "New", cause: err, retryable: false}
 		}
+		managed = &m
 		if cfg.httpClient == nil {
-			cfg.httpClient = defaultHTTPClient(tlsConfig)
+			cfg.httpClient = newHTTPClient(m)
 		}
 	}
 
@@ -167,8 +167,11 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	dialOpts := []transport.DialOption{
 		transport.WithGRPCDialOptions(grpc.WithUserAgent(ua)),
 	}
-	if tlsConfig != nil {
-		dialOpts = append(dialOpts, transport.WithTLSConfig(tlsConfig))
+	if cfg.tlsConfig != nil {
+		dialOpts = append(dialOpts, transport.WithTLSConfig(cfg.tlsConfig))
+	}
+	if managed != nil {
+		dialOpts = append(dialOpts, transport.WithTransportCredentials(newGRPCTLSCredentials(*managed)))
 	}
 	if cfg.insecureForTesting {
 		// Testing only. Appended after the TLS credentials, so this option wins.

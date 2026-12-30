@@ -2,15 +2,20 @@ package zerobus
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"google.golang.org/grpc/credentials"
 )
 
 const maxTLSFileBytes = 1 << 20
@@ -85,24 +90,200 @@ type tlsSources struct {
 	identity *clientIdentitySource
 }
 
-func (s tlsSources) validate() error {
-	for _, ca := range s.ca {
+// managedTLS builds TLS settings for each new connection. PEM bytes are parsed
+// once in New. File sources are read again for each handshake, so later
+// connections use the current files.
+type managedTLS struct {
+	roots    *x509.CertPool // system roots plus PEM-byte CAs; nil without CA sources
+	caFiles  []pemSource
+	identity *clientIdentitySource
+}
+
+func newManagedTLS(sources tlsSources) (managedTLS, error) {
+	m := managedTLS{identity: sources.identity}
+	if len(sources.ca) != 0 {
+		m.roots = systemRoots()
+	}
+	for _, ca := range sources.ca {
 		data, err := ca.read()
 		if err != nil {
-			return err
+			return managedTLS{}, err
 		}
-		if _, err := parseCertificates(data, ca.option); err != nil {
-			return err
+		certs, err := parseCertificates(data, ca.option)
+		if err != nil {
+			return managedTLS{}, err
+		}
+		if ca.fromFile {
+			m.caFiles = append(m.caFiles, ca)
+			continue
+		}
+		for _, cert := range certs {
+			m.roots.AddCert(cert)
 		}
 	}
-	if s.identity != nil {
-		if _, err := s.identity.load(); err != nil {
-			return err
+	if m.identity != nil {
+		if _, err := m.identity.load(); err != nil {
+			return managedTLS{}, err
 		}
+	}
+	return m, nil
+}
+
+func systemRoots() *x509.CertPool {
+	roots, err := x509.SystemCertPool()
+	if err != nil || roots == nil {
+		return x509.NewCertPool()
+	}
+	return roots
+}
+
+// currentRoots returns the root pool for one handshake. Nil means the system
+// roots, which crypto/tls uses when RootCAs is nil.
+func (m managedTLS) currentRoots() (*x509.CertPool, error) {
+	if m.roots == nil {
+		return nil, nil
+	}
+	if len(m.caFiles) == 0 {
+		return m.roots, nil
+	}
+	pool := m.roots.Clone()
+	for _, ca := range m.caFiles {
+		data, err := ca.read()
+		if err != nil {
+			return nil, err
+		}
+		certs, err := parseCertificates(data, ca.option)
+		if err != nil {
+			return nil, err
+		}
+		for _, cert := range certs {
+			pool.AddCert(cert)
+		}
+	}
+	return pool, nil
+}
+
+// clientConfig returns the settings for one gRPC or HTTP handshake. It has no
+// server name: the caller sets it, so crypto/tls checks the name it dialed.
+func (m managedTLS) clientConfig() (*tls.Config, error) {
+	roots, err := m.currentRoots()
+	if err != nil {
+		return nil, err
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	if m.identity != nil {
+		cfg.GetClientCertificate = m.clientCertificate
+	}
+	return cfg, nil
+}
+
+func (m managedTLS) clientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	cert, err := m.identity.load()
+	if err != nil {
+		return nil, err
+	}
+	return &cert, nil
+}
+
+// verifyChain checks the server chain against the current roots for name.
+func (m managedTLS) verifyChain(state tls.ConnectionState, name string) error {
+	if len(state.PeerCertificates) == 0 {
+		return fmt.Errorf("TLS peer did not provide a certificate")
+	}
+	roots, err := m.currentRoots()
+	if err != nil {
+		return err
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range state.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	_, err = state.PeerCertificates[0].Verify(x509.VerifyOptions{
+		DNSName:       name,
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	if err != nil {
+		return fmt.Errorf("TLS server certificate verification failed: %w", err)
 	}
 	return nil
 }
 
+// grpcTLSCredentials builds a TLS config for each new gRPC connection. The
+// name check uses the authority that grpc-go dials, so an IP endpoint is
+// verified against its IP address.
+type grpcTLSCredentials struct {
+	credentials.TransportCredentials
+	tls managedTLS
+}
+
+func newGRPCTLSCredentials(m managedTLS) credentials.TransportCredentials {
+	return grpcTLSCredentials{
+		TransportCredentials: credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12}),
+		tls:                  m,
+	}
+}
+
+func (c grpcTLSCredentials) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	cfg, err := c.tls.clientConfig()
+	if err != nil {
+		_ = raw.Close()
+		return nil, nil, err
+	}
+	return credentials.NewTLS(cfg).ClientHandshake(ctx, authority, raw)
+}
+
+// Clone returns c. The credentials hold no per-connection state.
+func (c grpcTLSCredentials) Clone() credentials.TransportCredentials { return c }
+
+// newHTTPClient returns the client for OAuth and Unity Catalog requests. Each
+// direct TLS connection is verified against the host it dials, IP addresses
+// included. Requests through an HTTP proxy go through TLSClientConfig, which
+// does not see the dialed address, so they fail closed for an IP endpoint.
+func newHTTPClient(m managedTLS) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	dial := tr.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		cfg, err := m.clientConfig()
+		if err != nil {
+			return nil, err
+		}
+		cfg.ServerName = host
+		cfg.NextProtos = []string{"h2", "http/1.1"}
+		raw, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		conn := tls.Client(raw, cfg)
+		if err := conn.HandshakeContext(ctx); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+	tr.TLSClientConfig = &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, // VerifyConnection checks the chain and name
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if state.ServerName == "" {
+				return errors.New("TLS server name is empty: an IP address endpoint cannot be verified through an HTTP proxy")
+			}
+			return m.verifyChain(state, state.ServerName)
+		},
+	}
+	if m.identity != nil {
+		tr.TLSClientConfig.GetClientCertificate = m.clientCertificate
+	}
+	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
+}
 func parseCertificates(data []byte, option string) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	remaining := data
@@ -172,81 +353,4 @@ func (s clientIdentitySource) load() (tls.Certificate, error) {
 		return tls.Certificate{}, fmt.Errorf("%s: invalid client certificate or key: %w", s.option, err)
 	}
 	return cert, nil
-}
-
-// newManagedTLSConfig builds TLS callbacks that reread file sources for each
-// connection. Go invokes these callbacks for new TLS handshakes, including
-// reconnects made by grpc-go and new connections made by net/http.
-func newManagedTLSConfig(sources tlsSources) (*tls.Config, error) {
-	if err := sources.validate(); err != nil {
-		return nil, err
-	}
-	config := &tls.Config{MinVersion: tls.VersionTLS12}
-	if len(sources.ca) != 0 {
-		// VerifyConnection performs standard x509 chain and hostname checks with
-		// the current roots. The default verifier must be skipped so that CA files
-		// can rotate without replacing the grpc-go or net/http client.
-		config.InsecureSkipVerify = true // verification is performed below
-		config.VerifyConnection = func(state tls.ConnectionState) error {
-			roots, err := currentRootPool(sources.ca)
-			if err != nil {
-				return err
-			}
-			if len(state.PeerCertificates) == 0 {
-				return fmt.Errorf("TLS peer did not provide a certificate")
-			}
-			intermediates := x509.NewCertPool()
-			for _, cert := range state.PeerCertificates[1:] {
-				intermediates.AddCert(cert)
-			}
-			_, err = state.PeerCertificates[0].Verify(x509.VerifyOptions{
-				DNSName:       state.ServerName,
-				Roots:         roots,
-				Intermediates: intermediates,
-				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			})
-			if err != nil {
-				return fmt.Errorf("TLS server certificate verification failed: %w", err)
-			}
-			return nil
-		}
-	}
-	if sources.identity != nil {
-		identity := *sources.identity
-		config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			cert, err := identity.load()
-			if err != nil {
-				return nil, err
-			}
-			return &cert, nil
-		}
-	}
-	return config, nil
-}
-
-func currentRootPool(sources []pemSource) (*x509.CertPool, error) {
-	roots, err := x509.SystemCertPool()
-	if err != nil || roots == nil {
-		roots = x509.NewCertPool()
-	}
-	for _, source := range sources {
-		data, err := source.read()
-		if err != nil {
-			return nil, err
-		}
-		certs, err := parseCertificates(data, source.option)
-		if err != nil {
-			return nil, err
-		}
-		for _, cert := range certs {
-			roots.AddCert(cert)
-		}
-	}
-	return roots, nil
-}
-
-func defaultHTTPClient(config *tls.Config) *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = config.Clone()
-	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
 }
