@@ -216,12 +216,15 @@ internal static partial class NativeInterop
         return id;
     }
 
+    // The largest protobuf batch that takes the stack-allocated path.
+    internal static unsafe int SmallProtoBatchMaxRecords => StackAllocThresholdBytes / (IntPtr.Size + sizeof(nuint));
+
     public static unsafe long? MultiplexedIngestProtoRecords(IntPtr mux, byte[][] records)
     {
         // Small batches pin and stack-allocate like StreamIngestProtoRecords, so
         // the hot path allocates no managed wrapper and no native arrays.
         // Large and empty batches use BatchBuffers, which the async batch path also uses.
-        if (records.Length > 0 && records.Length <= StackAllocThresholdBytes / (IntPtr.Size + sizeof(nuint)))
+        if (records.Length > 0 && records.Length <= SmallProtoBatchMaxRecords)
             return MultiplexedIngestProtoRecordsSmall(mux, records);
         using var batch = BatchBuffers.Proto(records);
         var result = CResult.Create();

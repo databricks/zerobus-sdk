@@ -65,7 +65,7 @@ internal static partial class NativeInterop
 
             for (var i = 0; i < (int)cArray.Len; i++)
             {
-                var cRecord = Marshal.PtrToStructure<CRecord>(cArray.Records + i * recordSize);
+                var cRecord = Marshal.PtrToStructure<CRecord>(cArray.Records + (nint)i * recordSize);
                 var data = new byte[(int)cRecord.DataLen];
                 Marshal.Copy(cRecord.Data, data, 0, data.Length);
                 records[i] = data;
@@ -1985,7 +1985,7 @@ internal static partial class NativeInterop
 
             for (var i = 0; i < (int)cArray.Len; i++)
             {
-                var cRecord = Marshal.PtrToStructure<CRecord>(cArray.Records + i * recordSize);
+                var cRecord = Marshal.PtrToStructure<CRecord>(cArray.Records + (nint)i * recordSize);
                 var data = new byte[(int)cRecord.DataLen];
                 Marshal.Copy(cRecord.Data, data, 0, data.Length);
 
