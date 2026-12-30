@@ -12,6 +12,9 @@ import (
 const (
 	ipcContinuationToken = uint32(0xffffffff)
 
+	// ipcSizePrefixBytes is the int64 size prefix each compressed buffer carries.
+	ipcSizePrefixBytes = int64(8)
+
 	ipcHeaderSchema          = byte(1)
 	ipcHeaderDictionaryBatch = byte(2)
 	ipcHeaderRecordBatch     = byte(3)
@@ -50,20 +53,54 @@ func invalidIPC(err error) error {
 	return &invalidIPCInput{cause: err}
 }
 
+// ipcExpansion sizes the buffers an IPC stream declares.
+type ipcExpansion struct {
+	// extraBytes is the declared size the wire input does not already hold.
+	// Compressed buffers count their decoded size in full. Uncompressed buffers
+	// count only their declared bytes beyond the body, so an alias of one body
+	// range is charged once per entry.
+	extraBytes int64
+	// decodedBodyBytes bounds the body an uncompressed writer emits for the same
+	// buffers: the decoded size of each compressed buffer, the stored bytes of
+	// each stored buffer, and every uncompressed declared length.
+	decodedBodyBytes int64
+	// bufferEntries counts buffer vector entries, variadic buffers included.
+	bufferEntries int64
+}
+
+func (e *ipcExpansion) add(other ipcExpansion) error {
+	extra, err := addInt64Saturating(e.extraBytes, other.extraBytes)
+	if err != nil {
+		return err
+	}
+	decoded, err := addInt64Saturating(e.decodedBodyBytes, other.decodedBodyBytes)
+	if err != nil {
+		return err
+	}
+	entries, err := addInt64Saturating(e.bufferEntries, other.bufferEntries)
+	if err != nil {
+		return err
+	}
+	e.extraBytes = extra
+	e.decodedBodyBytes = decoded
+	e.bufferEntries = entries
+	return nil
+}
+
 // preflightIPCExpansion reads IPC framing and buffer declarations without
 // materializing Arrow arrays.
-func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
+func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("arrow protocol: invalid IPC metadata: %v", recovered)
 		}
 		if err != nil {
-			expandedBytes = 0
+			expansion = ipcExpansion{}
 			err = invalidIPC(err)
 		}
 	}()
 	if len(data) == 0 {
-		return 0, fmt.Errorf("arrow protocol: IPC input is empty")
+		return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC input is empty")
 	}
 
 	position := int64(0)
@@ -72,7 +109,7 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 	for position < int64(len(data)) {
 		first, next, takeErr := takeIPCBytes(data, position, 4)
 		if takeErr != nil {
-			return 0, takeErr
+			return ipcExpansion{}, takeErr
 		}
 		position = next
 		indicator := binary.LittleEndian.Uint32(first)
@@ -83,7 +120,7 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 		case ipcContinuationToken:
 			lengthBytes, next, lengthErr := takeIPCBytes(data, position, 4)
 			if lengthErr != nil {
-				return 0, lengthErr
+				return ipcExpansion{}, lengthErr
 			}
 			position = next
 			metadataLength = binary.LittleEndian.Uint32(lengthBytes)
@@ -93,7 +130,7 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 		if indicator == 0 ||
 			(indicator == ipcContinuationToken && metadataLength == 0) {
 			if position != int64(len(data)) {
-				return 0, fmt.Errorf(
+				return ipcExpansion{}, fmt.Errorf(
 					"arrow protocol: IPC stream contains %d trailing bytes",
 					int64(len(data))-position,
 				)
@@ -102,7 +139,7 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 			continue
 		}
 		if metadataLength < 4 {
-			return 0, fmt.Errorf(
+			return ipcExpansion{}, fmt.Errorf(
 				"arrow protocol: invalid IPC message metadata length %d",
 				metadataLength,
 			)
@@ -113,17 +150,17 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 			int64(metadataLength),
 		)
 		if metadataErr != nil {
-			return 0, metadataErr
+			return ipcExpansion{}, metadataErr
 		}
 		position = next
 
 		message, messageErr := ipcRootTable(metadata)
 		if messageErr != nil {
-			return 0, messageErr
+			return ipcExpansion{}, messageErr
 		}
 		headerTypePosition, hasHeaderType, fieldErr := ipcTableField(message, messageHeaderTypeSlot, 1)
 		if fieldErr != nil {
-			return 0, fieldErr
+			return ipcExpansion{}, fieldErr
 		}
 		var headerType byte
 		if hasHeaderType {
@@ -131,7 +168,7 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 		}
 		bodyLengthPosition, hasBodyLength, fieldErr := ipcTableField(message, messageBodyLengthSlot, 8)
 		if fieldErr != nil {
-			return 0, fieldErr
+			return ipcExpansion{}, fieldErr
 		}
 		var bodyLength int64
 		if hasBodyLength {
@@ -140,83 +177,83 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 			))
 		}
 		if bodyLength < 0 {
-			return 0, fmt.Errorf(
+			return ipcExpansion{}, fmt.Errorf(
 				"arrow protocol: invalid IPC message body length %d",
 				bodyLength,
 			)
 		}
 		body, next, bodyErr := takeIPCBytes(data, position, bodyLength)
 		if bodyErr != nil {
-			return 0, bodyErr
+			return ipcExpansion{}, bodyErr
 		}
 		position = next
 
 		switch headerType {
 		case ipcHeaderSchema:
 			if sawSchema || sawRecordBatch {
-				return 0, fmt.Errorf(
+				return ipcExpansion{}, fmt.Errorf(
 					"arrow protocol: IPC stream contains an unexpected schema message",
 				)
 			}
 			sawSchema = true
 		case ipcHeaderDictionaryBatch:
 			if !sawSchema {
-				return 0, fmt.Errorf("arrow protocol: IPC dictionary message is out of order")
+				return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC dictionary message is out of order")
 			}
 			header, headerErr := ipcMessageHeader(message)
 			if headerErr != nil {
-				return 0, headerErr
+				return ipcExpansion{}, headerErr
 			}
 			recordBatch, recordErr := ipcDictionaryRecordBatch(header)
 			if recordErr != nil {
-				return 0, recordErr
+				return ipcExpansion{}, recordErr
 			}
-			expanded, expansionErr := ipcBatchBufferBytes(recordBatch, body)
+			batchExpansion, expansionErr := ipcBatchBufferBytes(recordBatch, body)
 			if expansionErr != nil {
-				return 0, expansionErr
+				return ipcExpansion{}, expansionErr
 			}
-			expandedBytes, err = addInt64Saturating(expandedBytes, expanded)
+			err = expansion.add(batchExpansion)
 			if err != nil {
-				return 0, err
+				return ipcExpansion{}, err
 			}
 		case ipcHeaderRecordBatch:
 			if !sawSchema {
-				return 0, fmt.Errorf(
+				return ipcExpansion{}, fmt.Errorf(
 					"arrow protocol: IPC stream contains a RecordBatch before its schema",
 				)
 			}
 			if sawRecordBatch {
-				return 0, fmt.Errorf(
+				return ipcExpansion{}, fmt.Errorf(
 					"arrow protocol: IPC stream must contain exactly one RecordBatch (found extra batch)",
 				)
 			}
 			sawRecordBatch = true
 			recordBatch, headerErr := ipcMessageHeader(message)
 			if headerErr != nil {
-				return 0, headerErr
+				return ipcExpansion{}, headerErr
 			}
-			expanded, expansionErr := ipcBatchBufferBytes(recordBatch, body)
+			batchExpansion, expansionErr := ipcBatchBufferBytes(recordBatch, body)
 			if expansionErr != nil {
-				return 0, expansionErr
+				return ipcExpansion{}, expansionErr
 			}
-			expandedBytes, err = addInt64Saturating(expandedBytes, expanded)
+			err = expansion.add(batchExpansion)
 			if err != nil {
-				return 0, err
+				return ipcExpansion{}, err
 			}
 		default:
-			return 0, fmt.Errorf(
+			return ipcExpansion{}, fmt.Errorf(
 				"arrow protocol: unsupported IPC message header type %d",
 				headerType,
 			)
 		}
 	}
 	if !sawSchema {
-		return 0, fmt.Errorf("arrow protocol: IPC stream contains no schema")
+		return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC stream contains no schema")
 	}
 	if !sawRecordBatch {
-		return 0, fmt.Errorf("arrow protocol: IPC stream contains no RecordBatch")
+		return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC stream contains no RecordBatch")
 	}
-	return expandedBytes, nil
+	return expansion, nil
 }
 
 func takeIPCBytes(data []byte, position, length int64) ([]byte, int64, error) {
@@ -337,20 +374,20 @@ func ipcIndirectTable(data []byte, fieldPosition uint64) (flatbuffers.Table, err
 	return flatbuffers.Table{Bytes: data, Pos: flatbuffers.UOffsetT(tablePosition)}, nil
 }
 
-func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, error) {
+func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansion, error) {
 	compressionPosition, hasCompression, err := ipcTableField(
 		recordBatch,
 		recordBatchCompressionSlot,
 		4,
 	)
 	if err != nil {
-		return 0, err
+		return ipcExpansion{}, err
 	}
 	compressed := hasCompression
 	if compressed {
 		compression, tableErr := ipcIndirectTable(recordBatch.Bytes, compressionPosition)
 		if tableErr != nil {
-			return 0, tableErr
+			return ipcExpansion{}, tableErr
 		}
 		codecPosition, hasCodec, fieldErr := ipcTableField(
 			compression,
@@ -358,7 +395,7 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 			1,
 		)
 		if fieldErr != nil {
-			return 0, fieldErr
+			return ipcExpansion{}, fieldErr
 		}
 		var codec int8
 		if hasCodec {
@@ -370,17 +407,17 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 			1,
 		)
 		if fieldErr != nil {
-			return 0, fieldErr
+			return ipcExpansion{}, fieldErr
 		}
 		var method int8
 		if hasMethod {
 			method = int8(compression.Bytes[methodPosition])
 		}
 		if codec != 0 && codec != 1 {
-			return 0, fmt.Errorf("arrow protocol: unsupported IPC compression codec %d", codec)
+			return ipcExpansion{}, fmt.Errorf("arrow protocol: unsupported IPC compression codec %d", codec)
 		}
 		if method != 0 {
-			return 0, fmt.Errorf("arrow protocol: unsupported IPC compression method %d", method)
+			return ipcExpansion{}, fmt.Errorf("arrow protocol: unsupported IPC compression method %d", method)
 		}
 	}
 
@@ -390,32 +427,33 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 		4,
 	)
 	if err != nil {
-		return 0, err
+		return ipcExpansion{}, err
 	}
 	if !hasBuffers {
-		return 0, nil
+		return ipcExpansion{}, nil
 	}
 	metadataLength := uint64(len(recordBatch.Bytes))
 	if buffersPosition > metadataLength || metadataLength-buffersPosition < 4 {
-		return 0, fmt.Errorf("arrow protocol: invalid IPC buffer vector position")
+		return ipcExpansion{}, fmt.Errorf("arrow protocol: invalid IPC buffer vector position")
 	}
 	vectorPosition := buffersPosition + uint64(binary.LittleEndian.Uint32(
 		recordBatch.Bytes[buffersPosition:buffersPosition+4],
 	))
 	if vectorPosition > metadataLength || metadataLength-vectorPosition < 4 {
-		return 0, fmt.Errorf("arrow protocol: invalid IPC buffer vector bounds")
+		return ipcExpansion{}, fmt.Errorf("arrow protocol: invalid IPC buffer vector bounds")
 	}
 	buffersLength := uint64(binary.LittleEndian.Uint32(
 		recordBatch.Bytes[vectorPosition : vectorPosition+4],
 	))
 	buffersStart := vectorPosition + 4
 	if buffersLength > (metadataLength-buffersStart)/16 {
-		return 0, fmt.Errorf("arrow protocol: invalid IPC buffer vector bounds")
+		return ipcExpansion{}, fmt.Errorf("arrow protocol: invalid IPC buffer vector bounds")
 	}
 
-	// compressedCharge sums the decoded sizes of compressed buffers. The
-	// uncompressed sum counts wire lengths, which the body already holds.
-	var compressedCharge, uncompressedDeclared int64
+	// compressedCharge sums the decoded sizes of compressed buffers.
+	// uncompressedDeclared sums the wire lengths of uncompressed buffers.
+	// uncompressedBody sums the bytes each buffer holds once decoded.
+	var compressedCharge, uncompressedDeclared, uncompressedBody int64
 	for index := uint64(0); index < buffersLength; index++ {
 		bufferPosition := buffersStart + index*16
 		offset := int64(binary.LittleEndian.Uint64(
@@ -426,7 +464,7 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 		))
 		if offset < 0 || length < 0 || offset > int64(len(body)) ||
 			length > int64(len(body))-offset {
-			return 0, fmt.Errorf(
+			return ipcExpansion{}, fmt.Errorf(
 				"arrow protocol: IPC buffer %d range at %d for %d bytes exceeds %d-byte body",
 				index,
 				offset,
@@ -437,7 +475,7 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 
 		if compressed && length > 0 {
 			if length < 8 {
-				return 0, fmt.Errorf(
+				return ipcExpansion{}, fmt.Errorf(
 					"arrow protocol: compressed IPC buffer %d is %d bytes, smaller than its size prefix",
 					index,
 					length,
@@ -448,10 +486,17 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 			))
 			switch {
 			case prefix == -1:
-				// Stored uncompressed: the wire length is the decoded size.
+				// Stored uncompressed: the wire length includes the size prefix,
+				// and the bytes after it are the decoded body.
 				err = addDeclaredBufferBytes(&uncompressedDeclared, length)
+				if err == nil {
+					err = addDeclaredBufferBytes(
+						&uncompressedBody,
+						length-ipcSizePrefixBytes,
+					)
+				}
 			case prefix < 0:
-				return 0, fmt.Errorf(
+				return ipcExpansion{}, fmt.Errorf(
 					"arrow protocol: compressed IPC buffer %d declares invalid uncompressed size %d",
 					index,
 					prefix,
@@ -461,9 +506,12 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 			}
 		} else {
 			err = addDeclaredBufferBytes(&uncompressedDeclared, length)
+			if err == nil {
+				err = addDeclaredBufferBytes(&uncompressedBody, length)
+			}
 		}
 		if err != nil {
-			return 0, err
+			return ipcExpansion{}, err
 		}
 	}
 	// Uncompressed bytes already count once in the wire input. Only the part of
@@ -473,9 +521,17 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 	extra := max(uncompressedDeclared-int64(len(body)), 0)
 	total, err := addInt64Saturating(compressedCharge, extra)
 	if err != nil {
-		return 0, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+		return ipcExpansion{}, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
 	}
-	return total, nil
+	decoded, err := addInt64Saturating(compressedCharge, uncompressedBody)
+	if err != nil {
+		return ipcExpansion{}, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	}
+	return ipcExpansion{
+		extraBytes:       total,
+		decodedBodyBytes: decoded,
+		bufferEntries:    int64(buffersLength),
+	}, nil
 }
 
 func addDeclaredBufferBytes(sum *int64, value int64) error {

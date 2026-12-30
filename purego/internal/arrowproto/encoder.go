@@ -27,6 +27,17 @@ const admissionSlopBytes = int64(64 * 1024)
 // overhead one custom metadata entry costs beyond its UTF-8 contents.
 const metadataEntryOverheadBytes = int64(32)
 
+// compressedBufferEntryBytes covers the framing a compressing writer adds to
+// each buffer entry: an 8-byte size prefix and padding to 8 bytes (up to 7).
+// The compressed output is not pre-sized, so it can grow to about twice its
+// length. Variadic buffers are entries too.
+const compressedBufferEntryBytes = int64(16)
+
+// uncompressedBufferEntryBytes covers the output framing of one buffer entry
+// the decoded body bound leaves out: padding to 8 bytes (up to 7) and its
+// 16-byte slot in the message metadata.
+const uncompressedBufferEntryBytes = int64(24)
+
 // Compression selects the compression used when serializing Arrow IPC batches.
 type Compression uint8
 
@@ -137,7 +148,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 // EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
 // returned payload keeps no reference to data.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
-	expandedBytes, err := preflightIPCExpansion(data)
+	expansion, err := preflightIPCExpansion(data)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -147,7 +158,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	}
 	defer batch.Release()
 
-	serialized, err := p.serializeIPC(batch, len(data), expandedBytes)
+	serialized, err := p.serializeIPC(batch, len(data), expansion)
 	if err != nil {
 		return nil, invalidIPC(fmt.Errorf(
 			"arrow protocol: canonicalize IPC RecordBatch: %w",
@@ -164,13 +175,23 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 // Invalid input is non-retryable, and EncodeIPC does not retain a reference to
 // data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
-	expandedBytes, err := preflightIPCExpansion(data)
+	expansion, err := preflightIPCExpansion(data)
 	if err != nil {
 		return 0, err
 	}
-	inputBytes, err := addInt64Saturating(int64(len(data)), expandedBytes)
+	inputBytes, err := addInt64Saturating(int64(len(data)), expansion.extraBytes)
 	if err != nil {
 		return 0, invalidIPC(err)
+	}
+	if p.compression != CompressionNone {
+		// Bounded by the input length, so the product cannot overflow.
+		inputBytes, err = addInt64Saturating(
+			inputBytes,
+			expansion.bufferEntries*compressedBufferEntryBytes,
+		)
+		if err != nil {
+			return 0, invalidIPC(err)
+		}
 	}
 	return p.admissionEstimate(inputBytes), nil
 }
@@ -678,21 +699,29 @@ func (p *Protocol) serialize(batch arrow.RecordBatch) ([]byte, error) {
 func (p *Protocol) serializeIPC(
 	batch arrow.RecordBatch,
 	inputBytes int,
-	expandedBytes int64,
+	expansion ipcExpansion,
 ) ([]byte, error) {
 	var output bytes.Buffer
 	// Pre-size only uncompressed output. The payload keeps the whole backing
 	// array, so a compressed output that was sized to the decoded bytes would be
 	// charged at its uncompressed size.
 	if p.compression == CompressionNone {
-		// The larger of wire and declared buffer bytes bounds the body. Add two
-		// schema copies for IPC framing; admission slop covers allocator rounding.
-		capacity := int64(inputBytes)
-		if expandedBytes > capacity {
-			capacity = expandedBytes
+		// The body holds the decoded buffers, and each entry adds padding and
+		// metadata on top. The wire input bounds the same bytes, so the larger of
+		// the two is the body estimate. Add two schema copies for IPC framing;
+		// admission slop covers allocator rounding.
+		// bufferEntries is bounded by the input length, so its product cannot
+		// overflow. The decoded sum comes from declared sizes, so it is checked.
+		bodyBytes, err := addInt64Saturating(
+			expansion.decodedBodyBytes,
+			expansion.bufferEntries*uncompressedBufferEntryBytes,
+		)
+		if err != nil {
+			return nil, err
 		}
+		capacity := max(int64(inputBytes), bodyBytes)
 		schemaCapacity := p.admissionBaseBytes - admissionSlopBytes
-		capacity, err := addInt64Saturating(capacity, schemaCapacity)
+		capacity, err = addInt64Saturating(capacity, schemaCapacity)
 		if err != nil {
 			return nil, err
 		}
