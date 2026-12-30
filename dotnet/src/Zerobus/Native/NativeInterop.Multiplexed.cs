@@ -18,6 +18,7 @@ internal static partial class NativeInterop
     internal static Action? BeforeMuxDoneResultForTest;
     internal static Action<IntPtr>? MultiplexedFreeForTest;
     internal static Func<IntPtr, Task>? MultiplexedFlushAsyncForTest;
+    internal static Action<IntPtr>? MultiplexedJsonBatchEncodedForTest;
     internal static Action<IntPtr, long>? MultiplexedWaitForMessageIdForTest;
     internal static Func<Task<IntPtr>>? SdkCreateMultiplexedStreamAsyncForTest;
 #endif
@@ -569,6 +570,9 @@ internal static partial class NativeInterop
             static ((IntPtr Mux, string[] Records) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
             {
                 using var batch = BatchBuffers.Json(call.Records, checkedNul: true);
+#if DEBUG
+                MultiplexedJsonBatchEncodedForTest?.Invoke((IntPtr)batch.Pointers);
+#endif
                 return NativeMethods.MultiplexedStreamIngestJsonRecordsAsync(
                     call.Mux, batch.Pointers, batch.Count, completion, userData, ref result);
             }, "zerobus_multiplexed_stream_ingest_json_records_async", "async multiplexed batch ingest");

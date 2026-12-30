@@ -1101,6 +1101,37 @@ public class MultiplexedStreamTests
         }
     }
 
+    [Test]
+    public void JsonBatchAsync_EncodesValidatedReferences()
+    {
+        string[] records = ["{\"text\":\"original\"}"];
+        string? encoded = null;
+        NativeInterop.BeforeAsyncScheduleForTest = () => records[0] = "{\0}";
+        NativeInterop.MultiplexedJsonBatchEncodedForTest = pointers =>
+        {
+            encoded = Marshal.PtrToStringUTF8(Marshal.ReadIntPtr(pointers));
+            throw new InvalidOperationException();
+        };
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ => new CResult { Success = true };
+        NativeInterop.MultiplexedFreeForTest = _ => { };
+        var inner = new ZerobusMultiplexedStream();
+        inner.Initialize(FakeHandle);
+        var stream = new JsonZerobusMultiplexedStream(inner);
+        try
+        {
+            Assert.ThrowsAsync<InvalidOperationException>(() => stream.IngestRecordsAsync(records));
+            Assert.That(encoded, Is.EqualTo("{\"text\":\"original\"}"));
+        }
+        finally
+        {
+            NativeInterop.BeforeAsyncScheduleForTest = null;
+            NativeInterop.MultiplexedJsonBatchEncodedForTest = null;
+            stream.Dispose();
+            ClearMuxHooks();
+        }
+    }
+
     // A canceled async create is cleaned up inside the callback scope, also with flow suppressed.
     [TestCase(false)]
     [TestCase(true)]
