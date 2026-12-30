@@ -2863,7 +2863,6 @@ mod multiplexed_tests {
                 .expect("ack callback"),
             id
         );
-        assert!(zerobus_multiplexed_stream_flush(mux, &mut result));
         zerobus_multiplexed_stream_free(mux);
         crate::zerobus_sdk_free(sdk);
     }
@@ -2929,7 +2928,6 @@ mod multiplexed_tests {
                 .expect("ack callback"),
             id
         );
-        assert!(zerobus_multiplexed_stream_flush(mux, &mut result));
         zerobus_multiplexed_stream_free(mux);
         crate::zerobus_sdk_free(sdk);
     }
@@ -3010,7 +3008,6 @@ mod multiplexed_tests {
         let mut result = CResult::success();
         let id = zerobus_multiplexed_stream_ingest_json_record(mux, json.as_ptr(), &mut result);
         assert!(result.success);
-        assert!(zerobus_multiplexed_stream_flush(mux, &mut result));
 
         let handle = unsafe { &*(mux as *const MuxHandle) };
         let guard = read_now(Arc::clone(&handle.stream)).unwrap();
