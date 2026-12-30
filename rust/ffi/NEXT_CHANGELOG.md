@@ -179,6 +179,13 @@
 
 ### Bug Fixes
 
+- The released `libzerobus_ffi.a` static archives (Linux glibc and musl, macOS, and
+  MinGW Windows) no longer carry LLVM bitcode sections (`.llvmbc`, `.llvmcmd`, or
+  `__LLVM,__bitcode` and `__LLVM,__cmdline` on macOS). Go 1.27.4 refuses to link an
+  archive with them (`disallowed LTO section ".llvmbc"`). The MSVC `zerobus_ffi.lib`
+  is unchanged
+  ([#1108](https://github.com/databricks/zerobus-sdk/issues/1108)).
+
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
   ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The

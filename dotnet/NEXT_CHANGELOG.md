@@ -202,8 +202,11 @@
   errors after export starts do not set it.
   If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
   rejects a mismatch after export, which consumes the batch.
-  Recreate the stream by manually replaying `GetUnackedIpcBatches()` results; direct
-  `RecreateStream` is not supported for C Data batches yet.
+  `RecreateStream` and `RecreateStreamAsync` replay a stream that imported C Data batches,
+  even one whose ingest then failed: they first copy every unacknowledged batch into SDK-owned
+  buffers, IPC batches included, and a copy failure fails with `InvalidArgument` and sends
+  nothing. The copy needs memory for the unacknowledged data and temporary IPC buffers, and
+  more when batches share a dictionary.
 
 - Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
