@@ -406,6 +406,11 @@ func NewCoreStream[Req, Resp any](
 	return cs
 }
 
+// BufferedPayloadBytes reports the byte charge for queued and in-flight payloads.
+func (cs *CoreStream[Req, Resp]) BufferedPayloadBytes() int64 {
+	return cs.buf.bufferedBytes()
+}
+
 // WaitReady waits for the first-open result. It returns nil once the stream has
 // opened at least once, or an error if first-open fails terminally or the
 // stream is closed before first-open succeeds.

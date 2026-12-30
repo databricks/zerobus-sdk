@@ -430,9 +430,16 @@ func TestFlightPayloadBoundsIncludeReplayAndWire(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if cap(suffix.ipcBytes) != len(suffix.ipcBytes) {
+				t.Fatalf("slice IPC len=%d cap=%d, want exact capacity", len(suffix.ipcBytes), cap(suffix.ipcBytes))
+			}
+			weight := payload.retainedSizeWithReplayBound()
+			if weight >= estimate {
+				t.Fatalf("reconciled weight = %d, estimate = %d", weight, estimate)
+			}
 			for _, item := range []*Payload{payload, suffix} {
-				if item.RetainedSize() > estimate {
-					t.Fatalf("retained = %d, estimate = %d", item.RetainedSize(), estimate)
+				if item.RetainedSize() > weight {
+					t.Fatalf("retained = %d, reconciled weight = %d", item.RetainedSize(), weight)
 				}
 				frames, _, err := p.EncodeFlightData(item, 9223372036854775807)
 				if err != nil {
@@ -445,6 +452,153 @@ func TestFlightPayloadBoundsIncludeReplayAndWire(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFlightReplayReservationCoversSlices(t *testing.T) {
+	for _, shape := range []string{"nullable int64", "nullable string", "list<int32>"} {
+		for _, compression := range []Compression{CompressionNone, CompressionLZ4, CompressionZstd} {
+			t.Run(fmt.Sprintf("%s/%d", shape, compression), func(t *testing.T) {
+				const rows = 1024
+				allocator := memory.DefaultAllocator
+				var column arrow.Array
+				var dataType arrow.DataType
+				switch shape {
+				case "nullable int64":
+					builder := array.NewInt64Builder(allocator)
+					for row := range rows {
+						if row%4 == 0 {
+							builder.AppendNull()
+						} else if row < rows/2 {
+							builder.Append(1)
+						} else {
+							builder.Append(int64(uint64(row) * 0x9e3779b97f4a7c15))
+						}
+					}
+					column = builder.NewArray()
+					builder.Release()
+					dataType = arrow.PrimitiveTypes.Int64
+				case "nullable string":
+					builder := array.NewStringBuilder(allocator)
+					for row := range rows {
+						if row%4 == 0 {
+							builder.AppendNull()
+						} else if row < rows/2 {
+							builder.AppendString("repeated-value")
+						} else {
+							builder.AppendString(fmt.Sprintf("%016x", uint64(row)*0x9e3779b97f4a7c15))
+						}
+					}
+					column = builder.NewArray()
+					builder.Release()
+					dataType = arrow.BinaryTypes.String
+				case "list<int32>":
+					builder := array.NewListBuilder(allocator, arrow.PrimitiveTypes.Int32)
+					for row := range rows {
+						if row%4 == 0 {
+							builder.AppendNull()
+							continue
+						}
+						builder.Append(true)
+						values := builder.ValueBuilder().(*array.Int32Builder)
+						if row < rows/2 {
+							values.Append(1)
+							values.Append(1)
+						} else {
+							values.Append(int32(uint64(row) * 0x9e3779b97f4a7c15))
+							values.Append(int32(uint64(row+1) * 0x9e3779b97f4a7c15))
+						}
+					}
+					column = builder.NewArray()
+					builder.Release()
+					dataType = arrow.ListOf(arrow.PrimitiveTypes.Int32)
+				}
+				defer column.Release()
+				schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dataType, Nullable: true}}, nil)
+				batch := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+				defer batch.Release()
+				protocol, err := New(schema, Options{Compression: compression})
+				if err != nil {
+					t.Fatal(err)
+				}
+				estimate, err := protocol.EstimateRecordBatchRetainedSize(batch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				payload, err := protocol.EncodeRecordBatch(batch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				weight := payload.retainedSizeWithReplayBound()
+				if weight >= estimate {
+					t.Fatalf("reconciled weight = %d, estimate = %d", weight, estimate)
+				}
+				for _, prefix := range []uint64{1, rows / 2, rows - 1} {
+					suffix, err := protocol.Slice(payload, prefix)
+					if err != nil {
+						t.Fatalf("Slice(%d): %v", prefix, err)
+					}
+					if got := suffix.RetainedSize(); got > weight {
+						t.Fatalf("Slice(%d) retained = %d, reconciled weight = %d", prefix, got, weight)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestFlightCoreReconcilesDictionaryReservation(t *testing.T) {
+	const rows, distinct = 1_000_000, 100
+	allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer allocator.AssertSize(t, 0)
+	valuesBuilder := array.NewInt64Builder(allocator)
+	for value := range distinct {
+		valuesBuilder.Append(int64(value))
+	}
+	values := valuesBuilder.NewArray()
+	valuesBuilder.Release()
+	defer values.Release()
+	indicesBuilder := array.NewInt32Builder(allocator)
+	for row := range rows {
+		indicesBuilder.Append(int32(row % distinct))
+	}
+	indices := indicesBuilder.NewArray()
+	indicesBuilder.Release()
+	defer indices.Release()
+	dictionaryType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Int64}
+	column := array.NewDictionaryArray(dictionaryType, indices, values)
+	defer column.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictionaryType}}, nil)
+	batch := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+	defer batch.Release()
+	protocol, err := New(schema, Options{Allocator: allocator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	estimate, err := protocol.EstimateRecordBatchRetainedSize(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := protocol.EncodeRecordBatch(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := payload.retainedSizeWithReplayBound()
+	if want >= estimate {
+		t.Fatalf("reconciled weight = %d, estimate = %d", want, estimate)
+	}
+	cfg := coreConfig()
+	cfg.MaxBufferedPayloadBytes = estimate * 2
+	ctx, stream, _ := coreFlightSetupSchema(t, cfg, false, schema, Options{Allocator: allocator})
+	if _, err := stream.IngestRecordBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if got := stream.core.BufferedPayloadBytes(); got != want {
+		t.Fatalf("buffered bytes = %d, want reconciled weight %d (estimate %d)", got, want, estimate)
+	}
+	t.Logf("1M-row int64 dictionary: before=%d after=%d", estimate, want)
+	if err := stream.Terminate(); err != nil {
+		t.Fatal(err)
 	}
 }
 

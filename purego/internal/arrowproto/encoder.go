@@ -66,6 +66,7 @@ type Payload struct {
 	rows         uint64
 	chunkRows    []int64
 	maxWireBytes int
+	replayBound  int64
 }
 
 // UnitCount returns the number of row durability units in the payload.
@@ -88,6 +89,13 @@ func (p *Payload) RetainedSize() int64 {
 		return math.MaxInt64
 	}
 	return payloadOverheadBytes + ipcBytes + chunkCount*8
+}
+
+func (p *Payload) retainedSizeWithReplayBound() int64 {
+	if p == nil {
+		return 0
+	}
+	return saturatingSum(p.RetainedSize(), p.replayBound)
 }
 
 // IPCBytes returns a caller-owned copy of the self-contained IPC stream.
@@ -183,7 +191,12 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
-	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
+	payload, err := p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
+	if err != nil {
+		return nil, err
+	}
+	payload.replayBound = replayBound(payload)
+	return payload, nil
 }
 
 // EncodeIPC accepts an Arrow IPC stream with the exact protocol schema,
@@ -224,7 +237,12 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
-	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
+	payload, err := p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
+	if err != nil {
+		return nil, err
+	}
+	payload.replayBound = replayBound(payload)
+	return payload, nil
 }
 
 // EstimateIPCRetainedSize reserves for the EncodeIPC contract: an Arrow IPC
@@ -369,11 +387,23 @@ func (p *Protocol) Slice(payload *Payload, acknowledgedPrefix uint64) (*Payload,
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: serialize sliced suffix: %w", err)
 	}
+	// Slicing is a replay path, so drop bytes.Buffer growth slack without copying
+	// the hot-path payloads created by EncodeRecordBatch and EncodeIPC.
+	if cap(serialized) > len(serialized) {
+		exact := make([]byte, len(serialized))
+		copy(exact, serialized)
+		serialized = exact
+	}
 	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, suffix.NumRows())
 	if err != nil {
 		return nil, err
 	}
-	return p.payloadFromCanonicalIPC(serialized, uint64(suffix.NumRows()), chunkRows, maxWireBytes)
+	suffixPayload, err := p.payloadFromCanonicalIPC(serialized, uint64(suffix.NumRows()), chunkRows, maxWireBytes)
+	if err != nil {
+		return nil, err
+	}
+	suffixPayload.replayBound = replayBound(suffixPayload)
+	return suffixPayload, nil
 }
 
 func (p *Protocol) payloadFromCanonicalIPC(
@@ -538,6 +568,20 @@ func recordBatchBufferEntries(batch arrow.RecordBatch) int64 {
 		total = size
 	}
 	return total
+}
+
+// replayBound covers per-entry framing and padding, plus possible growth in
+// compressed buffers, including shifted validity bitmaps on a suffix.
+func replayBound(payload *Payload) int64 {
+	if payload == nil {
+		return 0
+	}
+	expansion, err := preflightIPCExpansion(payload.ipcBytes, nil)
+	if err != nil {
+		return math.MaxInt64
+	}
+	framing := saturatingProduct(expansion.bufferEntries, uncompressedBufferEntryBytes)
+	return saturatingSum(framing, expansion.replayGrowthBytes)
 }
 
 // bufferEntryCount walks one array node the way the writer does. Every node

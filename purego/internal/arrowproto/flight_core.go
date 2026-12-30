@@ -63,8 +63,7 @@ func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBa
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		// Keep the reservation for recovery: recompressing a suffix can grow.
-		return payload, payload.UnitCount(), estimate, nil
+		return payload, payload.UnitCount(), payload.retainedSizeWithReplayBound(), nil
 	})
 }
 
@@ -80,8 +79,7 @@ func (s *FlightCore) IngestIPC(ctx context.Context, data []byte) (int64, error) 
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		// Keep the reservation for recovery: recompressing a suffix can grow.
-		return payload, payload.UnitCount(), estimate, nil
+		return payload, payload.UnitCount(), payload.retainedSizeWithReplayBound(), nil
 	})
 }
 

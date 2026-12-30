@@ -77,6 +77,12 @@ type buffer[Req any] struct {
 	flightRevision   uint64
 }
 
+func (b *buffer[Req]) bufferedBytes() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.usedBytes
+}
+
 func newBuffer[Req any](maxInflight int, byteLimit int64) *buffer[Req] {
 	// Normalize a non-positive count cap, which would otherwise prevent every
 	// reservation from being granted.

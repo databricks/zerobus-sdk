@@ -62,6 +62,8 @@ type ipcExpansion struct {
 	decodedBodyBytes int64
 	// bufferEntries counts buffer vector entries, variadic included.
 	bufferEntries int64
+	// replayGrowthBytes bounds how much compressed buffers can grow on replay.
+	replayGrowthBytes int64
 	// Dictionary entries and batch rows bound hydration before admission.
 	dictionaryPerRow   int64
 	dictionaryBitmaps  int64
@@ -77,7 +79,10 @@ func (e *ipcExpansion) add(other ipcExpansion) error {
 	if e.decodedBodyBytes, err = addInt64Saturating(e.decodedBodyBytes, other.decodedBodyBytes); err != nil {
 		return err
 	}
-	e.bufferEntries, err = addInt64Saturating(e.bufferEntries, other.bufferEntries)
+	if e.bufferEntries, err = addInt64Saturating(e.bufferEntries, other.bufferEntries); err != nil {
+		return err
+	}
+	e.replayGrowthBytes, err = addInt64Saturating(e.replayGrowthBytes, other.replayGrowthBytes)
 	return err
 }
 
@@ -490,7 +495,7 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 	// compressedCharge sums the decoded sizes of compressed buffers.
 	// uncompressedDeclared sums the wire lengths of uncompressed buffers.
 	// uncompressedBody sums the bytes each buffer holds once decoded.
-	var compressedCharge, uncompressedDeclared, uncompressedBody int64
+	var compressedCharge, uncompressedDeclared, uncompressedBody, replayGrowthBytes int64
 	for index := uint64(0); index < buffersLength; index++ {
 		bufferPosition := buffersStart + index*16
 		offset := int64(binary.LittleEndian.Uint64(
@@ -539,7 +544,14 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 					prefix,
 				)
 			default:
-				err = addDeclaredBufferBytes(&compressedCharge, prefix)
+				worstWireLength, sizeErr := addInt64Saturating(prefix, ipcSizePrefixBytes)
+				if sizeErr != nil {
+					return ipcExpansion{}, fmt.Errorf("arrow protocol: compressed IPC buffer size overflows: %w", sizeErr)
+				}
+				err = addDeclaredBufferBytes(&replayGrowthBytes, max(worstWireLength-length, 0))
+				if err == nil {
+					err = addDeclaredBufferBytes(&compressedCharge, prefix)
+				}
 			}
 		} else {
 			err = addDeclaredBufferBytes(&uncompressedDeclared, length)
@@ -564,7 +576,12 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 	if err != nil {
 		return ipcExpansion{}, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
 	}
-	return ipcExpansion{extraBytes: total, decodedBodyBytes: decoded, bufferEntries: int64(buffersLength)}, nil
+	return ipcExpansion{
+		extraBytes:        total,
+		decodedBodyBytes:  decoded,
+		bufferEntries:     int64(buffersLength),
+		replayGrowthBytes: replayGrowthBytes,
+	}, nil
 }
 
 func addDeclaredBufferBytes(sum *int64, value int64) error {
