@@ -672,14 +672,17 @@ fn extract_proto_bytes(payload: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
 }
 
 /// JSON: a JSON string, or any JSON-serializable object encoded via `json.dumps`.
+///
+/// A `str` is read strictly: a lone surrogate raises `ValueError`. Falling back to
+/// `json.dumps` would turn the record into one JSON string literal instead.
 fn extract_json_string(payload: &Bound<'_, PyAny>) -> PyResult<String> {
-    if let Ok(json_str) = payload.extract::<String>() {
-        Ok(json_str)
-    } else {
-        let py = payload.py();
-        let json_dumps = py.import("json")?.getattr("dumps")?;
-        json_dumps.call1((payload,))?.extract()
+    if let Ok(s) = payload.cast::<PyString>() {
+        return s.to_cow().map(|s| s.into_owned()).map_err(|_| {
+            PyValueError::new_err("JSON record must be valid UTF-8: it contains a lone surrogate")
+        });
     }
+    let json_dumps = payload.py().import("json")?.getattr("dumps")?;
+    json_dumps.call1((payload,))?.extract()
 }
 
 /// Avro: bytes pre-encoded by the Python layer (via fastavro against the schema).

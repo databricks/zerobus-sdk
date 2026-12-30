@@ -311,6 +311,25 @@ def test_exchange_server_error_is_retryable(sdk, endpoint):
     assert len(endpoint.requests) == 1
 
 
+def test_exchange_sends_replaced_client_id(sdk, endpoint):
+    supplier = CountingSupplier("wire")
+    create(sdk, FederatedToken(idp_token_supplier=supplier, databricks_client_id="sp\udcff"))
+    assert_exchange(endpoint.requests[0], idp_jwt("wire"), "sp\ufffd")
+
+
+@pytest.mark.asyncio
+async def test_async_exchange_sends_replaced_client_id(endpoint):
+    sdk = AsyncZerobusSdk(host=refused_url(), unity_catalog_url=endpoint.url)
+
+    async def supplier():
+        return idp_jwt("wire")
+
+    auth = FederatedToken(idp_token_supplier=supplier, databricks_client_id="sp\udcff")
+    with pytest.raises(ZerobusException):
+        await sdk.create_stream(table_properties=TableProperties(TABLE), auth=auth, options=options())
+    assert_exchange(endpoint.requests[0], idp_jwt("wire"), "sp\ufffd")
+
+
 @pytest.mark.parametrize("client_id", [None, SP_CLIENT_ID], ids=["account_level", "workload_identity"])
 @pytest.mark.asyncio
 async def test_async_sdk_with_async_supplier(endpoint, client_id):

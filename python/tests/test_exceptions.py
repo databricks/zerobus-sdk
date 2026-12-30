@@ -12,6 +12,7 @@ from zerobus import (
     FederatedToken,
     HeadersProvider,
     NonRetriableException,
+    PersonalAccessToken,
     StreamConfigurationOptions,
     TableProperties,
     ZerobusException,
@@ -232,7 +233,6 @@ class TestNonRetriableMapping(unittest.TestCase):
             ("c.s.t", {"client_id": "id\udcff", "client_secret": "secret"}),
             ("c.s.t", {"client_id": "id", "client_secret": "secret\udcff"}),
             ("c.s.t", {"personal_access_token": "token\udcff"}),
-            ("c.s.t", {"headers_provider": DummyHeaders(), "databricks_client_id": "id\udcff"}),
         )
         sdk = core.sync.ZerobusSdk(host, UC)
         for table, kwargs in inputs:
@@ -244,6 +244,56 @@ class TestNonRetriableMapping(unittest.TestCase):
             for table, kwargs in inputs:
                 with self.subTest(mode="async", table=table, kwargs=kwargs), self.assertRaises(ZerobusException):
                     await sdk.create_unary_client(table, **kwargs)
+
+        asyncio.run(run())
+
+    def test_lone_surrogate_in_pat_stream_token(self):
+        table = TableProperties("catalog.schema.table")
+        auth = PersonalAccessToken("token\udcff")
+        sdk = SyncSdk(LOCAL_REFUSED, LOCAL_REFUSED)
+        with self.subTest(mode="sync"), self.assertRaises(ZerobusException):
+            sdk.create_stream(table_properties=table, auth=auth, options=NO_RECOVERY)
+
+        async def run():
+            sdk = AsyncSdk(LOCAL_REFUSED, LOCAL_REFUSED)
+            with self.subTest(mode="async"), self.assertRaises(ZerobusException):
+                await sdk.create_stream(table_properties=table, auth=auth, options=NO_RECOVERY)
+
+        asyncio.run(run())
+
+    def test_lone_surrogate_in_arrow_headers_provider_table(self):
+        args = ("c.s.\udcff", b"not-ipc", DummyHeaders())
+        with self.subTest(mode="sync"), self.assertRaises(ZerobusException):
+            core.sync.ZerobusSdk(HOST, UC).create_arrow_stream_with_headers_provider(*args)
+
+        async def run():
+            sdk = core.aio.ZerobusSdk(HOST, UC)
+            with self.subTest(mode="async"), self.assertRaises(ZerobusException):
+                await sdk.create_arrow_stream_with_headers_provider(*args)
+
+        asyncio.run(run())
+
+    def test_json_str_record_with_lone_surrogate_raises_value_error(self):
+        # The unary client sends nothing until a call, and the record is read first.
+        record = '{"name": "caf\udce9"}'
+        message = "JSON record must be valid UTF-8: it contains a lone surrogate"
+        client = core.sync.ZerobusSdk(HOST, UC).create_unary_client("c.s.t", headers_provider=DummyHeaders())
+        for name, call in (
+            ("single", lambda: client.ingest_record(record)),
+            ("batch", lambda: client.ingest_records([{"name": "ok"}, record])),
+        ):
+            with self.subTest(mode="sync", call=name), self.assertRaisesRegex(ValueError, message):
+                call()
+
+        async def run():
+            sdk = core.aio.ZerobusSdk(HOST, UC)
+            client = await sdk.create_unary_client("c.s.t", headers_provider=DummyHeaders())
+            for name, call in (
+                ("single", lambda: client.ingest_record(record)),
+                ("batch", lambda: client.ingest_records([{"name": "ok"}, record])),
+            ):
+                with self.subTest(mode="async", call=name), self.assertRaisesRegex(ValueError, message):
+                    await call()
 
         asyncio.run(run())
 

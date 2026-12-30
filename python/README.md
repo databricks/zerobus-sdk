@@ -134,9 +134,11 @@ The snippets read the connection settings from environment variables. See the
 [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id) for the
 `ZEROBUS_SERVER_ENDPOINT` and `DATABRICKS_WORKSPACE_URL` formats on each cloud.
 
-A lone surrogate in an endpoint, credential, table-name or stream-ID argument (for
-example a value read from `os.environ`) is replaced with U+FFFD. Record payloads are
-not changed. An Avro schema with a lone surrogate raises `ValueError`.
+A lone surrogate in a string argument, such as an endpoint, `application_name`, a
+credential, a table name or a stream ID (for example a value read from `os.environ`),
+is replaced with U+FFFD. Record payloads are not changed: a JSON `str` record with a
+lone surrogate raises `ValueError`. An Avro schema with a lone surrogate raises
+`ValueError` too.
 
 **Synchronous:**
 
