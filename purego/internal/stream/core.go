@@ -784,9 +784,10 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // returns the same durability result to every caller.
 // AckCallback delivery is asynchronous and may finish after Close returns.
 //
-// If flush cannot complete within FlushTimeout, Close proceeds with teardown and
-// any remaining records are abandoned (retrievable via GetUnacked, or reported
-// through the AckCallback's OnError). On a clean shutdown the live stream is
+// If flush cannot complete within FlushTimeout, Close proceeds with teardown.
+// Records without an acknowledgement remain retrievable via GetUnacked or are
+// reported through AckCallback's OnError. Replay can duplicate a record if its
+// acknowledgement was lost. On a clean shutdown the live stream is
 // torn down gracefully (half-close, then drain any straggling acks to EOF,
 // bounded by DrainTimeout) so the server observes an orderly END_STREAM rather
 // than an abrupt reset; see gracefulTeardown.
@@ -795,9 +796,12 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 }
 
 // CloseContext is Close with a caller context that bounds the final flush wait.
-// If ctx ends first, the stream is still torn down, the context error is
-// returned, and unacknowledged records stay available from GetUnacked. Like
-// Close, it runs the teardown once: later calls return the same result.
+// If ctx ends first, teardown continues. After teardown, it clears the context
+// error only when all admitted records are acknowledged and no terminal stream
+// error occurred. Records without an acknowledgement stay available from
+// GetUnacked; replay can duplicate a record if its acknowledgement was lost.
+// It can return up to DrainTimeout after ctx ends while the stream drains.
+// Concurrent calls wait for the first close and return its result.
 func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
 	cs.closeOnce.Do(func() {
 		// Publish closing under the same lock used for the final admission
@@ -809,9 +813,14 @@ func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
 		cs.offsetMu.Unlock()
 
 		cs.closeErr = cs.flushThrough(ctx, target)
+		callerErr := ctx.Err()
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
+		if target >= 0 && callerErr != nil && cs.closeErr == callerErr &&
+			cs.terminalErr() == nil && cs.wm.current() >= target {
+			cs.closeErr = nil
+		}
 	})
 	return cs.closeErr
 }

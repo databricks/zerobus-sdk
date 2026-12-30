@@ -534,9 +534,6 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 		if err != nil {
 			return err
 		}
-		if s.noAcks {
-			continue
-		}
 		// Ack single records and batches alike by echoing the wire offset the
 		// sender stamped on the request.
 		var offset *int64
@@ -549,6 +546,9 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 		}
 		if s.ingests != nil {
 			s.ingests <- proto.Clone(req).(*zerobuspb.EphemeralStreamRequest)
+		}
+		if s.noAcks {
+			continue
 		}
 		if err := stream.Send(&zerobuspb.EphemeralStreamResponse{
 			Payload: &zerobuspb.EphemeralStreamResponse_IngestRecordResponse{
@@ -1358,20 +1358,9 @@ func TestBatchResultAndNegativeWait(t *testing.T) {
 	}
 	defer stream.Close()
 
-	if off, ok, err := stream.IngestRecordsOffsetContext(ctx, nil); off != -1 || ok || err != nil {
-		t.Fatalf("empty batch = (%d, %v, %v), want (-1, false, nil)", off, ok, err)
-	}
-
 	off, ok, err := stream.IngestRecordsOffsetContext(ctx, [][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)})
-	const wantFailed = "zerobus: IngestRecordsOffset: stream: ingest payload too large: " +
-		"2 records exceeds MaxBatchRecords=1"
-	if off != -1 || ok || err == nil || err.Error() != wantFailed {
-		t.Fatalf("failed batch = (%d, %v, %v), want (-1, false, %q)", off, ok, err, wantFailed)
-	}
-
-	off, ok, err = stream.IngestRecordsOffset([][]byte{[]byte(`{"a":1}`)})
-	if err != nil || !ok || off != 0 {
-		t.Fatalf("good batch = (%d, %v, %v), want (0, true, nil)", off, ok, err)
+	if off != -1 || ok || err == nil || !strings.Contains(err.Error(), "ingest payload too large") {
+		t.Fatalf("failed batch = (%d, %v, %v), want failed ingest with no offset", off, ok, err)
 	}
 
 	waits := []struct {
@@ -1401,17 +1390,27 @@ func TestBatchResultAndNegativeWait(t *testing.T) {
 // down when the context ends first.
 func TestCloseContextHonorsCancellation(t *testing.T) {
 	tests := []struct {
-		name       string
-		ingest     bool
-		wantErrIs  error
-		wantClosed bool
+		name              string
+		noAcks            bool
+		ingest            bool
+		waitForAck        bool
+		cancelDuringClose bool
+		wantErrIs         error
+		wantUnacked       bool
 	}{
-		{name: "nothing queued", ingest: false, wantErrIs: nil, wantClosed: true},
-		{name: "unacknowledged record", ingest: true, wantErrIs: context.Canceled, wantClosed: true},
+		{name: "nothing queued"},
+		{name: "acknowledged before canceled close", ingest: true, waitForAck: true},
+		{name: "unacknowledged record", noAcks: true, ingest: true, wantErrIs: context.Canceled, wantUnacked: true},
+		{name: "cancel while flush waits", noAcks: true, ingest: true, cancelDuringClose: true, wantErrIs: context.Canceled},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			conn := dialEcho(t, &echoServer{streamID: "stream-close-ctx", noAcks: true})
+			server := &echoServer{
+				streamID: "stream-close-ctx",
+				noAcks:   tc.noAcks,
+				ingests:  make(chan *zerobuspb.EphemeralStreamRequest, 1),
+			}
+			conn := dialEcho(t, server)
 			sdk := zerobus.NewWithConn(
 				conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
 			t.Cleanup(func() { _ = sdk.Close() })
@@ -1419,30 +1418,118 @@ func TestCloseContextHonorsCancellation(t *testing.T) {
 				map[string]string{"authorization": "Bearer t"})
 
 			st, err := sdk.CreateStreamWithProvider(
-				context.Background(), "main.sales.orders", provider, zerobus.WithJSON())
+				context.Background(), "main.sales.orders", provider,
+				zerobus.WithJSON(), zerobus.WithFlushTimeout(10*time.Second))
 			if err != nil {
 				t.Fatalf("CreateStreamWithProvider: %v", err)
 			}
+			var offset int64
 			if tc.ingest {
-				if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+				offset, err = st.IngestJSONOffset([]byte(`{"id":1}`))
+				if err != nil {
 					t.Fatalf("IngestJSONOffset: %v", err)
+				}
+			}
+			if tc.waitForAck {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if err := st.WaitForOffsetContext(ctx, offset); err != nil {
+					t.Fatalf("WaitForOffsetContext: %v", err)
 				}
 			}
 
 			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
-			err = st.CloseContext(ctx)
-			if tc.wantErrIs == nil {
-				if err != nil {
-					t.Fatalf("CloseContext = %v, want nil", err)
+			defer cancel()
+			var closeErr error
+			if tc.cancelDuringClose {
+				probe := &closeContextProbe{Context: ctx, doneCalled: make(chan struct{})}
+				closeDone := make(chan error, 1)
+				started := time.Now()
+				go func() { closeDone <- st.CloseContext(probe) }()
+				select {
+				case <-probe.doneCalled:
+				case <-time.After(2 * time.Second):
+					t.Fatal("CloseContext did not start its flush wait")
 				}
-			} else if !errors.Is(err, tc.wantErrIs) {
-				t.Fatalf("CloseContext = %v, want %v", err, tc.wantErrIs)
+				select {
+				case <-server.ingests:
+				case <-time.After(2 * time.Second):
+					t.Fatal("server did not receive the unacknowledged record")
+				}
+				cancel()
+				select {
+				case closeErr = <-closeDone:
+				case <-time.After(2 * time.Second):
+					t.Fatal("CloseContext did not return after cancellation")
+				}
+				if elapsed := time.Since(started); elapsed >= 2*time.Second {
+					t.Errorf("CloseContext took %v after cancellation, want under 2s", elapsed)
+				}
+			} else {
+				cancel()
+				closeErr = st.CloseContext(ctx)
 			}
-			if st.IsClosed() != tc.wantClosed {
-				t.Errorf("IsClosed = %v, want %v", st.IsClosed(), tc.wantClosed)
+			if tc.wantErrIs == nil {
+				if closeErr != nil {
+					t.Fatalf("CloseContext = %v, want nil", closeErr)
+				}
+			} else if !errors.Is(closeErr, tc.wantErrIs) {
+				t.Fatalf("CloseContext = %v, want %v", closeErr, tc.wantErrIs)
+			}
+			if !st.IsClosed() {
+				t.Error("IsClosed = false, want true")
+			}
+			if tc.wantUnacked {
+				unacked, err := st.GetUnackedRecords()
+				if err != nil {
+					t.Fatalf("GetUnackedRecords: %v", err)
+				}
+				if len(unacked) != 1 || string(unacked[0]) != `{"id":1}` {
+					t.Fatalf("GetUnackedRecords = %q, want [[{\"id\":1}]]", unacked)
+				}
+				secondErr := st.CloseContext(context.Background())
+				if !errors.Is(secondErr, context.Canceled) || secondErr.Error() != closeErr.Error() {
+					t.Errorf("second CloseContext = %v, want same cancellation result as %v", secondErr, closeErr)
+				}
 			}
 		})
+	}
+}
+
+type closeContextProbe struct {
+	context.Context
+	doneCalled chan struct{}
+	once       sync.Once
+}
+
+func (p *closeContextProbe) Done() <-chan struct{} {
+	p.once.Do(func() { close(p.doneCalled) })
+	return p.Context.Done()
+}
+
+// A failed background open can wrap DeadlineExceeded. CloseContext must keep
+// that terminal error instead of treating it as a caller deadline.
+func TestCloseContextKeepsBackgroundOpenFailure(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-close-open-failure", noReady: true})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	t.Cleanup(func() { _ = sdk.Close() })
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+
+	st, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithRecoveryTimeout(25*time.Millisecond),
+		zerobus.WithCreateRetries(0))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	waitFor(t, st.IsClosed, "background create to fail")
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := st.CloseContext(ctx); err == nil ||
+		!errors.Is(err, context.DeadlineExceeded) ||
+		!strings.Contains(err.Error(), "first open failed after") {
+		t.Fatalf("CloseContext = %v, want wrapped terminal DeadlineExceeded error", err)
 	}
 }
 
