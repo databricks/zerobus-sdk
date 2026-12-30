@@ -27,11 +27,11 @@ use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use prost_types::DescriptorProto;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 /// Native persistent stream handle stored in Java.
 pub struct NativePersistentStreamHandle {
-    pub stream: Arc<Mutex<PersistentStream>>,
+    pub stream: Arc<RwLock<PersistentStream>>,
     /// Record format, fixed at creation; the ingest paths read it instead of taking it per call.
     pub record_type: RecordType,
     /// The durable stream identity, captured when the stream opens.
@@ -51,11 +51,20 @@ impl NativePersistentStreamHandle {
         })?;
         let resume_watermark = stream.resume_watermark();
         Ok(Self {
-            stream: Arc::new(Mutex::new(stream)),
+            stream: Arc::new(RwLock::new(stream)),
             record_type,
             stream_id,
             resume_watermark,
         })
+    }
+
+    /// A held write lock means a close is running, so it counts as closed. Only close takes the
+    /// write lock.
+    fn is_closed(&self) -> bool {
+        match self.stream.try_read() {
+            Ok(stream) => stream.is_closed(),
+            Err(_) => true,
+        }
     }
 
     /// # Safety
@@ -465,7 +474,7 @@ fn native_ingest_record_offset<'local>(
     };
 
     let result = block_on(async {
-        let stream = stream_handle.stream.lock().await;
+        let stream = stream_handle.stream.read().await;
         stream.ingest_record_offset(record).await
     });
 
@@ -517,7 +526,7 @@ fn native_ingest_records_offset<'local>(
     }
 
     let result = block_on(async {
-        let stream = stream_handle.stream.lock().await;
+        let stream = stream_handle.stream.read().await;
         stream.ingest_records_offset(records).await
     });
 
@@ -581,7 +590,7 @@ fn native_wait_for_offset<'local>(
 ) {
     let stream_handle = unsafe { NativePersistentStreamHandle::borrow_from_raw(handle) };
     let result = block_on(async {
-        let stream = stream_handle.stream.lock().await;
+        let stream = stream_handle.stream.read().await;
         stream.wait_for_offset(offset).await
     });
     if let Err(e) = result {
@@ -606,7 +615,7 @@ pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeFl
 fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: jlong) {
     let stream_handle = unsafe { NativePersistentStreamHandle::borrow_from_raw(handle) };
     let result = block_on(async {
-        let stream = stream_handle.stream.lock().await;
+        let stream = stream_handle.stream.read().await;
         stream.flush().await
     });
     if let Err(e) = result {
@@ -631,7 +640,7 @@ pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeCl
 
 fn native_close<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: jlong) {
     let stream_handle = unsafe { NativePersistentStreamHandle::borrow_from_raw(handle) };
-    let result = block_on(async { stream_handle.stream.lock().await.close().await });
+    let result = block_on(async { stream_handle.stream.write().await.close().await });
     if let Err(e) = result {
         throw_from_zerobus_error(&mut env, &e);
     }
@@ -657,7 +666,7 @@ fn native_is_closed<'local>(
     handle: jlong,
 ) -> jboolean {
     let stream_handle = unsafe { NativePersistentStreamHandle::borrow_from_raw(handle) };
-    let is_closed = block_on(async { stream_handle.stream.lock().await.is_closed() });
+    let is_closed = stream_handle.is_closed();
     if is_closed {
         JNI_TRUE
     } else {

@@ -50,6 +50,16 @@
 - The JNI async creates free the new native stream when they cannot box its handle for
   Java. Release a `jni/v*` build from this source before the next Java release.
 - Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
+- Added regression tests for closing an idle `MultiplexedStream` with `recovery(false)`.
+  The fix for its "closed by server without errors" close failure shipped in v3.5.0
+  ([#1101](https://github.com/databricks/zerobus-sdk/pull/1101)). The Arrow multiplexed
+  stream was not affected; its test checks `close()` parity
+  ([#1125](https://github.com/databricks/zerobus-sdk/issues/1125)).
+
+- The JNI `isClosed` natives read the stream state with `try_read`, so Java `isClosed()`
+  returns at once, and the deprecated `ingestRecord` native queues its record before it
+  returns. The JNI ABI version is now 10. Release a `jni/v*` build from this source before the
+  next Java release.
 
 ### Breaking Changes
 
