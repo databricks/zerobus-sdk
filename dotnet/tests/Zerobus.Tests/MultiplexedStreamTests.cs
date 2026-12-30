@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Diagnostics;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
@@ -401,6 +402,144 @@ public class MultiplexedStreamTests
             NativeInterop.BeforeAsyncScheduleForTest = null;
             ClearMuxHooks();
         }
+    }
+
+    // Dispose waits for a native async call whose caller already canceled its wait,
+    // and frees the handle only after that call completes.
+    [Test]
+    public void Dispose_WaitsForNativeWorkAfterCallerCanceledWait()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var freed = 0;
+        NativeInterop.MultiplexedFlushAsyncForTest = _ => gate.Task;
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ => new CResult { Success = true };
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freed);
+        try
+        {
+            var stream = new ZerobusMultiplexedStream();
+            stream.Initialize(FakeHandle);
+            using var cts = new CancellationTokenSource();
+            var flush = stream.FlushAsync(cts.Token);
+            cts.Cancel();
+            Assert.That(async () => await flush, Throws.InstanceOf<OperationCanceledException>());
+
+            var dispose = new Thread(() => stream.Dispose());
+            dispose.Start();
+            Assert.That(SpinWait.SpinUntil(
+                () => dispose.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(120)), Is.True);
+            Assert.That(Volatile.Read(ref freed), Is.Zero);
+
+            gate.TrySetResult();
+            Assert.That(dispose.Join(TimeSpan.FromSeconds(120)), Is.True);
+            Assert.That(freed, Is.EqualTo(1));
+        }
+        finally
+        {
+            gate.TrySetResult();
+            NativeInterop.MultiplexedFlushAsyncForTest = null;
+            ClearMuxHooks();
+        }
+    }
+
+    // An interrupt while the disposing thread waits for a native async call must not
+    // skip the native close and free. The interrupt is re-raised after the teardown.
+    [Test]
+    public void Dispose_InterruptedWhileDraining_StillTearsDownAndRethrows()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closes = 0;
+        var freed = 0;
+        NativeInterop.MultiplexedFlushAsyncForTest = _ => gate.Task;
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ =>
+        {
+            Interlocked.Increment(ref closes);
+            return new CResult { Success = true };
+        };
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freed);
+        try
+        {
+            var stream = new ZerobusMultiplexedStream();
+            stream.Initialize(FakeHandle);
+            _ = stream.FlushAsync(CancellationToken.None);
+
+            Exception? disposeError = null;
+            var dispose = new Thread(() =>
+            {
+                try { stream.Dispose(); }
+                catch (Exception e) { disposeError = e; }
+            });
+            dispose.Start();
+            Assert.That(SpinWait.SpinUntil(
+                () => dispose.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(120)), Is.True);
+            dispose.Interrupt();
+            gate.TrySetResult();
+
+            Assert.That(dispose.Join(TimeSpan.FromSeconds(120)), Is.True);
+            Assert.Multiple(() =>
+            {
+                Assert.That(disposeError, Is.InstanceOf<ThreadInterruptedException>());
+                Assert.That(closes, Is.EqualTo(1));
+                Assert.That(freed, Is.EqualTo(1));
+                Assert.That(() => stream.IsClosed(), Throws.InstanceOf<ObjectDisposedException>());
+            });
+        }
+        finally
+        {
+            gate.TrySetResult();
+            NativeInterop.MultiplexedFlushAsyncForTest = null;
+            ClearMuxHooks();
+        }
+    }
+
+    // A trace listener that disposes the stream on the thread reporting a close error
+    // must return at once: the error is traced only after the dispose is marked done.
+    [Test]
+    public void Dispose_CloseErrorTraceListenerDisposingStream_DoesNotBlock()
+    {
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ => throw new InvalidOperationException("close failed");
+        var freed = 0;
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freed);
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(FakeHandle);
+        using var listener = new ReentrantDisposeListener(() => stream.Dispose());
+        try
+        {
+            Trace.Listeners.Add(listener);
+            var dispose = Task.Run(() => stream.Dispose());
+            Assert.That(dispose.Wait(TimeSpan.FromSeconds(120)), Is.True, "Dispose blocked in a trace listener");
+            Assert.Multiple(() =>
+            {
+                Assert.That(listener.NestedDisposeReturned, Is.True);
+                Assert.That(freed, Is.EqualTo(1));
+            });
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+            ClearMuxHooks();
+        }
+    }
+
+    private sealed class ReentrantDisposeListener(Action disposeStream) : TraceListener
+    {
+        private int _armed = 1;
+        public volatile bool NestedDisposeReturned;
+
+        public override void TraceEvent(TraceEventCache? eventCache, string source, TraceEventType eventType,
+            int id, string? message)
+        {
+            if (Interlocked.Exchange(ref _armed, 0) != 1) return;
+            disposeStream();
+            NestedDisposeReturned = true;
+        }
+
+        public override void Write(string? message) { }
+        public override void WriteLine(string? message) { }
     }
 
     private static void ClearMuxHooks()
