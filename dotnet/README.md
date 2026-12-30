@@ -113,15 +113,18 @@ To receive acknowledgments, set `MultiplexedStreamOptions.AckCallback` to an
 `IMultiplexedAckCallback`. Each callback gets one opaque ID for a record or a
 batch. IDs are unique only within one multiplexed stream. Share one callback
 across streams only to count totals; to match IDs to submissions, use one
-instance per stream. Different sub-streams can call it at the same time, so it
+instance per stream. An ack can run before `IngestRecord` or `IngestRecords`
+returns the ID. Do not store the ID after the call and remove it in `OnAck`: an
+ack that ran first leaves the entry in place forever. Handle an ack for an ID you
+have not stored yet. Different sub-streams can call it at the same time, so it
 must be thread-safe. Keep callbacks short and send slow work to your own queue. Do not
 call SDK methods from a callback. From a mux headers provider, a mux ack
-callback or an ordinary `IAckCallback` method, every blocking multiplexed call
-(the sync creates, ingest, batch ingest, `WaitForMessageId`, `Flush`, `Close`,
-`GetUnackedRecords` and `Dispose`) and every sync stream create or recreate fails at once
-with a non-retryable `ZerobusException` (`BlockingInAckCallback`), before it
-takes any lock. A rejected `Dispose` leaves the stream open, so dispose the
-stream later from another thread. Calls from other SDK callbacks, such as a
+callback or an ordinary `IAckCallback` method, blocking multiplexed calls and
+sync stream creates or recreates fail at once with a non-retryable
+`ZerobusException` (`BlockingInAckCallback`), before they take any lock. The
+`IMultiplexedAckCallback` XML remarks list each rejected call. A rejected
+`Dispose` leaves the stream open, so dispose the stream later from another
+thread. Calls from other SDK callbacks, such as a
 federated token supplier, are not checked, and they can deadlock.
 `IsClosed()` is allowed from callbacks; it never waits for a lock or a close.
 Callback exceptions go to the logger from `ZerobusSdk.SetLoggerFactory`, or to
@@ -1276,7 +1279,7 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidArgument` | An argument or setting is invalid, a headers provider or token supplier failed permanently, or the native library does not match this SDK. | No |
 | `InvalidSchema` | An Avro writer schema could not be parsed, or an Arrow schema does not match the table or uses an unsupported feature, such as dictionary columns. | No |
 | `InvalidState` | The call is not valid in the stream's current state, such as recreating an open stream. | No |
-| `BlockingInAckCallback` | A headers provider, token supplier, ack callback, mux ack callback or async completion callback called `RecreateStream` synchronously, or a blocking multiplexed call (a sync create, ingest, wait, flush, close, `GetUnackedRecords` or `Dispose`) ran from a mux headers provider or mux ack callback, where it would deadlock the stream. | No |
+| `BlockingInAckCallback` | A blocking SDK call ran from an SDK callback, where it would deadlock the stream. The rejected calls are listed in the `IMultiplexedAckCallback` XML remarks. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
 | `Unknown` | A native kind this SDK version does not know. | Check `IsRetryable`. |

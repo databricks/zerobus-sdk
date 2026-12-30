@@ -18,6 +18,12 @@ namespace Databricks.Zerobus;
 /// Check ingest, flush and close errors too.
 /// </para>
 /// <para>
+/// An ack or error can run before <c>IngestRecord</c> or <c>IngestRecords</c> returns the
+/// message ID. Do not assume the ID is already stored. If you store the ID after the call and
+/// remove it in <c>OnAck</c>, an ack that ran first leaves the entry in place forever. Handle an
+/// ack for an ID you have not stored yet.
+/// </para>
+/// <para>
 /// Callbacks run on shared SDK runtime threads. Keep them short and hand slow work to your own
 /// queue. A slow callback delays later callbacks and can delay other stream work. Queued
 /// callbacks are not bounded by <see cref="StreamConfigurationOptions.MaxInflightRequests"/>.
@@ -34,8 +40,8 @@ namespace Databricks.Zerobus;
 /// Do not call any SDK method from a callback, including async methods and dispose. A call can
 /// wait for a lock or a callback and deadlock. Hand work to another thread. From a mux headers
 /// provider, a mux ack callback or an <see cref="IAckCallback"/> method, the SDK rejects <c>IngestRecord</c>, <c>IngestRecords</c>,
-/// <c>WaitForMessageId</c>, <c>Flush</c>, <c>Close</c>, <c>GetUnackedRecords</c>, <c>Dispose</c>
-/// and synchronous stream creates with non-retryable
+/// <c>WaitForMessageId</c>, <c>Flush</c>, <c>Close</c>, <c>GetUnackedRecords</c>, <c>Dispose</c>,
+/// synchronous stream creates and synchronous <c>RecreateStream</c> with non-retryable
 /// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>, before it takes a lock. A rejected <c>Dispose</c>
 /// leaves the stream open, so dispose the stream later from another thread. <c>IsClosed</c> is
 /// allowed from callbacks: it takes no lock and never waits. Do not wait for a resource held by
