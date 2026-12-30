@@ -184,6 +184,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     }
 
     /// Set the timeout in milliseconds for server acknowledgement.
+    ///
+    /// Must be greater than 0: `build()` and `validate()` reject 0.
     pub fn server_lack_of_ack_timeout_ms(mut self, ms: u64) -> Self {
         self.inner = self.inner.server_lack_of_ack_timeout_ms(ms);
         self
@@ -197,17 +199,19 @@ impl<'a> PersistentStreamBuilder<'a> {
 
     /// Set the maximum number of in-flight requests.
     ///
-    /// The maximum is 576,460,752,303,423,487 on 64-bit targets and lower on
-    /// 32-bit targets. A larger value fails with a non-retryable error when
-    /// the stream is built, and so does a value below the maximum whose memory
-    /// cannot be reserved. On Linux, the OS can still kill the process later
-    /// if it overcommits memory.
+    /// The minimum is 1. The maximum is 576,460,752,303,423,487 on 64-bit
+    /// targets and lower on 32-bit targets. A value of 0 or above the maximum
+    /// fails with a non-retryable error when the stream is built, and so does
+    /// a value below the maximum whose memory cannot be reserved. On Linux,
+    /// the OS can still kill the process later if it overcommits memory.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.inner = self.inner.max_inflight_requests(n);
         self
     }
 
     /// Set the maximum total encoded record byte size allowed per ingest call.
+    ///
+    /// Must be greater than 0: `build()` and `validate()` reject 0.
     pub fn max_ingest_payload_bytes(mut self, bytes: usize) -> Self {
         self.inner = self.inner.max_ingest_payload_bytes(bytes);
         self
@@ -246,8 +250,10 @@ impl<'a> PersistentStreamBuilder<'a> {
 
     /// Validate that the builder has all required fields configured.
     ///
-    /// Returns `Ok(())` if table name, authentication, and format are set, and
-    /// an [`offset_id_seed`](Self::offset_id_seed), if set, is in range.
+    /// Returns `Ok(())` if table name, authentication, and format are set, the
+    /// limits pass the [`StreamBuilder::validate`](crate::StreamBuilder::validate)
+    /// checks, and an [`offset_id_seed`](Self::offset_id_seed), if set, is in
+    /// range.
     pub fn validate(&self) -> ZerobusResult<()> {
         self.inner.validate()?;
         self.validate_offset_id_seed()
@@ -271,7 +277,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// [`resume`](Self::resume) and continue without rewriting committed records.
     ///
     /// Returns an error if table name, authentication, or format has not been set,
-    /// or if an [`offset_id_seed`](Self::offset_id_seed) is outside 0 to 2^62.
+    /// if a limit fails the [`validate`](Self::validate) checks, or if an
+    /// [`offset_id_seed`](Self::offset_id_seed) is outside 0 to 2^62.
     pub async fn build(self) -> ZerobusResult<PersistentStream> {
         self.validate_offset_id_seed()?;
         self.open(None).await
@@ -284,7 +291,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// table and record format must match those the stream was created with.
     ///
     /// Returns an error if table name, authentication, or format has not been set,
-    /// or if an [`offset_id_seed`](Self::offset_id_seed) is set.
+    /// if a limit fails the [`validate`](Self::validate) checks, or if an
+    /// [`offset_id_seed`](Self::offset_id_seed) is set.
     pub async fn resume(self, stream_id: impl Into<String>) -> ZerobusResult<PersistentStream> {
         if self.offset_id_seed.is_some() {
             return Err(ZerobusError::InvalidArgument(

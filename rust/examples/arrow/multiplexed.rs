@@ -4,7 +4,7 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use arrow_array::{Int64Array, LargeStringArray, RecordBatch};
+use databricks_zerobus_ingest_sdk::arrow_array::{Int64Array, LargeStringArray, RecordBatch};
 use databricks_zerobus_ingest_sdk::{ArrowSchema, DataType, Field, ZerobusSdk};
 
 #[path = "../config.rs"]

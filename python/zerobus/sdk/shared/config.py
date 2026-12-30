@@ -75,7 +75,8 @@ Args:
         A value other than RecordType.UNSPECIFIED must match that inferred format, else
         stream creation raises ValueError. Default: RecordType.UNSPECIFIED
     max_inflight_records: Maximum number of records that can be sent to the
-        server before waiting for acknowledgment. Default: 1000000. On 32-bit
+        server before waiting for acknowledgment. Default: 1000000. Minimum 1:
+        0 makes stream creation raise a non-retryable error. On 32-bit
         targets, a value above 268,435,455 makes stream creation raise a
         non-retryable error. On any target, so does a value whose memory
         cannot be reserved. On Linux, the OS can still kill the process
@@ -110,7 +111,7 @@ Args:
         Reconnects still follow recovery and recovery_retries. Default: None
     server_lack_of_ack_timeout_ms: The number of ms in which, if we do not
         receive an acknowledgement, the server is considered unresponsive.
-        Default: 60000
+        Default: 60000. Minimum 1: 0 makes stream creation raise a non-retryable error.
     flush_timeout_ms: Timeout for flushing the stream in milliseconds.
         Default: 300000
     stream_paused_max_wait_time_ms: Maximum time in milliseconds to wait during
