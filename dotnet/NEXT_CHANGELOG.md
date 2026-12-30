@@ -210,7 +210,10 @@
   `TlsDomainName`, and `TlsWithoutNativeRoots`. They add a private CA, set a
   client identity for mutual TLS, override the checked server name, or stop
   trusting the system CA certificates. The PEM methods take the PEM text as a
-  string. The last call between `DisableTls()` and a TLS method wins.
+  string. The last call between `DisableTls()` and a TLS method wins. With
+  `TlsWithoutNativeRoots()` and no CA entry that holds a certificate, stream
+  creation fails with "TLS settings trust no CA certificates: add a PEM CA
+  certificate or keep the system CA certificates".
 
 - `IHeadersProvider` can send binary gRPC metadata. Return the bytes in standard
   base64 (padding optional) under a key that ends in lowercase `-bin`, for example
@@ -462,11 +465,6 @@
 
 ### Bug Fixes
 
-- With `TlsWithoutNativeRoots()` and no CA entry that holds a certificate, stream
-  creation fails with a message that names the settings: "TLS settings trust no CA
-  certificates: add a PEM CA certificate or keep the system CA certificates". Before,
-  it named Rust methods that the .NET SDK does not have
-  ([#1524](https://github.com/databricks/zerobus-sdk/issues/1524)).
 - Behavior change (no API change): stream creation now fails with a
   non-retryable `ZerobusException` when `MaxInflightRequests` is 0 or
   `ServerLackOfAckTimeout` is shorter than 1 ms (including `TimeSpan.Zero`), for
