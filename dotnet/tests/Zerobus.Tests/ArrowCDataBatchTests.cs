@@ -465,6 +465,9 @@ public sealed class ArrowCDataBatchTests
             [], dictionary: new StringArray.Builder().Append("a").Append("b").Append("c").Build().Data)));
         yield return Shape("SlicedString", () =>
             new StringArray.Builder().Append("a").Append("bc").Append("def").Append("g").Build().Slice(1, 2));
+        // Rows 1 to 3 start with a 2-byte, a 3-byte and a 1-byte character, at a nonzero first offset.
+        yield return Shape("SlicedMultiByteString", () =>
+            new StringArray.Builder().Append("a").Append("é").Append("日本").Append("x€").Build().Slice(1, 3));
         // Sliced parents read their children at rows other than the child's own first and last.
         yield return Shape("SlicedListOfStrings", () =>
         {

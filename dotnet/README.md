@@ -1412,9 +1412,10 @@ C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
   canceled when you called. A cancel before export leaves the batch usable. A canceled async ingest
   may or may not be queued, so resending it can write it twice and skipping it can lose it.
 - A batch rejected before export stays usable: an empty batch, a schema that differs from the
-  stream schema, a column type, length, ownership or size check (all `InvalidArgument`), or a
-  recreate claim (`InvalidState`). If the SDK cannot read the stream schema, it skips the schema
-  check, and the native ingest rejects a mismatch after export.
+  stream schema, a column type, length, ownership, size or layout (offsets, dictionary keys,
+  UTF-8) check (all `InvalidArgument`), or a recreate claim (`InvalidState`). If the SDK cannot
+  read the stream schema, it skips the schema check, and the native ingest rejects a mismatch
+  after export.
 - Any error after export starts consumes the batch, including an `InvalidArgument` from the native
   import.
 
