@@ -1570,8 +1570,8 @@ public class ZerobusSdk implements AutoCloseable {
       warn.accept(
           "Failed to close the recreated stream for table "
               + tableName
-              + " after the caller stopped waiting for it; recreate the source stream again to"
-              + " learn the outcome",
+              + " after the caller stopped waiting for it; its replayed records were flushed,"
+              + " so create a new stream for later records",
           e);
     }
   }

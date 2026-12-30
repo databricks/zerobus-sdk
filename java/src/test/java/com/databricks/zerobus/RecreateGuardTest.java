@@ -210,7 +210,9 @@ class RecreateGuardTest {
     assertTrue(stream.discarded);
     assertEquals(1, messages.size());
     assertTrue(messages.get(0).contains("for table " + TABLE), messages.get(0));
-    assertTrue(messages.get(0).contains("recreate the source stream again"), messages.get(0));
+    assertTrue(
+        messages.get(0).contains("its replayed records were flushed, so create a new stream"),
+        messages.get(0));
   }
 
   @Test
