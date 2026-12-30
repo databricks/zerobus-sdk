@@ -743,19 +743,19 @@ func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
 				t.Fatal(err)
 			}
 			typed, _ := estimateAndEncodeDictionary(t, p, batch, nil)
-			for _, compressed := range []bool{false, true} {
+			for _, codec := range []string{"none", "lz4", "zstd"} {
 				var options []ipc.Option
-				if compressed {
+				switch codec {
+				case "lz4":
 					options = append(options, ipc.WithLZ4())
+				case "zstd":
+					options = append(options, ipc.WithZstd())
 				}
 				input := serializeRecordsWithOptions(t, schema, options, batch)
 				estimate, payload := estimateAndEncodeDictionary(t, p, batch, input)
-				t.Logf("%s lz4=%v: typed %d, IPC %d, retained %d", name, compressed, typed, estimate, payload.RetainedSize())
-				if !(name == "string" && compressed) && estimate >= 2*typed {
-					t.Fatalf("IPC estimate %d >= twice typed %d", estimate, typed)
-				}
-				if name == "string" && compressed && estimate < 2*typed {
-					t.Fatal("compressed binary estimate must use the coarse bound")
+				t.Logf("%s %s: typed %d, IPC %d, retained %d", name, codec, typed, estimate, payload.RetainedSize())
+				if estimate >= 2*typed {
+					t.Fatalf("%s IPC estimate %d >= twice typed %d", codec, estimate, typed)
 				}
 			}
 		})

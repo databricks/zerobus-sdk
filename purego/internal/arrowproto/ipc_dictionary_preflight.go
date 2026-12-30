@@ -3,12 +3,15 @@ package arrowproto
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"math"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	flatbuffers "github.com/google/flatbuffers/go"
+	"github.com/klauspost/compress/zstd"
+	"github.com/pierrec/lz4/v4"
 )
 
 type ipcDictionaryType struct {
@@ -106,9 +109,9 @@ func ipcVector(table flatbuffers.Table, slot, width uint64) (uint64, uint64, boo
 	return start, count, true
 }
 
-// ipcDictionaryPerRow bounds fixed-width values without reading the body. It
-// walks uncompressed variable-width entries; non-native offsets need a copy.
-func ipcDictionaryPerRow(header, batch flatbuffers.Table, body []byte, types map[int64]ipcDictionaryType) (perRow, bitmaps, overhead int64, ok bool) {
+// ipcDictionaryPerRow bounds fixed-width values without decoding buffers. It
+// scans binary offsets, decompressing only that buffer when needed.
+func ipcDictionaryPerRow(header, batch flatbuffers.Table, body []byte, types map[int64]ipcDictionaryType, codec int8, bodyLimit int64) (perRow, bitmaps, overhead int64, ok bool) {
 	id, ok := ipcInt64Field(header, 4)
 	if !ok {
 		return 0, 0, 0, false
@@ -124,9 +127,13 @@ func ipcDictionaryPerRow(header, batch flatbuffers.Table, body []byte, types map
 		}
 		return saturatingProduct(width, typ.uses), saturatingProduct(maps, typ.uses), saturatingProduct(64, typ.uses), true
 	}
-	_, compressed, err := ipcTableField(batch, recordBatchCompressionSlot, 4)
-	if err != nil || compressed {
-		return 0, 0, 0, false
+	large := arrow.IsLargeBinaryLike(typ.value.ID())
+	binary := arrow.IsBinaryLike(typ.value.ID()) || large
+	if codec >= 0 {
+		if !binary {
+			return 0, 0, 0, false
+		}
+		return ipcCompressedBinaryDictionary(batch, body, typ, codec, bodyLimit, large)
 	}
 	nodes, nodeCount, ok := ipcVector(batch, recordBatchNodesSlot, 16)
 	if !ok {
@@ -154,8 +161,6 @@ func ipcDictionaryPerRow(header, batch flatbuffers.Table, body []byte, types map
 	}
 	seen := make(map[*memory.Buffer]struct{})
 	var largest int64
-	large := arrow.IsLargeBinaryLike(typ.value.ID())
-	binary := arrow.IsBinaryLike(typ.value.ID()) || large
 	for i := 0; i < count; i++ {
 		window := rowWindow{offset: int64(i), length: 1}
 		if binary {
@@ -177,6 +182,147 @@ func ipcDictionaryPerRow(header, batch flatbuffers.Table, body []byte, types map
 		return saturatingProduct(saturatingSum(largest, width), typ.uses), typ.uses, saturatingProduct(saturatingSum(framing, width), typ.uses), true
 	}
 	return saturatingProduct(largest, typ.uses), 0, saturatingProduct(framing, typ.uses), true
+}
+
+func ipcCompressedBinaryDictionary(
+	batch flatbuffers.Table,
+	body []byte,
+	typ ipcDictionaryType,
+	codec int8,
+	bodyLimit int64,
+	large bool,
+) (perRow, bitmaps, overhead int64, ok bool) {
+	nodes, nodeCount, ok := ipcVector(batch, recordBatchNodesSlot, 16)
+	if !ok || nodeCount != 1 {
+		return 0, 0, 0, false
+	}
+	count := int64(binary.LittleEndian.Uint64(batch.Bytes[nodes : nodes+8]))
+	nulls := int64(binary.LittleEndian.Uint64(batch.Bytes[nodes+8 : nodes+16]))
+	width := int64(4)
+	if large {
+		width = 8
+	}
+	if count < 0 || nulls < 0 || nulls > count || count > math.MaxInt64/width-1 {
+		return 0, 0, 0, false
+	}
+	expected := (count + 1) * width
+	if bodyLimit <= 0 || expected > bodyLimit || expected >= int64(math.MaxInt) {
+		return 0, 0, 0, false
+	}
+	_, bufferCount, ok := ipcVector(batch, recordBatchBuffersSlot, 16)
+	if !ok || bufferCount != 3 {
+		return 0, 0, 0, false
+	}
+	offsetBuffer, ok := ipcBufferBytes(batch, body, 1)
+	if !ok || len(offsetBuffer) < 8 {
+		return 0, 0, 0, false
+	}
+	prefix := int64(binary.LittleEndian.Uint64(offsetBuffer[:8]))
+	var offsets []byte
+	if prefix == -1 {
+		offsets = offsetBuffer[8:]
+		if int64(len(offsets)) != expected {
+			return 0, 0, 0, false
+		}
+	} else {
+		if prefix < 0 || prefix != expected {
+			return 0, 0, 0, false
+		}
+		offsets, ok = decompressDictionaryOffsets(codec, offsetBuffer[8:], int(expected), bodyLimit)
+		if !ok {
+			return 0, 0, 0, false
+		}
+	}
+
+	var previous, largest int64
+	readOffset := func(index int64) int64 {
+		start := int(index * width)
+		if large {
+			if typ.swap {
+				return int64(binary.BigEndian.Uint64(offsets[start : start+8]))
+			}
+			return int64(binary.LittleEndian.Uint64(offsets[start : start+8]))
+		}
+		if typ.swap {
+			return int64(int32(binary.BigEndian.Uint32(offsets[start : start+4])))
+		}
+		return int64(int32(binary.LittleEndian.Uint32(offsets[start : start+4])))
+	}
+	previous = readOffset(0)
+	if previous < 0 {
+		return 0, 0, 0, false
+	}
+	for index := int64(1); index <= count; index++ {
+		current := readOffset(index)
+		if current < previous {
+			return 0, 0, 0, false
+		}
+		largest = max(largest, current-previous)
+		previous = current
+	}
+	dataLength, ok := ipcDictionaryBufferDecodedSize(batch, body, 2, codec)
+	if !ok || previous > dataLength {
+		return 0, 0, 0, false
+	}
+	uses := typ.uses
+	return saturatingProduct(saturatingSum(largest, width), uses), uses, saturatingProduct(3*32+width, uses), true
+}
+
+func ipcBufferBytes(batch flatbuffers.Table, body []byte, index uint64) ([]byte, bool) {
+	buffers, count, ok := ipcVector(batch, recordBatchBuffersSlot, 16)
+	if !ok || index >= count {
+		return nil, false
+	}
+	position := buffers + index*16
+	offset := int64(binary.LittleEndian.Uint64(batch.Bytes[position : position+8]))
+	length := int64(binary.LittleEndian.Uint64(batch.Bytes[position+8 : position+16]))
+	if offset < 0 || length < 0 || offset > int64(len(body)) || length > int64(len(body))-offset {
+		return nil, false
+	}
+	return body[int(offset):int(offset+length)], true
+}
+
+func ipcDictionaryBufferDecodedSize(batch flatbuffers.Table, body []byte, index uint64, codec int8) (int64, bool) {
+	buffer, ok := ipcBufferBytes(batch, body, index)
+	if !ok {
+		return 0, false
+	}
+	if codec < 0 {
+		return int64(len(buffer)), true
+	}
+	if len(buffer) < 8 {
+		return 0, false
+	}
+	prefix := int64(binary.LittleEndian.Uint64(buffer[:8]))
+	switch {
+	case prefix == -1:
+		return int64(len(buffer) - 8), true
+	case prefix < 0:
+		return 0, false
+	default:
+		return prefix, true
+	}
+}
+
+func decompressDictionaryOffsets(codec int8, data []byte, size int, bodyLimit int64) ([]byte, bool) {
+	if size < 0 || int64(size) > bodyLimit || size == math.MaxInt {
+		return nil, false
+	}
+	switch codec {
+	case 0:
+		decoded, err := io.ReadAll(io.LimitReader(lz4.NewReader(bytes.NewReader(data)), int64(size)+1))
+		return decoded, err == nil && len(decoded) == size
+	case 1:
+		decoder, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(uint64(bodyLimit)), zstd.WithDecodeAllCapLimit(true))
+		if err != nil {
+			return nil, false
+		}
+		defer decoder.Close()
+		decoded, err := decoder.DecodeAll(data, make([]byte, 0, size))
+		return decoded, err == nil && len(decoded) == size
+	default:
+		return nil, false
+	}
 }
 
 func ipcFixedDictionaryValue(typ arrow.DataType) bool {

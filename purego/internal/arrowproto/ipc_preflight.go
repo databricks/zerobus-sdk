@@ -64,6 +64,7 @@ type ipcExpansion struct {
 	bufferEntries int64
 	// replayGrowthBytes bounds how much compressed buffers can grow on replay.
 	replayGrowthBytes int64
+	compressionCodec  int8
 	// Dictionary entries and batch rows bound hydration before admission.
 	dictionaryPerRow   int64
 	dictionaryBitmaps  int64
@@ -88,7 +89,11 @@ func (e *ipcExpansion) add(other ipcExpansion) error {
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
 // materializing Arrow arrays.
-func preflightIPCExpansion(data []byte, schema *arrow.Schema) (expansion ipcExpansion, err error) {
+func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimits ...int64) (expansion ipcExpansion, err error) {
+	bodyLimit := int64(math.MaxInt64)
+	if len(bodyLimits) > 0 {
+		bodyLimit = bodyLimits[0]
+	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("arrow protocol: invalid IPC metadata: %v", recovered)
@@ -222,7 +227,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema) (expansion ipcExpa
 			if err != nil {
 				return ipcExpansion{}, err
 			}
-			perRow, bitmaps, overhead, ok := ipcDictionaryPerRow(header, recordBatch, body, dictionaryTypes)
+			perRow, bitmaps, overhead, ok := ipcDictionaryPerRow(header, recordBatch, body, dictionaryTypes, batchExpansion.compressionCodec, bodyLimit)
 			if !ok {
 				uses := int64(1)
 				if schema != nil {
@@ -426,7 +431,9 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 		return ipcExpansion{}, err
 	}
 	compressed := hasCompression
+	codec := int8(-1)
 	if compressed {
+		codec = 0
 		compression, tableErr := ipcIndirectTable(recordBatch.Bytes, compressionPosition)
 		if tableErr != nil {
 			return ipcExpansion{}, tableErr
@@ -439,7 +446,6 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 		if fieldErr != nil {
 			return ipcExpansion{}, fieldErr
 		}
-		var codec int8
 		if hasCodec {
 			codec = int8(compression.Bytes[codecPosition])
 		}
@@ -472,7 +478,7 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 		return ipcExpansion{}, err
 	}
 	if !hasBuffers {
-		return ipcExpansion{}, nil
+		return ipcExpansion{compressionCodec: codec}, nil
 	}
 	metadataLength := uint64(len(recordBatch.Bytes))
 	if buffersPosition > metadataLength || metadataLength-buffersPosition < 4 {
@@ -576,6 +582,7 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 		decodedBodyBytes:  decoded,
 		bufferEntries:     int64(buffersLength),
 		replayGrowthBytes: replayGrowthBytes,
+		compressionCodec:  codec,
 	}, nil
 }
 
