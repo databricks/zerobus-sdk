@@ -39,10 +39,10 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 // unary call. Implement it to plug in custom authentication with
 // CreateStreamWithProvider or NewUnaryClientWithProvider; the built-in OAuth
 // path (CreateStream, NewUnaryClient) provides one for you.
-// A user-agent value returned by a HeadersProvider is not sent. Values for
-// keys ending in -bin (in any case) must use standard base64, padded or
-// unpadded, with no surrounding spaces. The SDK decodes them before sending.
-// Invalid base64 fails without retry.
+// A user-agent value returned by a HeadersProvider is not sent. Keys ending in
+// -bin must carry standard base64 values, padded or not, without surrounding
+// whitespace. The SDK decodes them before sending. Other values must be printable
+// ASCII.
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
 // the SDK waits for it. A unary client calls it before every attempt, so cache
@@ -61,7 +61,9 @@ type HeadersProvider = transport.HeadersProvider
 // NewStaticHeadersProvider returns a HeadersProvider that returns the same fixed
 // headers on every call. It is intended for tests or externally managed
 // credentials; pair it with CreateStreamWithProvider or
-// NewUnaryClientWithProvider.
+// NewUnaryClientWithProvider. A key ending in -bin must have a standard base64
+// value, padded or not, without surrounding whitespace. The SDK decodes it before
+// sending.
 func NewStaticHeadersProvider(headers map[string]string) HeadersProvider {
 	return auth.NewStaticHeadersProvider(headers)
 }
@@ -131,8 +133,8 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // CreateStream and FetchProtoDescriptorFromUC still need it. See the
 // [connection URL table] for cloud-specific formats.
 //
-// TLS uses host root CAs unless overridden by WithTLSConfig or the CA/client
-// certificate helpers. The helpers also configure SDK-managed HTTP requests.
+// TLS uses the host's root CAs unless WithTLSConfig or a CA or client identity
+// helper changes them. The helpers also configure SDK-managed HTTP requests.
 // Network dialing is lazy and happens on the first stream open or unary call.
 // By default each stream has a dedicated connection;
 // WithConnectionPerStream(false) shares one.
@@ -255,10 +257,6 @@ func (s *SDK) Close() error {
 // CreateStream opens an OAuth-authenticated ingestion stream for tableName.
 // By default it returns quickly and first-open runs in the background.
 // Use WithWaitForReady to block until first-open succeeds or fails.
-//
-// It returns a non-retryable *Error before it connects if tableName is not
-// catalog.schema.table (unquoted, three non-empty parts; no part can contain a
-// dot) or the WithProto descriptor does not parse.
 func (s *SDK) CreateStream(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,
@@ -278,11 +276,8 @@ func (s *SDK) CreateStream(
 	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
 }
 
-// CreateStreamWithProvider opens a stream with a custom HeadersProvider.
-//
-// It returns a non-retryable *Error before it connects if provider is nil,
-// tableName is not catalog.schema.table (unquoted, three non-empty parts; no
-// part can contain a dot) or the WithProto descriptor does not parse.
+// CreateStreamWithProvider opens a stream with a custom HeadersProvider. See
+// HeadersProvider for the required encoding of -bin metadata values.
 func (s *SDK) CreateStreamWithProvider(
 	ctx context.Context,
 	tableName string,
@@ -364,7 +359,6 @@ func (s *SDK) createStreamConfigured(
 	provider HeadersProvider,
 	sc streamConfig,
 ) (*Stream, error) {
-	tableName = strings.TrimSpace(tableName)
 	if err := validateStreamArgs(tableName, sc); err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
@@ -449,26 +443,13 @@ func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
 	return conn, true, err
 }
 
-// validateStreamArgs fails fast on invalid stream arguments. tableName must
-// already be trimmed.
+// validateStreamArgs fails fast on invalid stream arguments.
 func validateStreamArgs(tableName string, sc streamConfig) error {
-	if tableName == "" {
+	if strings.TrimSpace(tableName) == "" {
 		return fmt.Errorf("table name is required")
 	}
-	// Token minting checks the same rule, but only after the open started, where a
-	// failure is retried; a name that can never work fails here instead.
-	if err := auth.ValidateTableName(tableName); err != nil {
-		return err
-	}
-	if sc.recordType == zerobuspb.RecordType_PROTO {
-		if len(sc.descriptor) == 0 {
-			return fmt.Errorf("WithProto requires a non-empty descriptor proto")
-		}
-		// Bytes the server cannot read as a DescriptorProto would only fail after the
-		// SDK connected.
-		if err := proto.Unmarshal(sc.descriptor, &descriptorpb.DescriptorProto{}); err != nil {
-			return fmt.Errorf("WithProto descriptor is not a valid DescriptorProto: %w", err)
-		}
+	if sc.recordType == zerobuspb.RecordType_PROTO && len(sc.descriptor) == 0 {
+		return fmt.Errorf("WithProto requires a non-empty descriptor proto")
 	}
 	return nil
 }

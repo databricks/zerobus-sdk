@@ -91,13 +91,21 @@ sdk, err := zerobus.New(serverEndpoint, workspaceURL,
 )
 ```
 
-PEM options are checked by `New`. A bad certificate, unreadable file, or
-certificate/key mismatch returns a non-retryable error. The SDK reads file
-options for each new TLS connection. It uses the latest contents for later
-connections, including new gRPC connections and SDK-managed HTTP connections.
-An existing connection keeps the TLS session that it already opened. Replace a
-client certificate and key as one pair, such as by switching a symlink after
-writing both files.
+`New` checks all TLS helper options and reads file options once. A bad
+certificate, a missing or unreadable file, or a certificate/key mismatch
+returns a non-retryable error from `New`. A file may hold several certificates
+and other PEM blocks, such as a curl `cacert.pem` bundle or a certificate and
+key in one file.
+
+After `New`, the SDK reads file options again for each new TLS connection. Later
+connections use the latest contents, for gRPC and for SDK-managed HTTP. A
+missing or bad file then fails each new connection until it is fixed. For gRPC,
+stream creation and recovery retry that failure, because grpc-go reports it as
+`Unavailable`. An OAuth or Unity Catalog request fails with a non-retryable
+error. Use absolute paths: a relative path is resolved again for each
+connection. An existing connection keeps the TLS session that it already
+opened. Replace a client certificate and key as one pair, such as by switching
+a symlink after writing both files.
 
 The CA and client-certificate helpers apply to both gRPC and the HTTP client
 that the SDK creates for OAuth and Unity Catalog schema requests. A client passed
@@ -141,21 +149,16 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 ```
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
-A metadata key that ends in `-bin` carries raw bytes in its string value. The SDK
-passes those bytes to gRPC, which encodes them for the wire. Values for other
+A metadata key ending in `-bin` must carry standard base64 for its bytes, with
+or without padding, and no surrounding whitespace. The SDK decodes the value
+before sending; gRPC then encodes the bytes for the wire. Values for other
 metadata keys must use printable ASCII.
 
 ```go
 headers := zerobus.NewStaticHeadersProvider(map[string]string{
-    "x-trace-bin": string([]byte{0x00, 0xff, 0x01}),
+    "x-trace-bin": "AP8=", // Standard base64 for []byte{0x00, 0xff}.
 })
 ```
-
-For every `HeadersProvider`, on streams and unary calls, give the value of a key
-that ends in `-bin` (in any case) as standard base64, padded or unpadded, with no
-surrounding spaces. The SDK decodes it and sends the bytes. Invalid base64 fails
-stream creation or the unary call without retry. On a stream reconnect, it ends
-the stream.
 
 When the server rejects credentials, the SDK calls the provider's `Invalidate`.
 On the first open, the SDK retries once so a refreshed credential can be sent,

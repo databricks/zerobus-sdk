@@ -336,8 +336,8 @@ func parseCertificates(data []byte, option string) ([]*x509.Certificate, error) 
 	return certs, nil
 }
 
-// readPair follows the Rust TLS file rotation rule: read cert, key, and cert
-// again. If the cert changed during the read, read the key again as a pair.
+// readPair reads the cert, the key, and the cert again. If the cert changed
+// during the read, it reads the key again, so the pair it returns matches.
 func (s clientIdentitySource) readPair() ([]byte, []byte, error) {
 	cert, err := s.cert.read()
 	if err != nil {
