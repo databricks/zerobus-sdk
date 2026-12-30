@@ -119,8 +119,8 @@ func ParseFlightAckMetadata(data []byte) (FlightAckMetadata, error) {
 
 // AckModelHooks parses Flight responses and resolves cumulative row counts with
 // the stream package's shared submitted-range validator. After setup, offset -1
-// with zero records and no duration is no progress. With a duration it pauses;
-// with a duration and records it acknowledges those records and pauses.
+// with zero records and no duration is no progress. A positive record count
+// acknowledges rows. A duration also pauses the stream.
 func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 	return stream.AckModelHooks[*flight.PutResult]{
 		Classify: func(response *flight.PutResult) stream.ResponseClassification {
@@ -161,11 +161,6 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 			metadata, err := ParseFlightAckMetadata(response.GetAppMetadata())
 			if err != nil {
 				return stream.AckResolution{}, stream.NewInvalidAcknowledgmentError(err)
-			}
-			if metadata.IsStreamReady() && metadata.CloseStreamDurationMS == nil && metadata.AckUpToRecords != 0 {
-				return stream.AckResolution{}, stream.NewInvalidAcknowledgmentError(
-					fmt.Errorf("arrow protocol: stream-ready response received after setup"),
-				)
 			}
 			resolution, err := stream.ResolveAcknowledgedUnits(metadata.AckUpToRecords, state)
 			if err != nil {

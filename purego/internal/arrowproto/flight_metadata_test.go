@@ -227,6 +227,29 @@ func TestFlightAckHooksResolveSharedRanges(t *testing.T) {
 	}
 }
 
+func TestFlightAckSentinelWithRowsAfterSetup(t *testing.T) {
+	protocol, err := New(idSchema(nil), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := protocol.AckModelHooks()
+	response := &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":2}`)}
+	if got := hooks.Classify(response); got.Status != stream.ResponseOK || !got.HasAck || got.HasPause {
+		t.Fatalf("classification = %+v, want ack without pause", got)
+	}
+	state := stream.AckState{SubmittedUnits: 3, Ranges: []stream.SubmittedRange{
+		{LogicalOffset: 7, UnitStart: 0, UnitEnd: 3},
+	}}
+	got, err := hooks.Resolve(response, state)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	want := stream.AckResolution{AcknowledgedUnits: 2, FullyAcknowledgedOffset: -1, PartialOffset: 7, PartialUnits: 2}
+	if got != want {
+		t.Fatalf("resolution = %+v, want %+v", got, want)
+	}
+}
+
 func TestFlightAckHooksClassifyCloseOnlyRotation(t *testing.T) {
 	protocol, err := New(idSchema(nil), Options{})
 	if err != nil {
@@ -239,7 +262,6 @@ func TestFlightAckHooksClassifyCloseOnlyRotation(t *testing.T) {
 		wantAck    bool
 		wantPause  bool
 		wantMillis time.Duration
-		wantErr    bool
 	}{
 		{name: "duration omitted"},
 		{name: "duration null", duration: `,"close_stream_duration_ms":null`},
@@ -256,13 +278,6 @@ func TestFlightAckHooksClassifyCloseOnlyRotation(t *testing.T) {
 				classified.PauseDuration != test.wantMillis {
 				t.Fatalf("classification = %+v, want ack=%t pause=%t duration=%s",
 					classified, test.wantAck, test.wantPause, test.wantMillis)
-			}
-			if test.wantErr {
-				_, err := hooks.Resolve(response, stream.AckState{})
-				want := "stream: invalid acknowledgment: arrow protocol: stream-ready response received after setup"
-				if err == nil || err.Error() != want || stream.IsRetryable(err) {
-					t.Fatalf("Resolve error = %v, want terminal %q", err, want)
-				}
 			}
 		})
 	}
@@ -289,11 +304,6 @@ func TestFlightAckParseAndRangeErrorsAreTerminal(t *testing.T) {
 			name:     "ack beyond submitted rows",
 			response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":1,"ack_up_to_records":6}`)},
 			want:     "stream: invalid acknowledgment: stream: server ack claims 6 units, but only 5 units were submitted",
-		},
-		{
-			name:     "sentinel with rows but no rotation",
-			response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":1}`)},
-			want:     "stream: invalid acknowledgment: arrow protocol: stream-ready response received after setup",
 		},
 		{
 			name:     "rotation ack beyond submitted rows",
