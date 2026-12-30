@@ -82,7 +82,9 @@ func (s *Stream) WaitForOffsetContext(ctx context.Context, offset int64) error {
 }
 
 // GetUnackedRecords returns queued records that were never acknowledged.
-// Call only after stream close or terminal failure.
+// Call only after Close, Abort or a terminal failure; on an active stream it
+// returns an error. A record that is not acknowledged may still be durable, so a
+// replay is at-least-once.
 func (s *Stream) GetUnackedRecords() ([][]byte, error) {
 	recs, err := s.core.GetUnacked()
 	return recs, wrapErr("GetUnackedRecords", err)
@@ -90,25 +92,64 @@ func (s *Stream) GetUnackedRecords() ([][]byte, error) {
 
 // GetUnackedBatches returns unacknowledged records grouped for replay: one group
 // per ingest call, minus any prefix already made durable.
-// Call only after stream close or terminal failure.
+// Call only after Close, Abort or a terminal failure; on an active stream it
+// returns an error. A record that is not acknowledged may still be durable, so a
+// replay is at-least-once.
 func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 	batches, err := s.core.GetUnackedBatches()
 	return batches, wrapErr("GetUnackedBatches", err)
 }
 
 // Close flushes queued records, tears down the stream, and releases resources.
-// It is idempotent.
+// The flush waits at most the flush timeout (WithFlushTimeout, default 5
+// minutes). If it fails, Close still tears the stream down, returns the flush
+// error, and the records that were not acknowledged stay available from
+// GetUnackedRecords. A flush timeout is not an error of Close when the
+// teardown acknowledges every record. If the recorded flush timeout from a
+// Flush or WaitForOffset is for the last ingested record, no acknowledgment
+// arrived since, and the stream has not failed, Close returns that error without
+// waiting again; otherwise it waits up to the flush timeout. A wait ended by
+// your context, as in FlushContext, neither records nor clears a flush timeout.
+// If Abort stopped the stream before every record was acknowledged, Close
+// returns an error that matches ErrAborted (errors.Is), or the stream failure
+// if the stream failed. It is idempotent: otherwise every call returns the
+// result of the first.
 func (s *Stream) Close() error {
 	err := errors.Join(s.core.Close(), s.closeStreamConn())
-	if s.sdk != nil {
-		s.sdk.forget(s)
-	}
+	s.deregister()
 	return wrapErr("Close", err)
 }
 
-// terminate tears down the stream without a final flush (used by SDK.Close).
+// Abort stops the stream without a flush and releases its resources. It does
+// not wait for acknowledgments, but the teardown can take up to about 1 s.
+// Records that were not acknowledged stay available from GetUnackedRecords and
+// GetUnackedBatches, and are reported to the AckCallback's OnError. Use it after
+// a failed Flush to get the records for a replay, or to stop fast at shutdown.
+//
+// If a Close is still waiting for its flush, that Close stops waiting. Both
+// calls then return nil if every record is acknowledged by the end of the
+// teardown, also when the stream fails after the Abort. Otherwise they return
+// the stream failure, or an error that matches ErrAborted (errors.Is) if the
+// stream did not fail. In other cases Abort returns the result of the first
+// Close or Abort: a terminal stream failure, a flush error of an earlier
+// Close, or nil. It is idempotent and safe to call concurrently with Close and
+// from an AckCallback.
+func (s *Stream) Abort() error {
+	err := errors.Join(s.core.Terminate(), s.closeStreamConn())
+	s.deregister()
+	return wrapErr("Abort", err)
+}
+
+// terminate tears down the stream without a final flush, for a stream the SDK
+// never handed to the caller.
 func (s *Stream) terminate() error {
 	return wrapErr("Close", errors.Join(s.core.Terminate(), s.closeStreamConn()))
+}
+
+func (s *Stream) deregister() {
+	if s.sdk != nil {
+		s.sdk.forget(s)
+	}
 }
 
 func (s *Stream) closeStreamConn() error {

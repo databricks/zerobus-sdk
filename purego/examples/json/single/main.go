@@ -1,7 +1,8 @@
 // Single-record JSON ingestion example.
 //
 // Queues records with IngestRecordOffset and calls Flush once at the end.
-// On terminal failure, replays unacknowledged records on a fresh stream.
+// If the flush fails, aborts the stream and replays the records that were not
+// acknowledged on a fresh stream.
 //
 // Set these environment variables before running:
 //
@@ -18,6 +19,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 
 	"github.com/databricks/zerobus-sdk/purego/examples/config"
@@ -31,22 +33,28 @@ func openStream(sdk *zerobus.SDK, cfg config.Settings) (*zerobus.Stream, error) 
 }
 
 func main() {
-	cfg := config.Load()
+	// run returns instead of exiting, so its deferred cleanup always runs.
+	if err := run(config.Load()); err != nil {
+		log.Fatal(err)
+	}
+}
 
+func run(cfg config.Settings) error {
 	// 1. Create SDK.
 	sdk, err := zerobus.New(cfg.ServerEndpoint, cfg.WorkspaceURL,
 		zerobus.WithProducerID("orders-writer"),
 		zerobus.WithApplicationName("json-single"))
 	if err != nil {
-		log.Fatalf("create SDK: %v", err)
+		return fmt.Errorf("create SDK: %w", err)
 	}
 	defer sdk.Close()
 
 	// 2. Open JSON stream.
 	stream, err := openStream(sdk, cfg)
 	if err != nil {
-		log.Fatalf("create stream: %v", err)
+		return fmt.Errorf("create stream: %w", err)
 	}
+	defer stream.Close()
 
 	now := exampleutil.NowMicros()
 
@@ -59,48 +67,53 @@ func main() {
 	for i, rec := range records {
 		offset, err := stream.IngestRecordOffset([]byte(rec))
 		if err != nil {
-			log.Fatalf("ingest record %d: %v", i+1, err)
+			return fmt.Errorf("ingest record %d: %w", i+1, err)
 		}
 		log.Printf("Record %d queued with offset ID: %d", i+1, offset)
 	}
 
-	// 4. Flush once, then close. A flush timeout leaves the stream active, so
-	// GetUnackedRecords() fails and Close() would wait another FlushTimeout.
-	// Leave teardown to sdk.Close(), which terminates without a second flush wait.
+	// 4. Flush once, then close. A failed flush leaves the stream active, so
+	// abort it first: GetUnackedRecords works only on a stopped stream, and
+	// Abort does not wait for another flush.
 	if err := stream.Flush(); err != nil {
 		log.Printf("flush failed: %v", err)
-		unacked, unackedErr := stream.GetUnackedRecords()
-		if unackedErr != nil {
-			log.Fatalf("unacked retrieval failed (stream may still be active): %v", unackedErr)
+		_ = stream.Abort()
+		unacked, err := stream.GetUnackedRecords()
+		if err != nil {
+			return fmt.Errorf("get unacknowledged records: %w", err)
 		}
-		if len(unacked) == 0 {
-			return
-		}
-		recoverUnacked(sdk, cfg, stream, unacked)
-		return
+		return recoverUnacked(sdk, cfg, unacked)
 	}
 	if err := stream.Close(); err != nil {
-		log.Fatalf("close: %v", err)
+		return fmt.Errorf("close: %w", err)
 	}
 	log.Println("All records acknowledged. Stream closed successfully.")
+	return nil
 }
 
-// recoverUnacked re-ingests previously retrieved records on a new stream.
-func recoverUnacked(sdk *zerobus.SDK, cfg config.Settings, failed *zerobus.Stream, unacked [][]byte) {
-	defer failed.Close()
+// recoverUnacked re-ingests previously retrieved records on a new stream. A
+// record that was not acknowledged may already be durable, so the replay is
+// at-least-once.
+func recoverUnacked(sdk *zerobus.SDK, cfg config.Settings, unacked [][]byte) error {
+	if len(unacked) == 0 {
+		return nil
+	}
 	log.Printf("Recovering %d unacknowledged records on a fresh stream.", len(unacked))
 	retry, err := openStream(sdk, cfg)
 	if err != nil {
-		log.Fatalf("reopen stream: %v", err)
+		return fmt.Errorf("reopen stream: %w", err)
 	}
 	defer retry.Close()
 	for _, rec := range unacked {
 		if _, err := retry.IngestRecordOffset(rec); err != nil {
-			log.Fatalf("re-ingest: %v", err)
+			return fmt.Errorf("re-ingest: %w", err)
 		}
 	}
 	if err := retry.Flush(); err != nil {
-		log.Fatalf("re-flush: %v", err)
+		// Abort, so the deferred Close does not wait for acknowledgments again.
+		_ = retry.Abort()
+		return fmt.Errorf("re-flush: %w", err)
 	}
 	log.Println("Recovered records re-ingested and acknowledged.")
+	return nil
 }

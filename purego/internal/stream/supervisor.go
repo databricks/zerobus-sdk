@@ -263,7 +263,8 @@ func isRetryable(err error) bool {
 	if errors.As(err, &ve) {
 		return false
 	}
-	if errors.Is(err, errClosed) {
+	// A closed stream and the caller's own abort are final.
+	if errors.Is(err, errClosed) || errors.Is(err, ErrAborted) {
 		return false
 	}
 	// Honor self-classifying wrapped errors.

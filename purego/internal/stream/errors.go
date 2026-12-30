@@ -27,6 +27,9 @@ var ErrPayloadTooLarge = errors.New("stream: ingest payload too large")
 // reaches a terminal/closed state.
 var ErrStreamStillActive = errors.New("stream: cannot get unacked records from an active stream")
 
+// ErrAborted is returned by a Close whose final flush a Terminate interrupted.
+var ErrAborted = errors.New("stream: aborted before the flush completed")
+
 // ErrOffsetExhausted marks a stream that assigned every logical offset.
 var ErrOffsetExhausted = errors.New("stream: logical offset space exhausted")
 

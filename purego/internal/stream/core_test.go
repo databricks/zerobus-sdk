@@ -383,6 +383,382 @@ func TestCoreStreamCloseMemoizesFlushError(t *testing.T) {
 	}
 }
 
+// A Close after a Flush that timed out, with no acknowledgment since, returns
+// that error at once instead of waiting a second full flush timeout.
+func TestCoreStreamCloseAfterFlushTimeoutDoesNotWaitAgain(t *testing.T) {
+	rpc := newFakeRPC()
+	cfg := testConfig()
+	cfg.FlushTimeout = time.Second
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	flushErr := cs.Flush(context.Background())
+	if !errors.Is(flushErr, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", flushErr)
+	}
+	start := time.Now()
+	closeErr := cs.Close()
+	if elapsed := time.Since(start); elapsed > cfg.FlushTimeout/2 {
+		t.Fatalf("Close waited %v after a timed-out Flush, want no second flush wait", elapsed)
+	}
+	if !errors.Is(closeErr, context.DeadlineExceeded) {
+		t.Fatalf("Close error = %v, want the Flush timeout", closeErr)
+	}
+}
+
+// ackOnCloseSendRPC delivers an ack for offset when the client half-closes, so
+// the ack arrives during Close's graceful teardown.
+type ackOnCloseSendRPC struct {
+	*fakeRPC
+	offset int64
+	// beforeAck, if set, runs in the teardown just before the ack is sent.
+	beforeAck func()
+	ackOnce   sync.Once
+}
+
+// CloseSend also runs when the stream is closed, so the ack is sent once.
+func (f *ackOnCloseSendRPC) CloseSend() error {
+	f.ackOnce.Do(func() {
+		if f.beforeAck != nil {
+			f.beforeAck()
+		}
+		f.ack(f.offset)
+	})
+	return f.fakeRPC.CloseSend()
+}
+
+func newAckOnCloseSendCore(cfg Config) (*testStream, *ackOnCloseSendRPC) {
+	rpc := &ackOnCloseSendRPC{fakeRPC: newFakeRPC()}
+	cs := newCoreForTest(testParams(), cfg,
+		&mixedOpener{streams: []wireStream[encodedMsg, ephemeralResp]{&serverIDStream{
+			wireStream: transport.NewFakeStreamForTesting(rpc),
+			serverID:   "fake-stream",
+		}}}, nil)
+	return cs, rpc
+}
+
+// Close reuses a timed-out Flush instead of waiting again, but the teardown
+// still drains late acks. If they make every record durable, Close must return
+// nil: a caller that replays on the old timeout writes the records twice.
+func TestCoreStreamCloseAfterFlushTimeoutWithAckInTeardownIsClean(t *testing.T) {
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs, rpc := newAckOnCloseSendCore(cfg)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	rpc.offset = offset
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	if err := cs.Flush(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", err)
+	}
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	}
+}
+
+// A Terminate during the teardown of a Close whose flush timed out must not
+// keep the timeout when the teardown acknowledges every record: a caller that
+// replays on it writes the records twice.
+func TestCoreStreamCloseAfterFlushTimeoutWithTerminateInTeardownIsClean(t *testing.T) {
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs, rpc := newAckOnCloseSendCore(cfg)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	rpc.offset = offset
+	terminated := make(chan error, 1)
+	rpc.beforeAck = func() {
+		go func() { terminated <- cs.Terminate() }()
+		// Terminate cancels abortCtx first, then waits for this Close.
+		for cs.abortCtx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	if err := cs.Flush(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", err)
+	}
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	}
+	if err := <-terminated; err != nil {
+		t.Fatalf("Terminate = %v, want nil", err)
+	}
+}
+
+// A Terminate that ends Close's flush wait gives ErrAborted, but not when the
+// teardown then acknowledges every record: nothing was abandoned.
+func TestCoreStreamTerminateDuringCloseWithAckInTeardownIsClean(t *testing.T) {
+	cfg := testConfig()
+	cfg.FlushTimeout = 30 * time.Second // only the Terminate ends the wait
+	cs, rpc := newAckOnCloseSendCore(cfg)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	rpc.offset = offset
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- cs.Close() }()
+	waitCondition(t, func() bool {
+		cs.offsetMu.Lock()
+		defer cs.offsetMu.Unlock()
+		return cs.closing
+	}, time.Second)
+	if err := cs.Terminate(); err != nil {
+		t.Fatalf("Terminate = %v, want nil: the teardown acknowledged every record", err)
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	}
+	if batches, err := cs.GetUnackedBatches(); err != nil || len(batches) != 0 {
+		t.Fatalf("GetUnackedBatches = (%d batches, %v), want none", len(batches), err)
+	}
+}
+
+// An Abort that lands after a wait ran out of FlushTimeout, but before the
+// wait result is classified, must not turn the timeout into another error: a
+// Close for that target then reuses the timeout, and its teardown can still
+// make it clean.
+func TestCoreStreamAbortAfterFlushTimeoutKeepsTheTimeout(t *testing.T) {
+	cs := newCoreForTest(testParams(), testConfig(), &fakeOpener{rpcs: []*fakeRPC{newFakeRPC()}}, nil)
+	defer cs.Terminate()
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	abortCtx, abort := context.WithCancel(context.Background())
+	boundedCtx, cancel := context.WithTimeoutCause(abortCtx, time.Millisecond, errFlushTimeout)
+	defer cancel()
+	<-boundedCtx.Done()
+	abort() // the Abort lands after the timeout
+	timedOut, err := cs.classifyWait(boundedCtx, offset, boundedCtx.Err())
+	if !timedOut || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("classifyWait = (%v, %v), want (true, DeadlineExceeded)", timedOut, err)
+	}
+	if err := cs.repeatedTimeout(offset); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("repeatedTimeout = %v, want the recorded timeout", err)
+	}
+}
+
+// A caller deadline does not record a flush timeout or clear an earlier one.
+func TestCoreStreamCallerDeadlineDoesNotChangeFlushTimeout(t *testing.T) {
+	cs := newCoreForTest(testParams(), testConfig(), &fakeOpener{rpcs: []*fakeRPC{newFakeRPC()}}, nil)
+	defer cs.Terminate()
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	callerCtx, cancelCaller := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelCaller()
+	boundedCtx, cancelBounded := context.WithTimeoutCause(callerCtx, time.Second, errFlushTimeout)
+	defer cancelBounded()
+	timedOut, err := cs.classifyWait(boundedCtx, offset, boundedCtx.Err())
+	if timedOut || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("classifyWait = (%v, %v), want (false, DeadlineExceeded)", timedOut, err)
+	}
+	if err := cs.Flush(callerCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush = %v, want DeadlineExceeded", err)
+	}
+	if err := cs.repeatedTimeout(offset); err != nil {
+		t.Errorf("repeatedTimeout = %v, want nil after caller deadline", err)
+	}
+
+	// Record a flush timeout, then check that another caller deadline keeps it.
+	flushCtx, cancelFlush := context.WithTimeoutCause(context.Background(), 0, errFlushTimeout)
+	defer cancelFlush()
+	if timedOut, err := cs.classifyWait(flushCtx, offset, flushCtx.Err()); !timedOut || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("classifyWait = (%v, %v), want (true, DeadlineExceeded)", timedOut, err)
+	}
+	lastTimeout := cs.lastTimeout
+	if err := cs.Flush(callerCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush = %v, want DeadlineExceeded", err)
+	}
+	if cs.lastTimeout != lastTimeout {
+		t.Error("caller deadline changed the recorded flush timeout")
+	}
+	if err := cs.repeatedTimeout(offset); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("repeatedTimeout = %v, want the recorded timeout", err)
+	}
+}
+
+// An Abort that ends Close's flush wait gives no error when every record is
+// acknowledged before the supervisor stops, also when the stream then fails: a
+// caller that replays on that failure writes durable records twice.
+func TestCoreStreamAbortDuringCloseWithAckThenFailureIsClean(t *testing.T) {
+	rpc := newTerminalRecvRPC()
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	cs := newCoreForTest(testParams(), cfg, &terminalRecvOpener{rpc: rpc}, nil)
+	defer cs.Terminate()
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	// The ack for every record arrives, then the stream fails.
+	rpc.ack(offset)
+	waitCondition(t, func() bool { return cs.wm.current() >= offset }, time.Second)
+	rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
+	waitCondition(t, func() bool { return cs.terminalErr() != nil }, time.Second)
+	if err := cs.closeResult(context.Canceled, offset, false, true); err != nil {
+		t.Fatalf("closeResult = %v, want nil: every record was acknowledged", err)
+	}
+	if err := cs.closeResult(context.Canceled, offset+1, false, true); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("closeResult for an unacknowledged record = %v, want the stream failure", err)
+	}
+}
+
+// A stream failure that wraps context.Canceled is not an Abort: a Close after
+// an Abort must still report it, also when nothing was ingested.
+func TestCoreStreamCloseAfterAbortReportsFailureThatWrapsCancel(t *testing.T) {
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	openErr := fmt.Errorf("headers provider: %w", context.Canceled)
+	cs := newCoreForTest(testParams(), cfg, &fakeOpener{openErr: openErr}, nil)
+	waitCondition(t, func() bool { return cs.terminalErr() != nil }, time.Second)
+	cs.abort(ErrAborted) // what Terminate does first
+	if err := cs.Close(); !errors.Is(err, openErr) {
+		t.Fatalf("Close = %v, want the stream failure %v", err, openErr)
+	}
+}
+
+// A background open that fails with an error that wraps a deadline is a
+// stream failure, not a flush timeout: Close must report it.
+func TestCoreStreamCloseReportsOpenFailureThatWrapsADeadline(t *testing.T) {
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	openErr := fmt.Errorf("token request: %w", context.DeadlineExceeded)
+	cs := newCoreForTest(testParams(), cfg, &fakeOpener{openErr: openErr}, nil)
+	waitCondition(t, func() bool { return cs.terminalErr() != nil }, time.Second)
+	if err := cs.Close(); !errors.Is(err, openErr) {
+		t.Fatalf("Close = %v, want the open failure %v", err, openErr)
+	}
+}
+
+// After a timed-out Flush, a stream failure must reach Close as the typed
+// stream error, not as the earlier timeout.
+func TestCoreStreamCloseAfterFlushTimeoutReportsLaterStreamFailure(t *testing.T) {
+	rpc := newTerminalRecvRPC()
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, &terminalRecvOpener{rpc: rpc}, nil)
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	if err := cs.Flush(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", err)
+	}
+	rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
+	waitCondition(t, cs.IsClosed, time.Second)
+	if err := cs.Close(); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Close = %v, want the PermissionDenied stream error", err)
+	}
+}
+
+// Close reuses a flush timeout only for the same target and watermark: a record
+// ingested or an ack received since makes a new wait worth it.
+func TestCoreStreamRepeatedTimeoutNeedsSameTargetAndWatermark(t *testing.T) {
+	rpc := newFakeRPC()
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+	t.Cleanup(func() { cs.Terminate() })
+	first, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	second, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 2 }, time.Second)
+	if err := cs.Flush(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", err)
+	}
+	if cs.repeatedTimeout(second) == nil {
+		t.Fatal("repeatedTimeout = nil for the timed-out target, want the timeout")
+	}
+	// A wait for a lower offset that times out keeps the higher target.
+	if err := cs.WaitForOffset(context.Background(), first); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForOffset error = %v, want DeadlineExceeded", err)
+	}
+	if cs.repeatedTimeout(second) == nil {
+		t.Fatal("repeatedTimeout = nil after a lower wait timed out, want the timeout")
+	}
+	third, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if err := cs.repeatedTimeout(third); err != nil {
+		t.Fatalf("repeatedTimeout = %v for a new target, want nil", err)
+	}
+	rpc.ack(first)
+	waitCondition(t, func() bool { return cs.wm.current() == first }, time.Second)
+	if err := cs.repeatedTimeout(second); err != nil {
+		t.Fatalf("repeatedTimeout = %v after an ack, want nil", err)
+	}
+}
+
+// The last ack can land after a Flush ran out of its timeout but before the
+// timeout is recorded, so the record already holds the target. Close must see
+// that the records are durable and return nil: a caller that replays on the
+// old timeout writes the records twice.
+func TestCoreStreamCloseAfterLateAckIgnoresTheStaleTimeout(t *testing.T) {
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), nil)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	rpc.ack(0)
+	if err := cs.WaitForOffset(context.Background(), offset); err != nil {
+		t.Fatalf("WaitForOffset: %v", err)
+	}
+	// The timeout a Flush records when the ack landed in that window.
+	cs.lastTimeoutMu.Lock()
+	cs.lastTimeout = &flushTimeout{target: offset, watermark: cs.wm.current(), err: context.DeadlineExceeded}
+	cs.lastTimeoutMu.Unlock()
+	if err := cs.repeatedTimeout(offset); err != nil {
+		t.Fatalf("repeatedTimeout = %v after the ack, want nil", err)
+	}
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: every record was acknowledged", err)
+	}
+}
+
+// A Terminate that races a Close whose records are all acknowledged must not
+// turn the clean result into ErrAborted: a caller would replay durable records.
+func TestCoreStreamCloseAfterAbortWithEveryRecordAckedIsClean(t *testing.T) {
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), nil)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	rpc.ack(0)
+	if err := cs.WaitForOffset(context.Background(), offset); err != nil {
+		t.Fatalf("WaitForOffset: %v", err)
+	}
+	// The abort context is canceled before Close checks the watermark, as when
+	// Terminate runs at the same moment.
+	cs.abort(ErrAborted)
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: every record was acknowledged", err)
+	}
+}
+
 func TestCoreStreamCloseLinearizesWithIngest(t *testing.T) {
 	rpc := newFakeRPC()
 	release := make(chan struct{})

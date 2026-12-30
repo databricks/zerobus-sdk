@@ -377,7 +377,8 @@ if _, err := stream.IngestRecordOffset(rec); err != nil {
 
 Streams reconnect automatically on recoverable failures (default 4 retries).
 Disable with `WithRecovery(zerobus.RecoveryDisabled)`.
-After close/failure, use `GetUnackedRecords` / `GetUnackedBatches` to replay.
+After `Close`, `Abort` or a terminal failure, use `GetUnackedRecords` /
+`GetUnackedBatches` to replay.
 For proto streams, records queued through `IngestJSON*` are returned as
 converted protobuf bytes. Replay them through `IngestRecordOffset` /
 `IngestRecordsOffset`, not through the `IngestJSON*` methods.
@@ -420,6 +421,47 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
 `WithRecoveryRetries`, `WithRecoveryTimeout`, `WithRecoveryBackoff`,
 `WithLackOfAckTimeout`, `WithMaxInflight`, `WithMaxBufferedPayloadBytes`,
 `WithMaxBatchRecords`, and `WithStreamPausedMaxWait`.
+
+## Shutdown
+
+- `stream.Close()` flushes queued records, waiting at most the flush timeout
+  (`WithFlushTimeout`, default 5 minutes), then tears the stream down, which
+  takes up to about 1 s more. If the flush fails, `Close` still tears the
+  stream down and returns the flush error. If the recorded flush timeout from a
+  `Flush` or `WaitForOffset` is for the last ingested record, no acknowledgment
+  arrived since, and the stream has not failed, `Close` returns that error
+  without waiting again; otherwise it waits up to the flush timeout. A wait
+  ended by your context, as in `FlushContext`, neither records nor clears a
+  flush timeout. A flush timeout is not an error of `Close` when the teardown
+  acknowledges every record.
+- `stream.Abort()` tears the stream down without a flush; the teardown takes up
+  to about 1 s. A `Close` that is still waiting for its flush stops waiting.
+  `Close` then returns nil if every record is acknowledged by the end of the
+  teardown, also when the stream fails after the `Abort`. Otherwise it returns
+  the stream failure, or an error that matches `zerobus.ErrAborted`
+  (`errors.Is`) if the stream did not fail. `ErrAborted` is not retryable.
+- `sdk.Close()` closes every open stream as `stream.Close()` does, in parallel,
+  and returns the errors of all streams joined. It can take up to the longest
+  flush timeout plus about 1 s of teardown. A second or concurrent call returns
+  the same result.
+- After `Close` or `Abort`, records that were not acknowledged are available
+  from `GetUnackedRecords` / `GetUnackedBatches`. A record that was not
+  acknowledged can still be durable, so a replay is at-least-once.
+
+After a failed `Flush`, the stream is still active and `GetUnackedRecords`
+returns an error. Call `Abort` before `Close` or `sdk.Close()`, then get the
+records and replay them on a new stream:
+
+```go
+if err := stream.Flush(); err != nil {
+    _ = stream.Abort()
+    unacked, uerr := stream.GetUnackedRecords()
+    if uerr != nil {
+        return uerr
+    }
+    return replay(unacked) // ingest them on a new stream, then Flush
+}
+```
 
 ## Unary ingestion (sparse traffic)
 

@@ -6,6 +6,12 @@ import (
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
 
+// ErrAborted is the cause of the error that Close returns when Abort stopped
+// it before every record was acknowledged: while Close waited for its flush,
+// or before Close ran. Match it with errors.Is. It is not retryable; replay
+// the records from GetUnackedRecords on a new stream.
+var ErrAborted = stream.ErrAborted
+
 // Error is the error type returned by SDK, Stream and UnaryClient operations.
 // It wraps the underlying cause and reports whether reconnecting or retrying
 // the operation could succeed.
