@@ -180,6 +180,17 @@
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
   ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The
   `zerobus.h` signatures do not change.
+- The create functions that take a headers provider or IdP token callback
+  (`zerobus_sdk_create_stream_with_headers_provider[_async]`,
+  `zerobus_sdk_create_arrow_stream_with_headers_provider`,
+  `zerobus_sdk_create_persistent_stream_with_headers_provider`,
+  `zerobus_sdk_create_stream_with_federated_token` and
+  `zerobus_sdk_create_arrow_stream_with_federated_token`) now reject a NULL callback
+  with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and still call
+  `free_user_data`. Before, the create called the NULL callback on an SDK thread
+  while it opened the stream, which crashed the process
+  ([#1516](https://github.com/databricks/zerobus-sdk/issues/1516)). The `zerobus.h`
+  signatures do not change.
 
 - `zerobus_stream_flush[_async]`, `zerobus_stream_wait_for_offset[_async]`,
   `zerobus_arrow_stream_flush[_async]`, `zerobus_arrow_stream_wait_for_offset[_async]`,

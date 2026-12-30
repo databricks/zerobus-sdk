@@ -195,6 +195,9 @@ type AbiStaticObjectObject = for<'local> extern "system" fn(
 #[cfg(feature = "test-helpers")]
 type AbiStaticVoid = for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>);
 #[cfg(feature = "test-helpers")]
+type AbiStaticBoolObject =
+    for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>, jboolean) -> JObject<'local>;
+#[cfg(feature = "test-helpers")]
 type AbiStaticRunnableObject = for<'local> extern "system" fn(
     JNIEnv<'local>,
     JClass<'local>,
@@ -316,6 +319,10 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeTestHelper", "nativeTestHeadersProviderCallbacks", "(L$SDK_PACKAGE$/HeadersProvider;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestHeadersProviderCallbacks, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestHeadersProviderSerialization", "(L$SDK_PACKAGE$/HeadersProvider;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestHeadersProviderSerialization, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestPanic", "()V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestPanic, AbiStaticVoid),
+        static_method!("NativeTestHelper", "nativeTestSpawnPanic", "(Z)Ljava/util/concurrent/CompletableFuture;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestSpawnPanic, AbiStaticBoolObject),
+        static_method!("NativeTestHelper", "nativeTestCompleteWithPendingException", "(Z)Ljava/util/concurrent/CompletableFuture;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteWithPendingException, AbiStaticBoolObject),
+        static_method!("NativeTestHelper", "nativeTestCompleteAfterBoxingFailure", "(Z)Ljava/util/concurrent/CompletableFuture;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteAfterBoxingFailure, AbiStaticBoolObject),
+        static_method!("NativeTestHelper", "nativeTestLeaveExceptionInCompletionFrame", "()V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestLeaveExceptionInCompletionFrame, AbiStaticVoid),
         static_method!("NativeTestHelper", "nativeTestBlockOn", "()V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestBlockOn, AbiStaticVoid),
         static_method!("NativeTestHelper", "nativeTestRunOnRuntimeWorker", "(Ljava/lang/Runnable;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestRunOnRuntimeWorker, AbiStaticRunnableObject),
         static_method!("NativeTestHelper", "nativeTestAckCallbackExceptions", "(L$SDK_PACKAGE$/AckCallback;I)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestAckCallbackExceptions, AbiStaticAckIntObject),

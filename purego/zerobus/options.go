@@ -138,7 +138,8 @@ func WithJSON() StreamOption {
 }
 
 // WithProto selects Protocol Buffer record encoding. descriptorProto must be a
-// serialized DescriptorProto.
+// serialized DescriptorProto; stream creation rejects bytes that do not parse as
+// one with a non-retryable error, before it connects.
 func WithProto(descriptorProto []byte) StreamOption {
 	return func(c *streamConfig) {
 		c.recordType = zerobuspb.RecordType_PROTO
