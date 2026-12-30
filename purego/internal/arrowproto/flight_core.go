@@ -25,8 +25,12 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 	if conn == nil {
 		return nil, fmt.Errorf("arrow protocol: Flight connection is required: %w", transport.ErrInvalidParams)
 	}
-	if cfg.MaxPayloadBytes > 0 && cfg.MaxPayloadBytes <= 128 {
-		return nil, fmt.Errorf("arrow protocol: MaxPayloadBytes must be at least 129: %w", transport.ErrInvalidParams)
+	return newFlightCore(ctx, &flightOpener{ConnectionSlot: stream.NewConnectionSlot(conn, nil)}, params, cfg, schema, options, callback)
+}
+
+func newFlightCore(ctx context.Context, open *flightOpener, params stream.StreamParams, cfg stream.Config, schema *arrow.Schema, options Options, callback stream.AckCallback) (*FlightCore, error) {
+	if cfg.MaxPayloadBytes > 0 && cfg.MaxPayloadBytes < MinimumPayloadBytes {
+		return nil, fmt.Errorf("arrow protocol: MaxPayloadBytes must be at least %d: %w", MinimumPayloadBytes, transport.ErrInvalidParams)
 	}
 	options.MaxBufferedPayloadBytes = cfg.MaxBufferedPayloadBytes
 	protocol, err := New(schema, options)
@@ -34,7 +38,7 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 		return nil, err
 	}
 	if cfg.MaxPayloadBytes > 0 {
-		protocol.flightTarget = min(protocol.flightTarget, cfg.MaxPayloadBytes-128)
+		protocol.flightTarget = min(protocol.flightTarget, cfg.MaxPayloadBytes-(MinimumPayloadBytes-1))
 	}
 	unsupported := func() error { return fmt.Errorf("arrow protocol: use typed Arrow ingestion") }
 	hooks := stream.EncoderHooks[*Payload]{
@@ -47,10 +51,9 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 		MaxWireSize:  func(p *Payload) int { return p.maxWireBytes },
 		RetainedSize: func(int, int) int64 { return 0 },
 	}
-	core, err := stream.NewCoreStreamWithHooks(ctx, params, cfg,
-		func(ctx context.Context, params stream.StreamParams) (stream.WireStream[*Payload, *flight.PutResult], error) {
-			return OpenFlightWire(ctx, conn, params, protocol)
-		}, hooks, protocol.AckModelHooks(), callback)
+	open.protocol = protocol
+	core, err := stream.NewCoreStreamWithOpener(ctx, params, cfg,
+		open, hooks, protocol.AckModelHooks(), callback)
 	if err != nil {
 		return nil, err
 	}
@@ -60,9 +63,12 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 // IngestRecordBatch reserves capacity before serializing the batch. It returns
 // the logical offset, or -1 on error.
 func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBatch) (int64, error) {
+	if err := s.core.ClosedError(); err != nil {
+		return -1, err
+	}
 	estimate, err := s.protocol.EstimateRecordBatchRetainedSize(batch)
 	if err != nil {
-		return -1, err
+		return -1, invalidIPC(err)
 	}
 	return s.enqueue(ctx, estimate, func() (*Payload, error) {
 		return s.protocol.EncodeRecordBatch(batch)
@@ -72,6 +78,9 @@ func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBa
 // IngestIPC reserves capacity before decoding and canonicalizing the IPC data.
 // It returns the logical offset, or -1 on error.
 func (s *FlightCore) IngestIPC(ctx context.Context, data []byte) (int64, error) {
+	if err := s.core.ClosedError(); err != nil {
+		return -1, err
+	}
 	estimate, err := s.protocol.EstimateIPCRetainedSize(data)
 	if err != nil {
 		return -1, err
@@ -98,6 +107,12 @@ func (s *FlightCore) enqueue(
 // WaitReady waits for the first connection.
 func (s *FlightCore) WaitReady(ctx context.Context) error { return s.core.WaitReady(ctx) }
 
+// IsClosed reports whether the stream has terminated.
+func (s *FlightCore) IsClosed() bool { return s.core.IsClosed() }
+
+// ID returns the logical stream identifier.
+func (s *FlightCore) ID() string { return s.core.ID() }
+
 // WaitForOffset waits until the logical offset is durable.
 func (s *FlightCore) WaitForOffset(ctx context.Context, offset int64) error {
 	return s.core.WaitForOffset(ctx, offset)
@@ -109,8 +124,11 @@ func (s *FlightCore) Flush(ctx context.Context) error { return s.core.Flush(ctx)
 // Close flushes and closes the stream.
 func (s *FlightCore) Close() error { return s.core.Close() }
 
+// CloseContext bounds the final flush wait and then closes the stream.
+func (s *FlightCore) CloseContext(ctx context.Context) error { return s.core.CloseContext(ctx) }
+
 // Terminate stops the stream without flushing.
 func (s *FlightCore) Terminate() error { return s.core.Terminate() }
 
-// GetUnackedIPC snapshots each remaining batch as a standalone IPC stream.
-func (s *FlightCore) GetUnackedIPC() ([][]byte, error) { return s.core.GetUnacked() }
+// GetUnackedBatches snapshots each remaining batch as a standalone IPC stream.
+func (s *FlightCore) GetUnackedBatches() ([][]byte, error) { return s.core.GetUnacked() }

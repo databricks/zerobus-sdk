@@ -6,6 +6,7 @@ Runnable examples for `github.com/databricks/zerobus-sdk/purego`.
 
 | Example      | Format           | Pattern                          | Location       |
 | ------------ | ---------------- | -------------------------------- | -------------- |
+| Arrow batch (Beta) | Arrow | Batch loop, then `Flush` | `arrow/batch` |
 | JSON single  | JSON             | Single-record loop, then `Flush` | `json/single`  |
 | JSON batch   | JSON             | One atomic batch                 | `json/batch`   |
 | JSON PAT auth (Private Preview) | JSON | Simple: single-record loop, then `Flush` | `json/pat` |
@@ -37,6 +38,9 @@ CREATE TABLE catalog.schema.orders (
   updated_at TIMESTAMP
 );
 ```
+
+For the Arrow example, create a separate table with one `BIGINT` column named
+`id`, and set `ZEROBUS_TABLE_NAME` to that table before running it.
 
 ### 2. Set up a service principal
 
@@ -74,6 +78,7 @@ export DATABRICKS_TOKEN="<personal-access-token>"
 From this directory:
 
 ```bash
+go run -tags zerobus_arrow ./arrow/batch
 go run ./json/single
 go run ./json/batch
 go run -tags zerobus_pat ./json/pat

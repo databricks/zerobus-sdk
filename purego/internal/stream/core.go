@@ -27,7 +27,7 @@ const (
 	DefaultRecoveryResetAfter = 15 * time.Second
 	DefaultFlushTimeout       = 5 * time.Minute
 	DefaultLackOfAckTimeout   = 60 * time.Second
-	// DefaultMaxPayloadBytes leaves room below the 10 MiB service limit.
+	// DefaultMaxPayloadBytes is 10 MiB - 64 KiB.
 	DefaultMaxPayloadBytes = 10*1024*1024 - 64*1024
 	// DefaultMaxBufferedPayloadBytes bounds estimated encoded memory retained by
 	// queued and in-flight payloads.
@@ -606,11 +606,8 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	estimatedWeight int64,
 	build func() (Req, uint64, int64, error),
 ) (int64, error) {
-	if cs.isClosed() {
-		if err := cs.terminalErr(); err != nil {
-			return -1, err
-		}
-		return -1, errClosed
+	if err := cs.ClosedError(); err != nil {
+		return -1, err
 	}
 	cs.offsetMu.Lock()
 	closing := cs.closing
@@ -791,6 +788,15 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // bounded by DrainTimeout) so the server observes an orderly END_STREAM rather
 // than an abrupt reset; see gracefulTeardown.
 func (cs *CoreStream[Req, Resp]) Close() error {
+	return cs.close(context.Background(), false)
+}
+
+// CloseContext limits the final flush wait with ctx, then completes teardown.
+func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
+	return cs.close(ctx, true)
+}
+
+func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bool) error {
 	cs.closeOnce.Do(func() {
 		// Publish closing under the same lock used for the final admission
 		// check. Every successful Ingest is therefore either included in target
@@ -800,10 +806,16 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		target := cs.lastEnqueued.Load()
 		cs.offsetMu.Unlock()
 
-		cs.closeErr = cs.flushThrough(context.Background(), target)
+		cs.closeErr = cs.flushThrough(ctx, target)
+		callerErr := ctx.Err()
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
+		if recheckDurability && target >= 0 && callerErr != nil &&
+			cs.closeErr == callerErr && cs.terminalErr() == nil &&
+			cs.wm.current() >= target {
+			cs.closeErr = nil
+		}
 	})
 	return cs.closeErr
 }
@@ -829,6 +841,18 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 		cs.closeErr = cs.terminalErr()
 	})
 	return cs.closeErr
+}
+
+// ClosedError returns the admission error after the stream terminates.
+// It returns nil while the stream is active, including during Close.
+func (cs *CoreStream[Req, Resp]) ClosedError() error {
+	if !cs.isClosed() {
+		return nil
+	}
+	if err := cs.terminalErr(); err != nil {
+		return err
+	}
+	return errClosed
 }
 
 // IsClosed reports whether the stream has been closed or failed terminally.

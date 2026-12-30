@@ -112,8 +112,7 @@ func WithUnaryLackOfAckTimeout(d time.Duration) UnaryOption {
 }
 
 // WithUnaryMaxPayloadBytes caps the size of one request body, separators and
-// brackets included. A non-positive value uses the default (just under the
-// 10 MiB service limit).
+// brackets included. A non-positive value uses the default (10 MiB - 64 KiB).
 func WithUnaryMaxPayloadBytes(n int) UnaryOption {
 	return func(c *unaryConfig) { c.maxPayloadBytes = n }
 }

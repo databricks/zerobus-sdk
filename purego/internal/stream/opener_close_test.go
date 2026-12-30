@@ -115,7 +115,7 @@ func TestEphemeralOpenerCloseWaitsForDroppedConn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &ephemeralOpener{conn: conn, dial: dial}
+	o := &ephemeralOpener{ConnectionSlot: NewConnectionSlot(conn, dial)}
 	params := StreamParams{
 		TableName:       "main.sales.orders",
 		RecordType:      zerobuspb.RecordType_JSON,

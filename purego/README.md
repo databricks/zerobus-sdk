@@ -55,6 +55,58 @@ Use per-record `WaitForOffset` only for low-volume strict confirmation flows.
 
 Use `IngestRecordOffsetContext` / `IngestRecordsOffsetContext` to bound admission wait time.
 
+## Arrow Flight (Beta)
+
+Build with `-tags zerobus_arrow` to use the Beta `CreateArrowStream` and
+`CreateArrowStreamWithProvider` APIs. They use arrow-go v18 `*arrow.Schema` and
+`arrow.RecordBatch` types. `IngestIPCOffset` also accepts a standalone Arrow IPC
+stream with exactly one non-empty batch. The schema, including metadata, must
+match the stream schema.
+
+```go
+stream, err := sdk.CreateArrowStream(ctx, tableName, clientID, clientSecret,
+    schema) // stream open is asynchronous by default
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+for _, batch := range batches {
+    if _, err := stream.IngestBatchOffset(batch); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+```
+
+`IngestIPCOffset` accepts IPC bytes. Both methods return a logical batch offset.
+`WaitForOffset` waits for one offset. `Close` flushes and releases the stream.
+`CloseContext` bounds the final flush wait and still closes the stream if the
+context ends. It returns the context error unless all batches become durable
+during teardown. `Abort` stops without flushing. After terminal failure, close,
+or abort, `GetUnackedBatches` returns standalone IPC batches for replay. It keeps
+only the unacknowledged suffix of a partly acknowledged batch. Replay can
+duplicate a batch whose ack was lost. Repeated calls return independent copies.
+
+The default is zstd IPC compression, 1,000 in-flight batches, a 64 MiB
+estimated buffer limit, and a `10 MiB - 64 KiB` message limit. The estimate
+includes space for recovery and can reject an input that would fit after
+encoding. Compressed IPC input can be rejected if its declared uncompressed
+bodies exceed the buffer limit. Top-level dictionary columns are hydrated
+before sending. Nested dictionaries, dictionary extension and null values,
+dictionary values wider than 64 bits, dense unions, and nested view fields are
+not supported. Some compressed dictionary inputs use a coarse admission
+estimate.
+
+Use the shared `StreamOption` values for limits, recovery, timeouts, callbacks,
+and wait-for-ready behavior. Arrow creates reject `WithJSON`, `WithProto`, and
+`WithMaxBatchRecords`. Use `WithArrowCompression` for IPC compression. The
+supported choices are zstd, LZ4, and none; gRPC zstd is not supported.
+Custom authentication uses `CreateArrowStreamWithProvider`.
+
+See [the Arrow example](examples/arrow/batch/main.go).
+
 ## Multiple streams and connections
 
 Each stream gets its own gRPC connection by default, so concurrent streams do
@@ -165,8 +217,8 @@ the token, and the SDK never adds it to errors or logs. PAT authentication does
 not use the workspace URL, so the `ucEndpoint` passed to `New` may be an empty
 string when you create only PAT streams. OAuth streams (`CreateStream`) still
 need it, and so does `FetchProtoDescriptorFromUC`, which PAT authentication does
-not cover: it still needs OAuth client credentials. This SDK has no Arrow Flight
-ingestion, so PAT authentication applies to its proto and JSON streams.
+not cover: it still needs OAuth client credentials. PAT is not available for
+Arrow streams yet; it applies to proto and JSON streams.
 
 `NewPersonalAccessTokenHeadersProvider` returns the same provider for
 `CreateStreamWithProvider` and `NewUnaryClientWithProvider`; formatting it with
@@ -177,18 +229,20 @@ See `examples/json/pat/main.go` for a complete example; run it with
 
 ## Stream open
 
-By default, stream open is asynchronous: `CreateStream` returns after argument
-validation while first-open runs in the background, and terminal open failures
+By default, stream open is asynchronous: `CreateStream`,
+`CreateStreamWithPersonalAccessToken` (`zerobus_pat` build tag),
+`CreateStreamWithProvider`, `CreateArrowStream`, and
+`CreateArrowStreamWithProvider` (`zerobus_arrow` build tag) return after argument
+validation while first-open runs in the background. Terminal open failures
 surface on `Flush`/`WaitForOffset`/ack callbacks. Values from the creation
 context propagate to the connection and later reconnects, but cancellation and
 deadlines are detached because first-open outlives the call.
 
-Pass `WithWaitForReady()` to make `CreateStream`,
-`CreateStreamWithPersonalAccessToken` (`zerobus_pat` build tag), or
-`CreateStreamWithProvider` block until first-open succeeds or fails. In this
-mode, the creation context directly bounds token resolution, handshake, retry
-backoff, and every attempt before success. Cancellation is detached after the
-first successful open, so it does not terminate the live stream.
+Pass `WithWaitForReady()` to make these constructors block until first-open
+succeeds or fails. In this mode, the creation context directly bounds token
+resolution, handshake, retry backoff, and every attempt before success.
+Cancellation is detached after the first successful open, so it does not
+terminate the live stream.
 
 ## OAuth tokens for other clients
 
@@ -371,10 +425,11 @@ if _, err := stream.IngestRecordOffset(rec); err != nil {
 
 Streams reconnect automatically on recoverable failures (default 4 retries).
 Disable with `WithRecovery(zerobus.RecoveryDisabled)`.
-After close/failure, use `GetUnackedRecords` / `GetUnackedBatches` to replay.
-For proto streams, records queued through `IngestJSON*` are returned as
-converted protobuf bytes. Replay them through `IngestRecordOffset` /
-`IngestRecordsOffset`, not through the `IngestJSON*` methods.
+After close or failure, proto/JSON streams offer `GetUnackedBatches`, grouped by
+ingest call, or `GetUnackedRecords`. Arrow streams offer `GetUnackedBatches` as
+standalone IPC bytes. For proto streams, records queued through `IngestJSON*`
+are returned as converted protobuf bytes. Replay them through `IngestRecordOffset`
+/ `IngestRecordsOffset`, not through the `IngestJSON*` methods.
 
 The first-open retry limit and reconnect limit can be set separately. By default
 both follow the recovery setting: a retryable first-open failure is retried up
@@ -462,8 +517,8 @@ How a call behaves:
   validation failure returns an `*Error` whose cause is a
   `*ValidationError`; use `errors.As` to get the failed check
   (`ValidationKind`) and the index of the bad record.
-- **Size limit:** `WithUnaryMaxPayloadBytes` (default just under the 10 MiB
-  service limit) applies to the whole request body, including the JSON array
+- **Size limit:** `WithUnaryMaxPayloadBytes` (default `10 MiB - 64 KiB`)
+  applies to the whole request body, including the JSON array
   brackets and commas. A larger batch fails before any network I/O, with a
   `*ValidationError` of kind `ValidationPayloadTooLarge`. `RecordIndex` is the
   0-based index of the first record that takes the body over the limit.
@@ -514,7 +569,7 @@ See [`examples/json/unary`](examples/json/unary/main.go) for a complete program.
 
 ```
 purego/
-├── zerobus/              PUBLIC API: SDK, Stream, UnaryClient, options, errors
+├── zerobus/              PUBLIC API: SDK, Stream, ArrowStream, UnaryClient, options, errors
 └── internal/
     ├── stream/           generic ingestion core (buffer, watermark, supervisor)
     ├── transport/        gRPC connection, TLS, EphemeralStream handshake, InsertRecords call

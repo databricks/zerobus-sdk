@@ -63,6 +63,11 @@ func NewStaticHeadersProvider(headers map[string]string) HeadersProvider {
 	return auth.NewStaticHeadersProvider(headers)
 }
 
+// ownedStream is a stream that the SDK must terminate on Close.
+type ownedStream interface {
+	terminate() error
+}
+
 // SDK creates streams and unary clients and owns their connection state.
 type SDK struct {
 	zerobusEndpoint     string
@@ -89,7 +94,7 @@ type SDK struct {
 	closeCtx    context.Context
 	signalClose context.CancelFunc
 	// Open streams owned by this SDK.
-	streams map[*Stream]struct{}
+	streams map[ownedStream]struct{}
 }
 
 const defaultDynamicSchemaFetchTimeout = 10 * time.Second
@@ -109,7 +114,7 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 		tokenCache:                auth.NewSharedTokenCache(),
 		httpClient:                cfg.httpClient,
 		dynamicSchemaFetchTimeout: fetchTimeout,
-		streams:                   make(map[*Stream]struct{}),
+		streams:                   make(map[ownedStream]struct{}),
 		closeCtx:                  closeCtx,
 		signalClose:               signalClose,
 	}
@@ -181,8 +186,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 
 // Close terminates open streams and releases their connections, including the
 // one shared by unary clients.
-// It is idempotent. After Close, CreateStream, NewUnaryClient and IngestRecords
-// with a non-empty batch fail, and an IngestRecords call in flight returns
+// It is idempotent. After Close, CreateStream, CreateArrowStream,
+// CreateArrowStreamWithProvider, NewUnaryClient and IngestRecords with a
+// non-empty batch fail, and an IngestRecords call in flight returns
 // without a retry. Close does not wait for such a call, so its headers
 // provider can still run briefly after Close returns.
 func (s *SDK) Close() error {
@@ -193,7 +199,7 @@ func (s *SDK) Close() error {
 	}
 	s.closed = true
 	s.signalClose()
-	open := make([]*Stream, 0, len(s.streams))
+	open := make([]ownedStream, 0, len(s.streams))
 	for st := range s.streams {
 		open = append(open, st)
 	}
@@ -415,6 +421,9 @@ func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
 
 // validateStreamArgs fails fast on invalid stream arguments.
 func validateStreamArgs(tableName string, sc streamConfig) error {
+	if sc.arrowCompressionSet {
+		return fmt.Errorf("WithArrowCompression is only supported for Arrow streams")
+	}
 	if strings.TrimSpace(tableName) == "" {
 		return fmt.Errorf("table name is required")
 	}
@@ -560,7 +569,7 @@ func isProducerIDByte(b byte) bool {
 }
 
 // forget removes a closed stream from the SDK registry.
-func (s *SDK) forget(st *Stream) {
+func (s *SDK) forget(st ownedStream) {
 	s.mu.Lock()
 	delete(s.streams, st)
 	s.mu.Unlock()
