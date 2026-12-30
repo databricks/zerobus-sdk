@@ -2338,6 +2338,8 @@ fn async_flush_and_close_cover_capacity_blocked_ingest() {
                 sink_bool(value, &result, done.user_data());
                 take_message(&mut result);
             });
+        }
+        if operation != 0 {
             // The close waits for the write lock behind the blocked ingest.
             wait_until("close waits for the mux", || {
                 zerobus_multiplexed_stream_is_closed(f.mux)
