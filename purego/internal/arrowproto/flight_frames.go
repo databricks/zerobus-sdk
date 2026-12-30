@@ -10,6 +10,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -224,6 +225,7 @@ type chunkSearch struct {
 	priorRows int64
 	maxBytes  int
 	target    int
+	hard      int
 }
 
 func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, error) {
@@ -255,7 +257,7 @@ func (p *Protocol) planChunks(
 	if batch == nil || batch.NumRows() <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: Flight chunk input must contain at least one row")
 	}
-	search := chunkSearch{target: p.flightTarget, priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader))}
+	search := chunkSearch{target: p.flightTarget, hard: p.maxPayloadBytes, priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader), p.flightTarget)}
 	chunks := make([]int64, 0, 1)
 	for rowStart := int64(0); rowStart < batch.NumRows(); {
 		rowCount, err := p.findChunkRows(batch, rowStart, &search)
@@ -268,9 +270,9 @@ func (p *Protocol) planChunks(
 	return chunks, search.maxBytes, nil
 }
 
-func initialChunkRows(rows int64, canonicalBytes, schemaBytes int) int64 {
+func initialChunkRows(rows int64, canonicalBytes, schemaBytes, target int) int64 {
 	batchBytes := max(canonicalBytes-schemaBytes, 1)
-	return min(rows, max(1, int64(float64(rows)*float64(TargetFlightDataBytes)/float64(batchBytes))))
+	return min(rows, max(1, int64(float64(rows)*float64(target)/float64(batchBytes))))
 }
 
 func (p *Protocol) findChunkRows(
@@ -308,6 +310,9 @@ func searchChunkRows(
 		size, err := measure(candidate)
 		if err != nil {
 			return 0, err
+		}
+		if candidate == 1 && search.hard > 0 && size > search.hard {
+			return 0, fmt.Errorf("%w: %d bytes exceeds MaxPayloadBytes=%d", stream.ErrPayloadTooLarge, size, search.hard)
 		}
 		if size <= target || candidate == 1 {
 			bestFit = max(bestFit, candidate)

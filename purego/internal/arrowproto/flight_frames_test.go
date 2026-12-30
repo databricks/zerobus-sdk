@@ -75,7 +75,7 @@ func TestFlightInitialChunkUsesCanonicalBatchSize(t *testing.T) {
 	for _, tc := range []struct{ batch, schema, want int }{
 		{64 << 20, 1 << 20, 1_562}, {1 << 20, 3 << 20, 50_000},
 	} {
-		got := initialChunkRows(50_000, tc.batch+tc.schema, tc.schema)
+		got := initialChunkRows(50_000, tc.batch+tc.schema, tc.schema, TargetFlightDataBytes)
 		if got != int64(tc.want) {
 			t.Fatalf("batch=%d schema=%d rows=%d want=%d", tc.batch, tc.schema, got, tc.want)
 		}
