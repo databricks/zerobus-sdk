@@ -819,7 +819,8 @@ impl NowaitInput {
 /// detached task, which drops its error. An empty batch does nothing, even on a
 /// closed stream. While `close()` holds or waits for the stream lock, the call
 /// cannot read the stream, so the task checks the input after the lock is free,
-/// as before.
+/// as before. Otherwise the task keeps the read lock taken at the call, so a
+/// `close()` that starts after the call waits for the enqueue.
 pub(crate) fn ingest_nowait(
     runtime: &tokio::runtime::Handle,
     stream: &Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusStream>>,
@@ -830,22 +831,25 @@ pub(crate) fn ingest_nowait(
     if matches!(&input, NowaitInput::Records(records) if records.is_empty()) {
         return Ok(());
     }
-    // `Ok` holds the checked batch; `Err` the input that the task must check.
-    let work = match stream.try_read() {
-        Ok(guard) => Ok(input.prepare(&guard).map_err(map_error)?),
-        Err(_) => Err(input),
-    };
-    let stream = stream.clone();
-    runtime.spawn(async move {
-        let guard = stream.read().await;
-        let batch = match work {
-            Ok(batch) => batch,
-            Err(input) => match input.prepare(&guard) {
-                Ok(batch) => batch,
-                Err(_) => return,
-            },
-        };
-        let _ = enqueue_prepared_grpc_batch(&guard, batch).await;
-    });
+    match Arc::clone(stream).try_read_owned() {
+        Ok(guard) => {
+            // One lock per call: the task enqueues under the guard taken here, so a later
+            // `close()` waits for this enqueue.
+            let batch = input.prepare(&guard).map_err(map_error)?;
+            runtime.spawn(async move {
+                let _ = enqueue_prepared_grpc_batch(&guard, batch).await;
+            });
+        }
+        Err(_) => {
+            let stream = Arc::clone(stream);
+            runtime.spawn(async move {
+                let guard = stream.read_owned().await;
+                let Ok(batch) = input.prepare(&guard) else {
+                    return;
+                };
+                let _ = enqueue_prepared_grpc_batch(&guard, batch).await;
+            });
+        }
+    }
     Ok(())
 }
