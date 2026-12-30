@@ -1408,7 +1408,9 @@ A rejection for a bad record or a batch over the payload limit comes before anyt
 sent, so nothing was written. For a bad record, the message names its 0-based index. For a
 batch over `maxIngestPayloadBytes`, the message names the 0-based index where the running
 size of the whole request went over the limit, and the size up to it: split the batch and
-resend all of it, not only the records from that index on. After the request was sent (for
+resend all of it, not only the records from that index on. Records after that index are not
+checked, so a part of the split batch can still reject for a bad record. After the request
+was sent (for
 example a timeout or an unavailable server), it is unknown whether the batch was written.
 
 ---

@@ -785,6 +785,26 @@ describe('Avro encoding', () => {
         assert.ok(Buffer.isBuffer(buf) && buf.length > 0);
     });
 
+    it('stops encoding a batch at the first record over the stream payload limit', () => {
+        const enc = new AvroEncoder(schema);
+        let encodes = 0;
+        const encodeOne = enc.encode.bind(enc);
+        enc.encode = (payload: unknown) => { encodes += 1; return encodeOne(payload); };
+        // Each record is 1 + 4 + 1,048,576 = 1,048,581 bytes. The limit is 10,420,224
+        // bytes, so record 9 takes the batch over it and records 10-19 are not encoded.
+        const record = { id: 1n, name: 'x'.repeat(1024 * 1024) };
+        const encoded = enc.encodeBatch(Array.from({ length: 20 }, () => record));
+        assert.strictEqual(encoded[0].length, 1048581);
+        assert.strictEqual(encoded.length, 10);
+        assert.strictEqual(encodes, 10);
+    });
+
+    it('encodes a whole batch within the stream payload limit', () => {
+        const enc = new AvroEncoder(schema);
+        const encoded = enc.encodeBatch([{ id: 1n, name: 'a' }, Buffer.from([1, 2]), { id: 2n, name: 'b' }]);
+        assert.strictEqual(encoded.length, 3);
+    });
+
     it('passes a pre-encoded Buffer through unchanged', () => {
         const enc = new AvroEncoder(schema);
         const pre = Buffer.from([1, 2, 3]);
@@ -2562,6 +2582,37 @@ describe('Unary client', () => {
                 'Failed to ingest records: Invalid argument: Ingest payload too large: 39 bytes (the records joined into a JSON array) after record 1 exceeds the configured limit of 30 bytes.'
             );
             assert.strictEqual(conversions, 2);
+        });
+
+        it('converts a record that brings the batch exactly to the limit', async () => {
+            const client = await newSdk().createUnaryClient(TABLE, oauth, {
+                recovery: false,
+                maxIngestPayloadBytes: 39,
+            });
+            let conversions = 0;
+            const record = { toJSON: () => { conversions += 1; return { a: 'xxxxxxxxxx' }; } };
+            // The body is 39 bytes after record 1, equal to the limit, so record 2 is
+            // converted too and takes it to 39 + 1 + 18 = 58 bytes.
+            const records = [record, record, record, Buffer.from('{}'), record];
+            const err = await rejectionOf(() => client.ingestRecords(records as any));
+            assert.strictEqual(
+                err.message,
+                'Failed to ingest records: Invalid argument: Ingest payload too large: 58 bytes (the records joined into a JSON array) after record 2 exceeds the configured limit of 39 bytes.'
+            );
+            assert.strictEqual(conversions, 3);
+        });
+
+        it('counts the brackets of the JSON array against the limit', async () => {
+            const client = await newSdk().createUnaryClient(TABLE, oauth, {
+                recovery: false,
+                maxIngestPayloadBytes: 8,
+            });
+            let conversions = 0;
+            const poison = { toJSON: () => { conversions += 1; throw new Error('not reached'); } };
+            // '{"a":1}' is 7 bytes; with the brackets the body is 9 bytes after record 0.
+            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}', poison] as any));
+            assert.match(err.message, /Ingest payload too large: 9 bytes .* after record 0 exceeds the configured limit of 8 bytes/);
+            assert.strictEqual(conversions, 0);
         });
 
         it('rejects on an unreachable server without retrying, as retryable', { timeout: 10_000 }, async () => {

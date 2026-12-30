@@ -7,6 +7,12 @@ import { ZerobusSdk as WrappedZerobusSdk } from '../wrapper';
 import type { ZerobusSdkError } from '../wrapper';
 
 describe('Native ingest errors', () => {
+    it('keeps the Avro batch limit equal to the core default', () => {
+        const native = require('../index');
+        assert.strictEqual(typeof native.testingDefaultMaxIngestPayloadBytes, 'function', 'native ingest tests require a testing build');
+        assert.strictEqual(require('../avro').MAX_INGEST_PAYLOAD_BYTES, native.testingDefaultMaxIngestPayloadBytes());
+    });
+
     it('carries core retryability on all ingest methods', { timeout: 15_000 }, async () => {
         assert.strictEqual(typeof require('../index').testingBuild, 'function', 'native ingest tests require a testing build');
         const server = http2.createServer();

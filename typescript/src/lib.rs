@@ -491,6 +491,8 @@ fn encoded_record_len(record: &RustRecordPayload) -> usize {
 
 /// Converts the records of a stream batch call; see [`convert_batch`]. Streams
 /// have no `maxIngestPayloadBytes` option, so the limit is the core's default.
+/// If streams get that option, pass the stream's own limit here and in
+/// `avro.js`, or a batch is cut below the limit and the rest is not sent.
 fn convert_stream_batch(
     env: &Env,
     records: Vec<Unknown>,
@@ -2917,6 +2919,14 @@ impl ZerobusSdk {
             schema: stream.schema.clone(),
         })
     }
+}
+
+/// TESTING ONLY: the core's default stream payload limit, so a test can check the
+/// copy in `avro.js` (`MAX_INGEST_PAYLOAD_BYTES`) against it.
+#[cfg(feature = "testing")]
+#[napi]
+pub fn testing_default_max_ingest_payload_bytes() -> u32 {
+    stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES as u32
 }
 
 /// Marker exported only by the `testing` build. The conformance harness checks for it at startup

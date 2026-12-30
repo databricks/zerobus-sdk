@@ -15,6 +15,11 @@
 // conversion` (e.g. a `'YYYY-MM-DD'` string on `["string", {int, date}]`); pass a pre-encoded
 // datum for the non-logical branch.
 
+// The Rust core's default payload limit for a stream batch, in bytes
+// (`stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES`). TypeScript streams have no
+// option to change it. A test against the testing build checks that the two match.
+const MAX_INGEST_PAYLOAD_BYTES = 10420224;
+
 let _avsc = null;
 function requireAvsc() {
   if (_avsc === null) {
@@ -207,9 +212,20 @@ class AvroEncoder {
     }
     return this._avroType().toBuffer(payload);
   }
+  // Encodes the records in order, and stops after the first record that takes the
+  // batch over the stream payload limit. The native call then rejects the batch at
+  // that record, so the records after it are never encoded.
   encodeBatch(payloads) {
     if (!Array.isArray(payloads)) throw new TypeError('payloads must be an array of records');
-    return payloads.map((p) => this.encode(p));
+    const encoded = [];
+    let total = 0;
+    for (const p of payloads) {
+      const buf = this.encode(p);
+      encoded.push(buf);
+      total += buf.length;
+      if (total > MAX_INGEST_PAYLOAD_BYTES) break;
+    }
+    return encoded;
   }
 }
 
@@ -217,4 +233,4 @@ function makeEncoder(schemaJson) {
   return schemaJson ? new AvroEncoder(schemaJson) : null;
 }
 
-module.exports = { AvroEncoder, makeEncoder };
+module.exports = { AvroEncoder, makeEncoder, MAX_INGEST_PAYLOAD_BYTES };
