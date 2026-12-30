@@ -683,9 +683,9 @@ func TestDictionaryTypedExpansionUsesSelectedNestedEntries(t *testing.T) {
 	shortColumn := newDictionaryColumn(arrow.PrimitiveTypes.Int32, values, shortIndices)
 	defer shortColumn.Release()
 	calls = 0
-	_ = dictionaryTypedExpansionWithSizer(shortColumn.Data(), sizer)
-	if calls != 14 {
-		t.Fatalf("entries > rows: got %d entry walks, want 14", calls)
+	shortWant := saturatingSum(saturatingProduct(4, selected), saturatingProduct(bufferEntryCount(values.Data()), 32))
+	if got := dictionaryTypedExpansionWithSizer(shortColumn.Data(), sizer); got != shortWant || calls != 14 {
+		t.Fatalf("entries > rows: expansion = %d, entry walks = %d, want %d and 14 walks", got, calls, shortWant)
 	}
 	if got >= saturatingProduct(rows, largest) {
 		t.Fatalf("expansion %d did not beat largest-entry bound %d", got, rows*largest)

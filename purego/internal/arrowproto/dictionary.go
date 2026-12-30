@@ -283,34 +283,10 @@ func dictionaryEntryBytes(data arrow.ArrayData, window rowWindow, seen map[*memo
 	total = max(total, saturatingSum(minimum, validity))
 	for _, child := range data.Children() {
 		if !absentArrayData(child) {
-			childRows := childWindow(data, window, child)
-			if data.DataType().ID() == arrow.EXTENSION {
-				childRows = extensionChildWindow(data, typ, window, child)
-			}
-			total = saturatingSum(total, dictionaryEntryBytes(child, childRows, seen))
+			total = saturatingSum(total, dictionaryEntryBytes(child, childWindow(data, window, child), seen))
 		}
 	}
 	return total
-}
-
-func extensionChildWindow(data arrow.ArrayData, typ arrow.DataType, window rowWindow, child arrow.ArrayData) rowWindow {
-	base := int64(child.Offset())
-	switch storage := typ.(type) {
-	case *arrow.StructType:
-		return rowWindow{offset: base + window.offset, length: window.length}
-	case *arrow.ListType, *arrow.MapType:
-		if first, last, ok := offsetRange(data, window, false); ok {
-			return rowWindow{offset: base + first, length: last - first}
-		}
-	case *arrow.LargeListType:
-		if first, last, ok := offsetRange(data, window, true); ok {
-			return rowWindow{offset: base + first, length: last - first}
-		}
-	case *arrow.FixedSizeListType:
-		width := int64(storage.Len())
-		return rowWindow{offset: saturatingSum(base, saturatingProduct(window.offset, width)), length: saturatingProduct(window.length, width)}
-	}
-	return windowOf(child)
 }
 
 func saturatingSum(a, b int64) int64 {

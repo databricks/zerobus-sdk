@@ -618,7 +618,11 @@ func childWindow(
 	child arrow.ArrayData,
 ) rowWindow {
 	base := int64(child.Offset())
-	switch dataType := parent.DataType().(type) {
+	parentType := parent.DataType()
+	for parentType.ID() == arrow.EXTENSION {
+		parentType = parentType.(arrow.ExtensionType).StorageType()
+	}
+	switch dataType := parentType.(type) {
 	case *arrow.StructType:
 		return rowWindow{offset: base + window.offset, length: window.length}
 	case *arrow.ListType, *arrow.MapType:
