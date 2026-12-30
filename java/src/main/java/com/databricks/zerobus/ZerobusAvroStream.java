@@ -132,15 +132,21 @@ public class ZerobusAvroStream extends BaseZerobusStream {
   /**
    * Ingests a batch of Avro records, encoding each against the writer schema.
    *
+   * <p>A batch holds at most 10 MiB - 64 KiB of encoded records. The {@code Iterable} is read only
+   * up to and including the first record that takes the batch over that limit. Then nothing is
+   * ingested, and the call throws a {@link NonRetriableException} whose message names the index of
+   * that record.
+   *
    * @param records the records to ingest
    * @return the batch offset ID, or empty if there are no records
-   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause, or the
+   *     batch is over the payload limit
    * @throws ZerobusException if a record cannot be encoded or the stream is not in a valid state
    */
   public Optional<Long> ingestRecordsOffset(Iterable<? extends GenericRecord> records)
       throws ZerobusException {
     ensureOpen();
-    return ingestEncoded(encoder().encodeBatch(records, BatchPayloads.MAX_INGEST_PAYLOAD_BYTES));
+    return ingestEncodedBatch(records, encoder()::encode);
   }
 
   /**

@@ -15,12 +15,21 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import org.apache.avro.Schema;
+import org.apache.avro.generic.GenericData;
+import org.apache.avro.generic.GenericRecord;
 import org.junit.jupiter.api.Test;
 
 /** Tests that the {@code Iterable} batch overloads stop reading at the payload limit. */
 class BatchPayloadsTest {
 
   private static final int MIB = 1024 * 1024;
+
+  /**
+   * Reads allowed from an endless {@code Iterable}. Each test record is at least 1 MiB, so the
+   * limit is passed well before this; a regression fails here instead of running out of memory.
+   */
+  private static final int READ_BUDGET = 64;
 
   /** An endless {@code Iterable} that counts how many records were read from it. */
   private static <T> Iterable<T> endless(Supplier<T> next, AtomicInteger reads) {
@@ -33,10 +42,30 @@ class BatchPayloadsTest {
 
           @Override
           public T next() {
-            reads.incrementAndGet();
+            if (reads.incrementAndGet() > READ_BUDGET) {
+              throw new AssertionError("read past the payload limit");
+            }
             return next.get();
           }
         };
+  }
+
+  /**
+   * A stream check that passes until the first record is read, then fails as on a closed stream.
+   * Overloads that check the stream before they read get past that first check, so every overload
+   * reads its {@code Iterable}, and the check in {@code ingestEncoded} then fails the call without
+   * a native ingest.
+   */
+  private static void closedOnceRead(AtomicInteger reads) throws ZerobusException {
+    if (reads.get() > 0) {
+      throw new NonRetriableException("Stream is closed");
+    }
+  }
+
+  private static String jsonOf(int length) {
+    char[] chars = new char[length];
+    Arrays.fill(chars, 'x');
+    return new String(chars);
   }
 
   private static byte[] bytes(int length) {
@@ -112,18 +141,35 @@ class BatchPayloadsTest {
         NativeTestHelper.nativeTestMaxIngestPayloadBytes(), BatchPayloads.MAX_INGEST_PAYLOAD_BYTES);
   }
 
-  // A closed stream fails in the core's stream check, after the batch is encoded. Before, an
-  // endless Iterable never got there.
+  // Each overload must stop reading at the limit. The stream is closed (handle 0), so the call
+  // fails in the Java stream check after the batch is encoded. Before, an endless Iterable never
+  // got there.
 
   @Test
   void jsonStringsOverloadStopsReadingEndlessIterable() throws Exception {
     assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     AtomicInteger reads = new AtomicInteger();
-    char[] chars = new char[MIB];
-    Arrays.fill(chars, 'x');
-    String record = new String(chars);
+    String record = jsonOf(MIB);
     try (ZerobusJsonStream stream = new ZerobusJsonStream(0L, "table", null, "id", "secret")) {
       assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
+    }
+    assertEquals(recordsToPassLimit(MIB), reads.get());
+  }
+
+  @Test
+  void jsonSerializerOverloadStopsReadingEndlessIterable() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+    AtomicInteger reads = new AtomicInteger();
+    String record = jsonOf(MIB);
+    try (ZerobusJsonStream stream =
+        new ZerobusJsonStream(0L, "table", null, "id", "secret") {
+          @Override
+          protected void ensureOpen() throws ZerobusException {
+            closedOnceRead(reads);
+          }
+        }) {
+      assertClosed(
+          () -> stream.ingestRecordsOffset(endless(() -> new Object(), reads), obj -> record));
     }
     assertEquals(recordsToPassLimit(MIB), reads.get());
   }
@@ -136,6 +182,80 @@ class BatchPayloadsTest {
     int encoded = record.getSerializedSize();
     try (ZerobusProtoStream stream =
         new ZerobusProtoStream(0L, "table", null, new byte[0], "id", "secret")) {
+      assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
+    }
+    assertEquals(recordsToPassLimit(encoded), reads.get());
+  }
+
+  @Test
+  void avroOverloadStopsReadingEndlessIterable() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+    AtomicInteger reads = new AtomicInteger();
+    String schemaJson =
+        "{\"type\": \"record\", \"name\": \"r\", \"fields\": [{\"name\": \"s\", \"type\": \"string\"}]}";
+    GenericRecord record = new GenericData.Record(new Schema.Parser().parse(schemaJson));
+    record.put("s", jsonOf(MIB));
+    int encoded = new AvroEncoder(schemaJson).encode(record).length;
+    try (ZerobusAvroStream stream =
+        new ZerobusAvroStream(0L, "table", null, schemaJson, "id", "secret", null) {
+          @Override
+          protected void ensureOpen() throws ZerobusException {
+            closedOnceRead(reads);
+          }
+        }) {
+      assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
+    }
+    assertEquals(recordsToPassLimit(encoded), reads.get());
+  }
+
+  @Test
+  void persistentJsonStringsOverloadStopsReadingEndlessIterable() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+    AtomicInteger reads = new AtomicInteger();
+    String record = jsonOf(MIB);
+    try (ZerobusPersistentJsonStream stream =
+        new ZerobusPersistentJsonStream(0L, "table", null) {
+          @Override
+          protected void ensureOpen() throws ZerobusException {
+            closedOnceRead(reads);
+          }
+        }) {
+      assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
+    }
+    assertEquals(recordsToPassLimit(MIB), reads.get());
+  }
+
+  @Test
+  void persistentJsonSerializerOverloadStopsReadingEndlessIterable() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+    AtomicInteger reads = new AtomicInteger();
+    String record = jsonOf(MIB);
+    try (ZerobusPersistentJsonStream stream =
+        new ZerobusPersistentJsonStream(0L, "table", null) {
+          @Override
+          protected void ensureOpen() throws ZerobusException {
+            closedOnceRead(reads);
+          }
+        }) {
+      assertClosed(
+          () -> stream.ingestRecordsOffset(endless(() -> new Object(), reads), obj -> record));
+    }
+    assertEquals(recordsToPassLimit(MIB), reads.get());
+  }
+
+  @Test
+  void persistentProtoOverloadStopsReadingEndlessIterable() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+    AtomicInteger reads = new AtomicInteger();
+    BytesValue record = BytesValue.of(ByteString.copyFrom(bytes(MIB)));
+    int encoded = record.getSerializedSize();
+    try (ZerobusPersistentProtoStream stream =
+        new ZerobusPersistentProtoStream(0L, "table", null) {
+          @Override
+          protected void ensureOpen() throws ZerobusException {
+            closedOnceRead(reads);
+          }
+        }) {
       assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
     }
     assertEquals(recordsToPassLimit(encoded), reads.get());

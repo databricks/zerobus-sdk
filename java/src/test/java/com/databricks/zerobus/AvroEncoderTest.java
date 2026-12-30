@@ -108,13 +108,13 @@ class AvroEncoderTest {
   }
 
   @Test
-  void encodeBatchEncodesEachRecordDistinctly() throws Exception {
+  void batchEncodesEachRecordDistinctly() throws Exception {
     Schema schema = new Schema.Parser().parse(SCHEMA_JSON);
     List<byte[]> datums =
-        new AvroEncoder(SCHEMA_JSON)
-            .encodeBatch(
-                Arrays.asList(sampleRecord(schema, 1L, "alice"), sampleRecord(schema, 2L, "bob")),
-                Long.MAX_VALUE);
+        BatchPayloads.encode(
+            Arrays.asList(sampleRecord(schema, 1L, "alice"), sampleRecord(schema, 2L, "bob")),
+            new AvroEncoder(SCHEMA_JSON)::encode,
+            Long.MAX_VALUE);
     assertEquals(2, datums.size());
     GenericRecord first = decode(schema, datums.get(0));
     GenericRecord second = decode(schema, datums.get(1));
