@@ -99,7 +99,10 @@ key in one file.
 
 After `New`, the SDK reads file options again for each new TLS connection. Later
 connections use the latest contents, for gRPC and for SDK-managed HTTP. A
-missing or bad file then fails each new connection until it is fixed. For gRPC,
+missing or bad file then fails each new connection until it is fixed. Through
+an HTTP proxy, an OAuth or Unity Catalog request reads the client identity
+files only when the server asks for a client certificate, so a bad identity
+file fails only then. For gRPC,
 stream creation and recovery retry that failure, because grpc-go reports it as
 `Unavailable`. An OAuth or Unity Catalog request fails with a non-retryable
 error. Use absolute paths: a relative path is resolved again for each

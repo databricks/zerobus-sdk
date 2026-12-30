@@ -210,7 +210,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 // It is idempotent. After Close, CreateStream, NewUnaryClient and IngestRecords
 // with a non-empty batch fail, and an IngestRecords call in flight returns
 // without a retry. Close does not wait for such a call, so its headers
-// provider can still run briefly after Close returns.
+// provider can still run briefly after Close returns. A
+// FetchProtoDescriptorFromUC call in flight is canceled and returns a
+// non-retryable "SDK is closed" error.
 func (s *SDK) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -327,6 +329,13 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 		fetchCtx, tableName, clientID, clientSecret,
 	)
 	if err != nil {
+		if s.closeCtx.Err() != nil {
+			return nil, &Error{
+				Op:        "FetchProtoDescriptorFromUC",
+				cause:     fmt.Errorf("SDK is closed (last attempt: %w)", err),
+				retryable: false,
+			}
+		}
 		return nil, &Error{
 			Op:        "FetchProtoDescriptorFromUC",
 			cause:     err,

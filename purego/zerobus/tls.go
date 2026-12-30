@@ -167,8 +167,10 @@ func (m managedTLS) currentRoots() (*x509.CertPool, error) {
 
 // clientConfig returns the settings for one gRPC or direct HTTP handshake. It
 // loads the client identity before the handshake, so a missing or invalid file
-// fails even when the server does not request a client certificate. It has no
-// server name: the caller sets it, so crypto/tls checks the name it dialed.
+// fails even when the server does not request a client certificate. It sends
+// that identity whenever the server asks for one, also when the server's CA
+// list does not name the issuer of the leaf. It has no server name: the caller
+// sets it, so crypto/tls checks the name it dialed.
 func (m managedTLS) clientConfig() (*tls.Config, error) {
 	roots, err := m.currentRoots()
 	if err != nil {
@@ -180,7 +182,9 @@ func (m managedTLS) clientConfig() (*tls.Config, error) {
 		if err != nil {
 			return nil, err
 		}
-		cfg.Certificates = []tls.Certificate{cert}
+		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return &cert, nil
+		}
 	}
 	return cfg, nil
 }
@@ -329,7 +333,9 @@ func newHTTPClient(m managedTLS) *http.Client {
 // parseCertificates returns every CERTIFICATE block in data. Text outside PEM
 // blocks and blocks of other types, such as a private key, are skipped, so a
 // bundle or a combined certificate and key file is accepted. It fails when
-// data holds no certificate, or a certificate that does not parse.
+// data holds no certificate, a certificate that does not parse, or a
+// CERTIFICATE block that does not decode, such as one with bad base64 or with
+// no END line.
 func parseCertificates(data []byte, option string) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	for rest := data; ; {
@@ -349,6 +355,9 @@ func parseCertificates(data []byte, option string) ([]*x509.Certificate, error) 
 	}
 	if len(certs) == 0 {
 		return nil, fmt.Errorf("%s: invalid PEM certificate: no CERTIFICATE block", option)
+	}
+	if begun := bytes.Count(data, []byte("-----BEGIN CERTIFICATE-----")); len(certs) < begun {
+		return nil, fmt.Errorf("%s: invalid PEM certificate: %d of %d CERTIFICATE blocks do not decode", option, begun-len(certs), begun)
 	}
 	return certs, nil
 }

@@ -42,6 +42,19 @@ type testCredential struct {
 
 func newTestCA(t *testing.T, name string) testCA {
 	t.Helper()
+	return signTestCA(t, name, nil)
+}
+
+// issueCA returns an intermediate CA signed by ca.
+func (ca testCA) issueCA(t *testing.T, name string) testCA {
+	t.Helper()
+	return signTestCA(t, name, &ca)
+}
+
+// signTestCA returns a CA signed by parent, or a self-signed CA if parent is
+// nil.
+func signTestCA(t *testing.T, name string, parent *testCA) testCA {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +72,11 @@ func newTestCA(t *testing.T, name string) testCA {
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	signer, signerKey := template, key
+	if parent != nil {
+		signer, signerKey = parent.cert, parent.key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, signer, &key.PublicKey, signerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -635,6 +652,50 @@ func TestTLSClientIdentityFileIsLoadedBeforeHTTPHandshake(t *testing.T) {
 	}
 }
 
+// TestTLSClientIdentityIsSentWhenServerCAListOmitsItsIssuer pins that the
+// identity is sent on a direct connection even when the server's CA list names
+// only the root and the leaf is issued by an intermediate that the identity
+// does not include.
+func TestTLSClientIdentityIsSentWhenServerCAListOmitsItsIssuer(t *testing.T) {
+	root := newTestCA(t, "root-ca")
+	serverCert := root.issue(t, "workspace", true)
+	clientCert := root.issueCA(t, "intermediate-ca").issue(t, "client", false)
+	seenClient := make(chan string, 2)
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenClient <- r.TLS.PeerCertificates[0].Subject.CommonName
+		switch r.URL.Path {
+		case "/oidc/v1/token":
+			_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+		case "/api/2.1/unity-catalog/tables/catalog.schema.table":
+			_, _ = w.Write([]byte(`{"name":"table","catalog_name":"catalog","schema_name":"schema","columns":[{"name":"id","type_name":"LONG","position":0}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	httpServer.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCert.cert},
+		ClientAuth:   tls.RequireAnyClientCert,
+		ClientCAs:    rootsFor(t, root),
+	}
+	httpServer.StartTLS()
+	defer httpServer.Close()
+
+	sdk, err := zerobus.New("https://localhost:443", httpServer.URL,
+		zerobus.WithCACertificatePEM(root.certPEM),
+		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	if _, err := sdk.FetchProtoDescriptorFromUC(context.Background(), "catalog.schema.table", "client-id", "client-secret"); err != nil {
+		t.Fatalf("FetchProtoDescriptorFromUC: %v", err)
+	}
+	if got := receiveWithin(t, seenClient); got != "client" {
+		t.Fatalf("client certificate = %q, want client", got)
+	}
+}
+
 func TestWithHTTPClientKeepsItsTLSSettings(t *testing.T) {
 	ca := newTestCA(t, "test-ca")
 	serverCert := ca.issue(t, "server", true)
@@ -792,8 +853,9 @@ func TestCloseCancelsInFlightUnityCatalogRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	receiveWithin(t, schemaCanceled)
-	if err := receiveWithin(t, fetchDone); err == nil {
-		t.Fatal("FetchProtoDescriptorFromUC succeeded after SDK.Close")
+	err = receiveWithin(t, fetchDone)
+	if err == nil || !strings.Contains(err.Error(), "SDK is closed") || zerobus.Retryable(err) {
+		t.Fatalf("FetchProtoDescriptorFromUC error = %v, want non-retryable SDK is closed", err)
 	}
 }
 
@@ -805,6 +867,8 @@ func TestNewRejectsInvalidTLSOptions(t *testing.T) {
 	largePath := filepath.Join(t.TempDir(), "large.pem")
 	writeTLSFile(t, largePath, make([]byte, (1<<20)+1))
 	directoryPath := t.TempDir()
+	badBase64 := append(append([]byte(nil), ca.certPEM...), "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"...)
+	cutOff := append(append([]byte(nil), first.certPEM...), first.certPEM[:len(first.certPEM)/2]...)
 	cases := []struct {
 		name string
 		opt  zerobus.Option
@@ -814,6 +878,8 @@ func TestNewRejectsInvalidTLSOptions(t *testing.T) {
 		{name: "missing CA file", opt: zerobus.WithCACertificateFile(missingPath), want: "WithCACertificateFile: cannot read file " + fmt.Sprintf("%q", missingPath)},
 		{name: "oversized CA file", opt: zerobus.WithCACertificateFile(largePath), want: "WithCACertificateFile: file " + fmt.Sprintf("%q", largePath) + " is larger than 1 MiB"},
 		{name: "CA path is a directory", opt: zerobus.WithCACertificateFile(directoryPath), want: "WithCACertificateFile: file " + fmt.Sprintf("%q", directoryPath) + " is not a regular file"},
+		{name: "CA PEM block with bad base64", opt: zerobus.WithCACertificatePEM(badBase64), want: "WithCACertificatePEM: invalid PEM certificate: 1 of 2 CERTIFICATE blocks do not decode"},
+		{name: "client PEM with cut-off last block", opt: zerobus.WithClientIdentityPEM(cutOff, first.keyPEM), want: "WithClientIdentityPEM: invalid PEM certificate: 1 of 2 CERTIFICATE blocks do not decode"},
 		{name: "mismatched client key", opt: zerobus.WithClientIdentityPEM(first.certPEM, second.keyPEM), want: "WithClientIdentityPEM: invalid client certificate or key: tls: private key does not match public key"},
 	}
 	for _, tc := range cases {

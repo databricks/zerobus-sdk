@@ -17,6 +17,8 @@
 - An invalid custom header key or value now fails stream creation and unary
   calls with a non-retryable error. Before, `Retryable` returned true and the
   SDK retried a header that can never be sent.
+- `SDK.Close` cancels a `FetchProtoDescriptorFromUC` call in flight, which then
+  returns a non-retryable "SDK is closed" error.
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
   next retry dials a new one. Previously every retry reused a connection that had
