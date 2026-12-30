@@ -678,23 +678,27 @@ func (p *Protocol) serializeIPC(
 	inputBytes int,
 	expandedBytes int64,
 ) ([]byte, error) {
-	// The larger of wire and declared buffer bytes bounds the body. Add two
-	// schema copies for IPC framing; admission slop covers allocator rounding.
-	capacity := int64(inputBytes)
-	if expandedBytes > capacity {
-		capacity = expandedBytes
-	}
-	schemaCapacity := p.admissionBaseBytes - admissionSlopBytes
-	capacity, err := addInt64Saturating(capacity, schemaCapacity)
-	if err != nil {
-		return nil, err
-	}
-	if uint64(capacity) > uint64(^uint(0)>>1) {
-		return nil, fmt.Errorf("arrow protocol: IPC output size exceeds platform limit")
-	}
-
 	var output bytes.Buffer
-	output.Grow(int(capacity))
+	// Pre-size only uncompressed output. The payload keeps the whole backing
+	// array, so a compressed output that was sized to the decoded bytes would be
+	// charged at its uncompressed size.
+	if p.compression == CompressionNone {
+		// The larger of wire and declared buffer bytes bounds the body. Add two
+		// schema copies for IPC framing; admission slop covers allocator rounding.
+		capacity := int64(inputBytes)
+		if expandedBytes > capacity {
+			capacity = expandedBytes
+		}
+		schemaCapacity := p.admissionBaseBytes - admissionSlopBytes
+		capacity, err := addInt64Saturating(capacity, schemaCapacity)
+		if err != nil {
+			return nil, err
+		}
+		if uint64(capacity) > uint64(^uint(0)>>1) {
+			return nil, fmt.Errorf("arrow protocol: IPC output size exceeds platform limit")
+		}
+		output.Grow(int(capacity))
+	}
 	return p.serializeInto(&output, batch)
 }
 

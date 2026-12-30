@@ -1065,6 +1065,46 @@ func TestCompressedIPCUnderAdmissionLimit(t *testing.T) {
 	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
+// TestCompressedIPCOutputBoundsRetainedSize pins that a compressed payload is
+// charged for its compressed bytes. The payload keeps the output's backing
+// array, so the output must not be pre-sized to the decoded size.
+func TestCompressedIPCOutputBoundsRetainedSize(t *testing.T) {
+	const (
+		rows       = 4_096
+		valueBytes = 2_048
+		valueTotal = int64(rows) * valueBytes
+	)
+	schema, record := binaryBatch(t, memory.DefaultAllocator, rows, valueBytes)
+	defer record.Release()
+	input := serializeRecordsWithOptions(
+		t,
+		schema,
+		[]ipc.Option{ipc.WithZstd()},
+		record,
+	)
+
+	protocol, err := New(schema, Options{Compression: CompressionZstd})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	estimate, err := protocol.EstimateIPCRetainedSize(input)
+	if err != nil {
+		t.Fatalf("EstimateIPCRetainedSize: %v", err)
+	}
+	payload, err := protocol.EncodeIPC(input)
+	if err != nil {
+		t.Fatalf("EncodeIPC: %v", err)
+	}
+	if got := payload.RetainedSize(); got > valueTotal/4 {
+		t.Fatalf("RetainedSize %d for %d decoded bytes, want under %d",
+			got, valueTotal, valueTotal/4)
+	}
+	if estimate < payload.RetainedSize() {
+		t.Fatalf("estimate %d under-reserves payload size %d", estimate, payload.RetainedSize())
+	}
+	assertPayloadMatchesRecord(t, protocol, payload, record)
+}
+
 func TestCompressedDictionaryIPCChargesDictionaryBatch(t *testing.T) {
 	const (
 		rows       = 4_096
