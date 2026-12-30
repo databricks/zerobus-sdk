@@ -28,8 +28,8 @@ const admissionSlopBytes = int64(64 * 1024)
 // overhead one custom metadata entry costs beyond its UTF-8 contents.
 const metadataEntryOverheadBytes = int64(32)
 
-// compressedBufferEntryBytes covers one buffer entry's compression framing: an
-// 8-byte size prefix and padding to 8 bytes. Unsized output can reach 2x length.
+// compressedBufferEntryBytes charges 16 bytes per compressed buffer entry for
+// its size prefix and padding. Unsized output can reach 2x the input length.
 const compressedBufferEntryBytes = int64(16)
 
 // uncompressedBufferEntryBytes covers one entry's padding and 16-byte metadata
@@ -106,6 +106,9 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 	if schema == nil {
 		return nil, fmt.Errorf("arrow protocol: schema is required")
 	}
+	if err := validateFlightSchemaTypes(schema); err != nil {
+		return nil, err
+	}
 	if _, err := compressionOption(options.Compression); err != nil {
 		return nil, err
 	}
@@ -146,7 +149,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: serialize RecordBatch: %w", err)
 	}
-	chunkRows, err := p.planChunks(batch)
+	chunkRows, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +180,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 			err,
 		))
 	}
-	chunkRows, err := p.planChunks(batch)
+	chunkRows, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -209,10 +212,10 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 }
 
 // EstimateRecordBatchRetainedSize returns a conservative pre-materialization
-// reservation: the batch sized from the rows it covers plus its custom
-// metadata, doubled to cover framing, compression, and buffer growth, plus the
-// per-payload schema base. The core admits on this value before encoding, so an
-// over-estimate rejects a batch that would have fit.
+// reservation. It charges the covered rows, custom metadata, and per-buffer
+// framing, then doubles that amount and adds the per-payload schema base. The
+// core admits on this value before encoding, so an over-estimate rejects a
+// batch that would have fit.
 func (p *Protocol) EstimateRecordBatchRetainedSize(
 	batch arrow.RecordBatch,
 ) (int64, error) {
@@ -277,7 +280,7 @@ func (p *Protocol) Slice(payload *Payload, acknowledgedPrefix uint64) (*Payload,
 		)
 	}
 
-	batch, err := p.decodeIPC(payload.ipcBytes)
+	batch, err := p.decodeCanonicalIPC(payload.ipcBytes)
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: decode payload for slicing: %w", err)
 	}
@@ -298,7 +301,7 @@ func (p *Protocol) Slice(payload *Payload, acknowledgedPrefix uint64) (*Payload,
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: serialize sliced suffix: %w", err)
 	}
-	chunkRows, err := p.planChunks(suffix)
+	chunkRows, err := p.planCanonicalChunks(serialized, suffix.NumRows())
 	if err != nil {
 		return nil, err
 	}
@@ -348,6 +351,41 @@ func exactSchemaEqual(left, right *arrow.Schema) bool {
 	return left != nil && right != nil &&
 		left.Equal(right) &&
 		left.Metadata().Equal(right.Metadata())
+}
+
+func validateFlightSchemaTypes(schema *arrow.Schema) error {
+	for _, field := range schema.Fields() {
+		if err := validateFlightDataType(field.Type, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateFlightDataType(dataType arrow.DataType, topLevel bool) error {
+	if dataType == nil {
+		return fmt.Errorf("arrow protocol: schema field type is required")
+	}
+	switch dataType.ID() {
+	case arrow.DICTIONARY:
+		return fmt.Errorf("arrow protocol: dictionary fields are not supported by Flight encoding")
+	case arrow.DENSE_UNION:
+		return fmt.Errorf("arrow protocol: dense union fields are not supported by Flight encoding")
+	case arrow.STRING_VIEW, arrow.BINARY_VIEW:
+		if !topLevel {
+			return fmt.Errorf("arrow protocol: nested view fields are not supported by Flight encoding")
+		}
+	case arrow.EXTENSION:
+		return validateFlightDataType(dataType.(arrow.ExtensionType).StorageType(), false)
+	}
+	if nested, ok := dataType.(arrow.NestedType); ok {
+		for _, field := range nested.Fields() {
+			if err := validateFlightDataType(field.Type, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // rowWindow is the absolute row range of one array node that a batch covers.
@@ -744,7 +782,18 @@ func cloneSchemaThroughIPC(
 	), nil
 }
 
-func (p *Protocol) decodeIPC(data []byte) (result arrow.RecordBatch, err error) {
+func (p *Protocol) decodeIPC(data []byte) (arrow.RecordBatch, error) {
+	return p.decodeIPCWithValidation(data, true)
+}
+
+func (p *Protocol) decodeCanonicalIPC(data []byte) (arrow.RecordBatch, error) {
+	return p.decodeIPCWithValidation(data, false)
+}
+
+func (p *Protocol) decodeIPCWithValidation(
+	data []byte,
+	validateRecord bool,
+) (result arrow.RecordBatch, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("arrow protocol: IPC: invalid Arrow IPC stream: %v", recovered)
@@ -782,8 +831,10 @@ func (p *Protocol) decodeIPC(data []byte) (result arrow.RecordBatch, err error) 
 	if batch.NumRows() <= 0 {
 		return result, fmt.Errorf("arrow protocol: IPC RecordBatch must contain at least one row")
 	}
-	if err := array.ValidateRecordFull(batch); err != nil {
-		return result, fmt.Errorf("arrow protocol: IPC RecordBatch is invalid: %w", err)
+	if validateRecord {
+		if err := array.ValidateRecordFull(batch); err != nil {
+			return result, fmt.Errorf("arrow protocol: IPC RecordBatch is invalid: %w", err)
+		}
 	}
 	if reader.Next() {
 		return result, fmt.Errorf(
