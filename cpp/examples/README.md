@@ -57,6 +57,7 @@ authentication (Private Preview) has its own example,
 | [JSON Single](json/README.md#single-record-example) | JSON | Single-record | `json_single` |
 | [JSON Batch](json/README.md#batch-example) | JSON | Batch | `json_batch` |
 | [JSON PAT](json/README.md#personal-access-token-example-private-preview) *(Private Preview)* | JSON | Single-record, personal access token auth | `json_pat` |
+| [JSON Multiplexed](json/README.md#multiplexed-example) (Beta) | JSON | Batch, multiplexed stream with ack callback | `json_multiplexed` |
 | [Proto Single](proto/README.md#single-record-example) | Protocol Buffers | Single-record | `proto_single` |
 | [Proto Batch](proto/README.md#batch-example) | Protocol Buffers | Batch | `proto_batch` |
 | [Arrow](arrow/README.md) | Arrow Flight | `RecordBatch` | `arrow_ingest` |
@@ -158,6 +159,7 @@ The binaries land in `build/examples/`:
 ./build/examples/json_single
 ./build/examples/json_batch
 ./build/examples/json_pat          # runs only with -DZEROBUS_PAT_AUTH=ON
+./build/examples/json_multiplexed
 ./build/examples/proto_single
 ./build/examples/proto_batch
 ./build/examples/arrow_ingest      # only if Apache Arrow C++ is installed
