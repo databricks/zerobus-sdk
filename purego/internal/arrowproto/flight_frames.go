@@ -88,13 +88,21 @@ func (p *Protocol) singleChunkFlightMessage(
 		uint64(payload.chunkRows[0]) != payload.rows {
 		return nil, nil, false, nil
 	}
-	for _, field := range p.schema.Fields() {
-		switch field.Type.ID() {
-		case arrow.STRING_VIEW, arrow.BINARY_VIEW:
-			return nil, nil, false, nil
-		}
+	if p.hasViewColumns {
+		return nil, nil, false, nil
 	}
 	return canonicalIPCRecordBatchMessage(payload.ipcBytes)
+}
+
+// schemaHasViewColumns reports whether any field is a string or binary view.
+func schemaHasViewColumns(schema *arrow.Schema) bool {
+	for _, field := range schema.Fields() {
+		switch field.Type.ID() {
+		case arrow.STRING_VIEW, arrow.BINARY_VIEW:
+			return true
+		}
+	}
+	return false
 }
 
 func canonicalIPCRecordBatchMessage(data []byte) (
@@ -377,11 +385,7 @@ func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, e
 		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
 	}
 	if len(data) <= p.flightTarget-1024 {
-		views := false
-		for _, field := range p.schema.Fields() {
-			views = views || field.Type.ID() == arrow.STRING_VIEW || field.Type.ID() == arrow.BINARY_VIEW
-		}
-		if !views {
+		if !p.hasViewColumns {
 			// IPC includes the schema and framing; allow extra Flight protobuf metadata.
 			return []int64{rows}, len(data) + 128, nil
 		}

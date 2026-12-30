@@ -117,6 +117,8 @@ type Protocol struct {
 	admissionBaseBytes int64
 	maxBodyBytes       int64
 	flightTarget       int
+	// hasViewColumns is set once from the wire schema in New.
+	hasViewColumns bool
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -152,6 +154,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		allocator:         allocator,
 		maxBodyBytes:      maxBodyBytes,
 		flightTarget:      TargetFlightDataBytes,
+		hasViewColumns:    schemaHasViewColumns(wireSchema),
 	}
 	frame, err := p.makeSchemaFrame()
 	if err != nil {
