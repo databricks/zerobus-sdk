@@ -10,7 +10,7 @@
 
 #![allow(non_snake_case)]
 
-use crate::async_bridge::{create_completable_future, spawn_and_complete, TaskLabel};
+use crate::async_bridge::{create_completable_future, spawn_and_complete, RawHandle, TaskLabel};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::options::{
     apply_persistent_stream_options, extract_stream_options, ExtractedStreamOptions,
@@ -67,22 +67,29 @@ impl NativePersistentStreamHandle {
         }
     }
 
-    pub fn into_raw(self) -> jlong {
-        Box::into_raw(Box::new(self)) as jlong
-    }
-
     /// # Safety
     ///
-    /// The pointer must have been created by `into_raw` and not freed.
+    /// The pointer must have been created by `RawHandle::into_java_handle` and not freed.
     pub unsafe fn from_raw(ptr: jlong) -> Box<Self> {
         Box::from_raw(ptr as *mut Self)
     }
 
     /// # Safety
     ///
-    /// The pointer must have been created by `into_raw` and not freed.
+    /// The pointer must have been created by `RawHandle::into_java_handle` and not freed.
     pub unsafe fn borrow_from_raw(ptr: jlong) -> &'static Self {
         &*(ptr as *const Self)
+    }
+}
+
+impl RawHandle for NativePersistentStreamHandle {
+    fn into_java_handle(self) -> jlong {
+        Box::into_raw(Box::new(self)) as jlong
+    }
+
+    unsafe fn drop_java_handle(raw: jlong) {
+        // Safety: the caller passes an unshared handle from `into_java_handle`.
+        drop(unsafe { Self::from_raw(raw) });
     }
 }
 
@@ -319,35 +326,27 @@ fn native_create_persistent_stream<'local>(
         table: Some(table_name.clone()),
         stream_id: resume_stream_id.clone(),
     };
-    spawn_and_complete(
-        label,
-        future_ref,
-        async move {
-            let descriptor_proto = match descriptor_proto_bytes {
-                Some(bytes) => Some(prost::Message::decode(bytes.as_slice()).map_err(|e| {
-                    ZerobusError::InvalidArgument(format!(
-                        "Failed to parse descriptor proto: {}",
-                        e
-                    ))
-                })?),
-                None => None,
-            };
-            let builder = apply_auth(sdk_arc.persistent_stream_builder().table(table_name), auth)?;
-            let builder = match offset_id_seed {
-                Some(seed) => builder.offset_id_seed(seed),
-                None => builder,
-            };
-            open_persistent_stream(
-                builder,
-                format_code,
-                descriptor_proto,
-                extracted_options,
-                resume_stream_id,
-            )
-            .await
-        },
-        |handle| handle.into_raw(),
-    );
+    spawn_and_complete(label, future_ref, async move {
+        let descriptor_proto = match descriptor_proto_bytes {
+            Some(bytes) => Some(prost::Message::decode(bytes.as_slice()).map_err(|e| {
+                ZerobusError::InvalidArgument(format!("Failed to parse descriptor proto: {}", e))
+            })?),
+            None => None,
+        };
+        let builder = apply_auth(sdk_arc.persistent_stream_builder().table(table_name), auth)?;
+        let builder = match offset_id_seed {
+            Some(seed) => builder.offset_id_seed(seed),
+            None => builder,
+        };
+        open_persistent_stream(
+            builder,
+            format_code,
+            descriptor_proto,
+            extracted_options,
+            resume_stream_id,
+        )
+        .await
+    });
 
     future
 }

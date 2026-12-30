@@ -192,6 +192,19 @@
 - Added `ProtoSchema.FetchAsync` and `SchemaFetchOptions` to fetch a table schema from
   Unity Catalog and build its protobuf descriptor, without a separate table JSON request.
 
+- Beta: added `ZerobusArrowStream.IngestCDataBatch` and `IngestCDataBatchAsync` to ingest
+  `RecordBatch` buffers through the Arrow C Data Interface. The batch must use Apache.Arrow's
+  default native allocator and is consumed after export starts, including on errors. An empty batch
+  or a batch whose schema differs from the stream schema is rejected before export and stays usable.
+  Column length, buffer size, layout (offsets, dictionary keys, UTF-8) and non-nullable null
+  checks also run before export. Pre-export `ZerobusException` errors set
+  `Data[ZerobusArrowStream.CDataBatchUsableKey]` (`"Zerobus.CDataBatchUsable"`) to `true` (Beta);
+  errors after export starts do not set it.
+  If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
+  rejects a mismatch after export, which consumes the batch.
+  Recreate the stream by manually replaying `GetUnackedIpcBatches()` results; direct
+  `RecreateStream` is not supported for C Data batches yet.
+
 - Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
   `TlsDomainName`, and `TlsWithoutNativeRoots`. They add a private CA, set a
@@ -591,6 +604,13 @@
   streams need zerobus-ffi 2.0.0 or later: the Arrow create, recreate and async exports they call
   are new in it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`) naming the
   export and required FFI version.
+- Added `ZerobusArrowStream.IngestCDataBatch` and `IngestCDataBatchAsync` (Beta), which ingest an
+  Apache.Arrow `RecordBatch` through the Arrow C Data Interface. Like every Arrow stream, they need
+  zerobus-ffi 2.0.0 or later: `zerobus_arrow_stream_ingest_c_data_async` is new in it
+  (`zerobus_arrow_stream_ingest_c_data` shipped in 1.6.0). A missing export gives a non-retryable
+  `ZerobusException` (`InvalidArgument`) naming the export and required FFI version.
+- Added `ZerobusArrowStream.CDataBatchUsableKey` (Beta), the `Exception.Data` key that marks a
+  C Data ingest error raised before export, when the batch stays usable.
 - Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
   `StreamConfigurationOptions.AckCallback` and
   `StreamConfigurationOptions.CallbackMaxWaitTime`.
