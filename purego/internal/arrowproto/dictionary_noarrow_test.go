@@ -12,5 +12,5 @@ func TestDictionaryRequiresArrowBuildTag(t *testing.T) {
 	dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
 	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dict}}, nil)
 	_, err := New(schema, Options{})
-	assertInvalidIPC(t, err, "arrow protocol: dictionary fields are not supported by Flight encoding")
+	assertInvalidIPC(t, err, "arrow protocol: dictionary fields require -tags zerobus_arrow")
 }

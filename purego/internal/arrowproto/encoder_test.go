@@ -479,6 +479,23 @@ func TestIPCBodyLimitAppliesToInputAndCanonicalReads(t *testing.T) {
 	decoded.Release()
 }
 
+func TestEncodeRecordBatchClassifiesBodyLimit(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.StringView}}, nil)
+	builder := array.NewStringViewBuilder(memory.DefaultAllocator)
+	builder.Append("value")
+	column := builder.NewArray()
+	builder.Release()
+	defer column.Release()
+	batch := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+	defer batch.Release()
+	p, err := New(schema, Options{MaxBufferedPayloadBytes: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.EncodeRecordBatch(batch)
+	assertInvalidIPC(t, err, "arrow protocol: decode canonical IPC for Flight planning: arrow protocol: IPC: record batch read failed: arrow/ipc: message body length 16 exceeds limit 8")
+}
+
 func TestEncodeIPCInputValidation(t *testing.T) {
 	schema := idSchema(nil)
 	allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
@@ -1210,7 +1227,7 @@ func (*dictionaryExtension) String() string { return "test.dictionary" }
 func TestUnsupportedSchemaTypesAreRejected(t *testing.T) {
 	dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
 	viewMessage := "arrow protocol: nested view fields are not supported by Flight encoding"
-	dictMessage := "arrow protocol: dictionary fields are not supported by Flight encoding"
+	dictMessage := "arrow protocol: only top-level dictionary fields are supported by Flight encoding"
 	tests := []struct {
 		name string
 		typ  arrow.DataType

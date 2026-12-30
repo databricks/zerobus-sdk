@@ -54,8 +54,8 @@ type Options struct {
 	// Allocator is mainly a test seam. Nil uses Arrow's default.
 	Allocator memory.Allocator
 
-	// MaxBufferedPayloadBytes bounds each IPC message body. Zero uses the
-	// stream default.
+	// MaxBufferedPayloadBytes bounds each IPC message body. Zero or less uses
+	// the stream default.
 	MaxBufferedPayloadBytes int64
 }
 
@@ -153,8 +153,9 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 	return p, nil
 }
 
-// EncodeRecordBatch serializes batch immediately. The returned payload owns no
-// references to batch, its columns, or their buffers.
+// EncodeRecordBatch serializes batch immediately. It hydrates top-level
+// dictionary columns to their value types in the wire schema. The returned
+// payload owns no references to batch, its columns, or their buffers.
 func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) {
 	if batch == nil {
 		return nil, fmt.Errorf("arrow protocol: RecordBatch is required")
@@ -179,7 +180,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	}
 	chunkRows, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
 	if err != nil {
-		return nil, err
+		return nil, invalidIPC(err)
 	}
 	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows)
 }
@@ -189,9 +190,10 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 // marker is optional; no bytes may follow it. The stream can use LZ4_FRAME or
 // ZSTD compression. Invalid inputs are non-retryable. Reserve
 // EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
-// returned payload keeps no reference to data.
+// returned payload keeps no reference to data. Top-level dictionary columns
+// are hydrated to their value types in the wire schema.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
-	expansion, err := preflightIPCExpansion(data)
+	expansion, err := preflightIPCExpansion(data, nil)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -227,10 +229,14 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 // stream with the exact schema and metadata, and one non-empty RecordBatch. An
 // end-of-stream marker is optional; no bytes may follow it. It supports
 // LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same unmodified bytes.
-// Invalid input is non-retryable, and EncodeIPC does not retain a reference to
-// data.
+// It includes a bound for dictionary hydration. Invalid input is non-retryable,
+// and EncodeIPC does not retain a reference to data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
-	expansion, err := preflightIPCExpansion(data)
+	var schema *arrow.Schema
+	if p.dictionaryColumns > 0 {
+		schema = p.inputSchema
+	}
+	expansion, err := preflightIPCExpansion(data, schema)
 	if err != nil {
 		return 0, err
 	}
@@ -239,7 +245,7 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 		return 0, invalidIPC(err)
 	}
 	if p.dictionaryColumns > 0 {
-		bound := dictionaryExpansionBound(expansion.rows, expansion.dictionaryBytes, expansion.dictionaryEntries)
+		bound := saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
 		inputBytes, err = addInt64Saturating(inputBytes, bound)
 		if err != nil {
 			return math.MaxInt64, nil
@@ -255,10 +261,10 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 }
 
 // EstimateRecordBatchRetainedSize returns a conservative pre-materialization
-// reservation. It charges the covered rows, custom metadata, and per-buffer
-// framing, then doubles that amount and adds the per-payload schema base. The
-// core admits on this value before encoding, so an over-estimate rejects a
-// batch that would have fit.
+// reservation. It charges the covered rows, dictionary hydration, custom
+// metadata, and per-buffer framing. It then doubles that amount and adds the
+// per-payload schema base. The core admits on this value before encoding, so
+// an over-estimate rejects a batch that would have fit.
 func (p *Protocol) EstimateRecordBatchRetainedSize(
 	batch arrow.RecordBatch,
 ) (int64, error) {
@@ -276,7 +282,14 @@ func (p *Protocol) EstimateRecordBatchRetainedSize(
 		return math.MaxInt64, nil
 	}
 	if p.dictionaryColumns > 0 {
-		inputBytes, err = addInt64Saturating(inputBytes, dictionaryBatchExpansion(batch))
+		bound := dictionaryBatchExpansion(batch)
+		if bound < 0 {
+			if err := array.ValidateRecordFull(batch); err != nil {
+				return 0, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
+			}
+			return 0, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch has an invalid dictionary index"))
+		}
+		inputBytes, err = addInt64Saturating(inputBytes, bound)
 		if err != nil {
 			return math.MaxInt64, nil
 		}
@@ -417,8 +430,11 @@ func validateFlightDataType(dataType arrow.DataType, topLevel bool) error {
 	}
 	switch dataType.ID() {
 	case arrow.DICTIONARY:
-		if !topLevel || !dictionaryHydrationEnabled {
-			return fmt.Errorf("arrow protocol: dictionary fields are not supported by Flight encoding")
+		if !topLevel {
+			return nestedDictionaryNotSupported()
+		}
+		if !dictionaryHydrationEnabled {
+			return dictionaryNotAvailable()
 		}
 		valueType := dataType.(*arrow.DictionaryType).ValueType
 		if valueType.ID() == arrow.EXTENSION {
@@ -926,7 +942,7 @@ func (p *Protocol) serializeIPC(
 	// Pre-size only uncompressed output. The payload keeps the whole backing
 	// array, so a compressed output that was sized to the decoded bytes would be
 	// charged at its uncompressed size.
-	if p.compression == CompressionNone {
+	if p.compression == CompressionNone && p.dictionaryColumns == 0 {
 		// The body is the decoded buffers plus per-entry framing. The wire input
 		// bounds the same bytes, so the larger of the two sizes it.
 		bodyBytes, err := addInt64Saturating(

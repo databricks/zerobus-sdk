@@ -89,22 +89,6 @@ func (p *Protocol) hydrateBatch(batch arrow.RecordBatch) (arrow.RecordBatch, err
 	return array.NewRecordBatchWithMetadata(p.schema, columns, batch.NumRows(), metadata), nil
 }
 
-// dictionaryExpansionBound covers a repeated dictionary value in every row.
-// The extra per-buffer allowance covers offsets and validity for each copy.
-func dictionaryExpansionBound(rows, bytes, entries int64) int64 {
-	if rows <= 0 {
-		return 0
-	}
-	if entries > math.MaxInt64/32 {
-		return math.MaxInt64
-	}
-	perRow, err := addInt64Saturating(bytes, entries*32)
-	if err != nil || perRow > math.MaxInt64/rows {
-		return math.MaxInt64
-	}
-	return perRow * rows
-}
-
 func dictionaryBatchExpansion(batch arrow.RecordBatch) int64 {
 	var total int64
 	for _, col := range batch.Columns() {
@@ -112,6 +96,9 @@ func dictionaryBatchExpansion(batch arrow.RecordBatch) int64 {
 			continue
 		}
 		bound := dictionaryTypedExpansion(col.Data())
+		if bound < 0 {
+			return bound
+		}
 		var err error
 		total, err = addInt64Saturating(total, bound)
 		if err != nil {
@@ -160,7 +147,7 @@ func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
 				continue
 			}
 			if index >= uint64(values.Len()) {
-				return math.MaxInt64
+				return -1
 			}
 			window := rowWindow{offset: int64(values.Offset()) + int64(index), length: 1}
 			first, last, ok := offsetRange(values, window, large)
@@ -317,5 +304,9 @@ func saturatingProduct(a, b int64) int64 {
 }
 
 func dictionaryNotAvailable() error {
-	return fmt.Errorf("arrow protocol: dictionary fields are not supported by Flight encoding")
+	return fmt.Errorf("arrow protocol: dictionary fields require -tags zerobus_arrow")
+}
+
+func nestedDictionaryNotSupported() error {
+	return fmt.Errorf("arrow protocol: only top-level dictionary fields are supported by Flight encoding")
 }

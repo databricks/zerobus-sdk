@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	flatbuffers "github.com/google/flatbuffers/go"
 )
 
@@ -61,10 +62,9 @@ type ipcExpansion struct {
 	decodedBodyBytes int64
 	// bufferEntries counts buffer vector entries, variadic included.
 	bufferEntries int64
-	// Dictionary bodies and batch rows bound hydration before admission.
-	dictionaryBytes   int64
-	dictionaryEntries int64
-	rows              int64
+	// Dictionary entries and batch rows bound hydration before admission.
+	dictionaryPerRow int64
+	rows             int64
 }
 
 func (e *ipcExpansion) add(other ipcExpansion) error {
@@ -81,7 +81,7 @@ func (e *ipcExpansion) add(other ipcExpansion) error {
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
 // materializing Arrow arrays.
-func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
+func preflightIPCExpansion(data []byte, schema *arrow.Schema) (expansion ipcExpansion, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("arrow protocol: invalid IPC metadata: %v", recovered)
@@ -98,6 +98,7 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 	position := int64(0)
 	sawSchema := false
 	sawRecordBatch := false
+	var dictionaryTypes map[int64]ipcDictionaryType
 	for position < int64(len(data)) {
 		first, next, takeErr := takeIPCBytes(data, position, 4)
 		if takeErr != nil {
@@ -188,6 +189,12 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 				)
 			}
 			sawSchema = true
+			if schema != nil && schema.IsNativeEndian() {
+				dictionaryTypes, err = ipcDictionaryTypes(message, schema)
+				if err != nil {
+					return ipcExpansion{}, err
+				}
+			}
 		case ipcHeaderDictionaryBatch:
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC dictionary message is out of order")
@@ -208,14 +215,18 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 			if err != nil {
 				return ipcExpansion{}, err
 			}
-			expansion.dictionaryBytes, err = addInt64Saturating(expansion.dictionaryBytes, batchExpansion.decodedBodyBytes)
-			if err != nil {
-				return ipcExpansion{}, err
+			perRow, ok := ipcDictionaryPerRow(header, recordBatch, body, dictionaryTypes)
+			if !ok {
+				uses := int64(1)
+				if schema != nil {
+					uses = max(int64(schema.NumFields()), 1)
+					if id, valid := ipcInt64Field(header, 4); valid && dictionaryTypes[id].uses > 0 {
+						uses = dictionaryTypes[id].uses
+					}
+				}
+				perRow = saturatingProduct(uses, saturatingSum(batchExpansion.decodedBodyBytes, saturatingProduct(batchExpansion.bufferEntries, 32)))
 			}
-			expansion.dictionaryEntries, err = addInt64Saturating(expansion.dictionaryEntries, batchExpansion.bufferEntries)
-			if err != nil {
-				return ipcExpansion{}, err
-			}
+			expansion.dictionaryPerRow = saturatingSum(expansion.dictionaryPerRow, perRow)
 		case ipcHeaderRecordBatch:
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf(
