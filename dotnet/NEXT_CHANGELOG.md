@@ -181,9 +181,9 @@
   `RecordBatch` buffers through the Arrow C Data Interface. The batch must use Apache.Arrow's
   default native allocator and is consumed after export starts, including on errors. An empty batch
   or a batch whose schema differs from the stream schema is rejected before export and stays usable.
-  Column length, buffer size and non-nullable null checks also run before export. Pre-export `ZerobusException` errors
-  set `Data[ZerobusArrowStream.CDataBatchUsableKey]` (`"Zerobus.CDataBatchUsable"`) to `true`
-  (Beta); errors after export starts do not set it.
+  Column length, buffer size and non-nullable null checks also run before export. Pre-export
+  `ZerobusException` errors set `Data[ZerobusArrowStream.CDataBatchUsableKey]`
+  (`"Zerobus.CDataBatchUsable"`) to `true` (Beta); errors after export starts do not set it.
   If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
   rejects a mismatch after export, which consumes the batch.
   Recreate the stream by manually replaying `GetUnackedIpcBatches()` results; direct
