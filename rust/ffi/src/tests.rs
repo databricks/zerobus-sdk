@@ -875,6 +875,10 @@ fn nowait_ingest_reports_rejected_input_at_the_call() {
     let (code, message) = take_error(&mut r, "json_record_nowait after close");
     assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_STATE);
     assert!(message.contains("Stream is closed"), "{message}");
+    zerobus_stream_ingest_json_records_nowait(stream, ok.as_ptr(), ok.len(), &mut r);
+    let (code, message) = take_error(&mut r, "json_records_nowait after close");
+    assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_STATE);
+    assert!(message.contains("Stream is closed"), "{message}");
 
     crate::zerobus_stream_free(stream);
     zerobus_sdk_free(sdk);

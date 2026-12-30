@@ -1076,7 +1076,7 @@ func streamIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, e
 }
 
 // streamIngestProtoRecordNowait ingests a protobuf record without waiting (fire-and-forget).
-// Returns immediately; ingestion errors are silently ignored by the background task.
+// It checks the record at the call; later errors in the background task are dropped.
 func streamIngestProtoRecordNowait(streamPtr unsafe.Pointer, data []byte) error {
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
@@ -1094,7 +1094,7 @@ func streamIngestProtoRecordNowait(streamPtr unsafe.Pointer, data []byte) error 
 }
 
 // streamIngestJSONRecordNowait ingests a JSON record without waiting (fire-and-forget).
-// Returns immediately; ingestion errors are silently ignored by the background task.
+// It checks the record at the call; later errors in the background task are dropped.
 func streamIngestJSONRecordNowait(streamPtr unsafe.Pointer, jsonData string) error {
 	cJSON, err := cStringNoNUL(jsonData, "JSON record")
 	if err != nil {
