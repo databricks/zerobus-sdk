@@ -57,8 +57,12 @@ func newFlightCore(ctx context.Context, conn *transport.Conn, open *flightOpener
 		}
 		return OpenFlightWire(ctx, conn, params, protocol)
 	}
+	var openTimedOut func()
+	if open != nil {
+		openTimedOut = open.OpenTimedOut
+	}
 	core, err := stream.NewCoreStreamWithHooks(ctx, params, cfg,
-		openWire, hooks, protocol.AckModelHooks(), callback)
+		openWire, hooks, protocol.AckModelHooks(), callback, openTimedOut)
 	if err != nil {
 		return nil, err
 	}
@@ -132,5 +136,5 @@ func (s *FlightCore) Close() error { return s.core.Close() }
 // Terminate stops the stream without flushing.
 func (s *FlightCore) Terminate() error { return s.core.Terminate() }
 
-// GetUnackedIPC snapshots each remaining batch as a standalone IPC stream.
-func (s *FlightCore) GetUnackedIPC() ([][]byte, error) { return s.core.GetUnacked() }
+// GetUnackedBatches snapshots each remaining batch as a standalone IPC stream.
+func (s *FlightCore) GetUnackedBatches() ([][]byte, error) { return s.core.GetUnacked() }

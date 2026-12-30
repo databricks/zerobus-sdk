@@ -60,7 +60,8 @@ type OpenFunc[Req, Resp any] func(
 ) (WireStream[Req, Resp], error)
 
 type hookOpener[Req, Resp any] struct {
-	open OpenFunc[Req, Resp]
+	open         OpenFunc[Req, Resp]
+	openTimedOut func()
 }
 
 func (o hookOpener[Req, Resp]) Open(
@@ -68,6 +69,12 @@ func (o hookOpener[Req, Resp]) Open(
 	p StreamParams,
 ) (wireStream[Req, Resp], error) {
 	return o.open(ctx, p)
+}
+
+func (o hookOpener[Req, Resp]) OpenTimedOut() {
+	if o.openTimedOut != nil {
+		o.openTimedOut()
+	}
 }
 
 // StreamParams aliases the transport parameters.
@@ -216,7 +223,8 @@ func newProtoJSONStream(
 
 // NewCoreStreamWithHooks constructs a generic stream from exported/internal
 // protocol hooks. It is intended for protocol adapters in sibling internal
-// packages; user-facing SDK constructors should wrap it.
+// packages; user-facing SDK constructors should wrap it. An optional timeout
+// hook lets the core apply its open-timeout connection policy to the opener.
 func NewCoreStreamWithHooks[Req, Resp any](
 	openingCtx context.Context,
 	params StreamParams,
@@ -225,9 +233,13 @@ func NewCoreStreamWithHooks[Req, Resp any](
 	enc EncoderHooks[Req],
 	acks AckModelHooks[Resp],
 	callback AckCallback,
+	openTimedOut ...func(),
 ) (*CoreStream[Req, Resp], error) {
 	if open == nil {
 		return nil, fmt.Errorf("stream: protocol Open hook is required")
+	}
+	if len(openTimedOut) > 1 {
+		return nil, fmt.Errorf("stream: at most one OpenTimedOut hook is allowed")
 	}
 	if enc.EncodeRecord == nil || enc.EncodeBatch == nil ||
 		enc.StampOffset == nil || enc.UnitCount == nil || enc.Slice == nil ||
@@ -242,11 +254,15 @@ func NewCoreStreamWithHooks[Req, Resp any](
 	if acks.Resolve != nil {
 		ackMdl = resolvingHookAckModel[Resp]{hookAckModel: hookAckModel[Resp]{hooks: acks}}
 	}
+	var timedOut func()
+	if len(openTimedOut) == 1 {
+		timedOut = openTimedOut[0]
+	}
 	return NewCoreStream[Req, Resp](
 		openingCtx,
 		params,
 		cfg,
-		hookOpener[Req, Resp]{open: open},
+		hookOpener[Req, Resp]{open: open, openTimedOut: timedOut},
 		hookEncoder[Req]{hooks: enc},
 		ackMdl,
 		callback,

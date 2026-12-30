@@ -4,7 +4,6 @@ package arrowproto
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -30,14 +29,16 @@ func NewFlightCoreWithDial(ctx context.Context, conn *transport.Conn, dial func(
 }
 
 type flightOpener struct {
-	mu      sync.Mutex
-	conn    *transport.Conn
-	dial    func() (*transport.Conn, error)
-	closing sync.WaitGroup
+	mu           sync.Mutex
+	conn         *transport.Conn
+	dial         func() (*transport.Conn, error)
+	upAtRPCStart *transport.Conn
+	closing      sync.WaitGroup
 }
 
 func (o *flightOpener) open(ctx context.Context, params stream.StreamParams, protocol *Protocol) (stream.WireStream[*Payload, *flight.PutResult], error) {
 	o.mu.Lock()
+	o.upAtRPCStart = nil
 	if o.conn == nil {
 		conn, err := o.dial()
 		if err != nil {
@@ -48,22 +49,35 @@ func (o *flightOpener) open(ctx context.Context, params stream.StreamParams, pro
 	}
 	conn := o.conn
 	o.mu.Unlock()
-	upAtRPCStart := false
-	params.OnRPCStart = func() { upAtRPCStart = conn.Ready() }
-	wire, err := OpenFlightWire(ctx, conn, params, protocol)
-	var classified interface{ IsRetryable() bool }
-	permanent := errors.Is(err, transport.ErrInvalidParams) || transport.IsTerminalStatus(err) ||
-		(errors.As(err, &classified) && !classified.IsRetryable() && !errors.Is(err, context.DeadlineExceeded))
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && upAtRPCStart && conn.Ready() && !permanent {
+	params.OnRPCStart = func() {
 		o.mu.Lock()
-		if o.conn == conn {
-			o.conn = nil
-			o.closing.Add(1)
-			go func() { defer o.closing.Done(); _ = conn.Close() }()
+		if conn.Ready() {
+			o.upAtRPCStart = conn
 		}
 		o.mu.Unlock()
 	}
-	return wire, err
+	return OpenFlightWire(ctx, conn, params, protocol)
+}
+
+// OpenTimedOut discards the connection when the core reports that an open
+// budget expired after the RPC started on this ready connection.
+func (o *flightOpener) OpenTimedOut() {
+	if o.dial == nil {
+		return
+	}
+	o.mu.Lock()
+	conn := o.conn
+	if conn == nil || conn != o.upAtRPCStart || !conn.Ready() {
+		o.mu.Unlock()
+		return
+	}
+	o.conn = nil
+	o.closing.Add(1)
+	o.mu.Unlock()
+	go func() {
+		defer o.closing.Done()
+		_ = conn.Close()
+	}()
 }
 
 func (o *flightOpener) Close() error {
