@@ -19,7 +19,7 @@ import (
 
 // payloadOverheadBytes charges the Payload container so tiny batches still
 // consume byte capacity.
-const payloadOverheadBytes = int64(64)
+const payloadOverheadBytes = int64(96)
 
 // admissionSlopBytes is headroom for IPC framing a buffer sum cannot see:
 // buffer padding, end markers, message headers. It bounds the estimate, not
@@ -62,11 +62,14 @@ type Options struct {
 // Payload is one eagerly materialized, non-empty Arrow RecordBatch held as a
 // canonical self-contained IPC stream: schema, dictionaries, batch, end marker.
 type Payload struct {
-	ipcBytes     []byte
-	rows         uint64
-	chunkRows    []int64
-	maxWireBytes int
-	replayBound  int64
+	ipcBytes          []byte
+	rows              uint64
+	chunkRows         []int64
+	maxWireBytes      int
+	replayBound       int64
+	recordHeaderStart int
+	recordBodyStart   int
+	recordBodyEnd     int
 }
 
 // UnitCount returns the number of row durability units in the payload.
@@ -421,7 +424,18 @@ func (p *Protocol) payloadFromCanonicalIPC(
 	// data is the serializer's own buffer, which nothing else aliases, so the
 	// payload can adopt it without a second full copy.
 	payload := &Payload{ipcBytes: data, rows: rows, chunkRows: chunkRows, maxWireBytes: maxWireBytes}
-	payload.replayBound = replayBound(payload)
+	// This walk already bounds replay memory. It also locates the record batch
+	// for a direct Flight send, without walking the IPC stream again on send.
+	expansion, err := preflightIPCExpansion(data, nil, math.MaxInt64)
+	if err != nil {
+		payload.replayBound = math.MaxInt64
+	} else {
+		framing := saturatingProduct(expansion.bufferEntries, uncompressedBufferEntryBytes)
+		payload.replayBound = saturatingSum(framing, expansion.replayGrowthBytes)
+		payload.recordHeaderStart = expansion.recordHeaderStart
+		payload.recordBodyStart = expansion.recordBodyStart
+		payload.recordBodyEnd = expansion.recordBodyEnd
+	}
 	return payload, nil
 }
 
@@ -559,20 +573,6 @@ func recordBatchBufferEntries(batch arrow.RecordBatch) int64 {
 		total = size
 	}
 	return total
-}
-
-// replayBound covers per-entry framing and padding, plus possible growth in
-// compressed buffers, including shifted validity bitmaps on a suffix.
-func replayBound(payload *Payload) int64 {
-	if payload == nil {
-		return 0
-	}
-	expansion, err := preflightIPCExpansion(payload.ipcBytes, nil, math.MaxInt64)
-	if err != nil {
-		return math.MaxInt64
-	}
-	framing := saturatingProduct(expansion.bufferEntries, uncompressedBufferEntryBytes)
-	return saturatingSum(framing, expansion.replayGrowthBytes)
 }
 
 // bufferEntryCount walks one array node the way the writer does. Every node

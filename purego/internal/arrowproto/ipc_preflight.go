@@ -19,9 +19,10 @@ const (
 	ipcHeaderDictionaryBatch = byte(2)
 	ipcHeaderRecordBatch     = byte(3)
 
-	messageHeaderTypeSlot = uint64(6)
-	messageHeaderSlot     = uint64(8)
-	messageBodyLengthSlot = uint64(10)
+	messageHeaderTypeSlot     = uint64(6)
+	messageHeaderSlot         = uint64(8)
+	messageBodyLengthSlot     = uint64(10)
+	messageCustomMetadataSlot = uint64(12)
 
 	dictionaryRecordBatchSlot = uint64(6)
 
@@ -72,6 +73,11 @@ type ipcExpansion struct {
 	dictionaryBitmaps  int64
 	dictionaryOverhead int64
 	rows               int64
+	// Direct record-batch ranges are set only when no metadata or dictionary
+	// message needs the Flight re-encoder. The body follows the header.
+	recordHeaderStart int
+	recordBodyStart   int
+	recordBodyEnd     int
 }
 
 func (e *ipcExpansion) add(other ipcExpansion) error {
@@ -110,6 +116,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 	position := int64(0)
 	sawSchema := false
 	sawRecordBatch := false
+	sawDictionary := false
 	var dictionaryTypes map[int64]ipcDictionaryType
 	for position < int64(len(data)) {
 		first, next, takeErr := takeIPCBytes(data, position, 4)
@@ -149,6 +156,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 				metadataLength,
 			)
 		}
+		metadataStart := position
 		metadata, next, metadataErr := takeIPCBytes(
 			data,
 			position,
@@ -187,6 +195,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 				bodyLength,
 			)
 		}
+		bodyStart := position
 		body, next, bodyErr := takeIPCBytes(data, position, bodyLength)
 		if bodyErr != nil {
 			return ipcExpansion{}, bodyErr
@@ -208,6 +217,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 				}
 			}
 		case ipcHeaderDictionaryBatch:
+			sawDictionary = true
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC dictionary message is out of order")
 			}
@@ -265,6 +275,15 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 				)
 			}
 			sawRecordBatch = true
+			_, hasMetadata, metadataErr := ipcTableField(message, messageCustomMetadataSlot, 4)
+			if metadataErr != nil {
+				return ipcExpansion{}, metadataErr
+			}
+			if !hasMetadata {
+				expansion.recordHeaderStart = int(metadataStart)
+				expansion.recordBodyStart = int(bodyStart)
+				expansion.recordBodyEnd = int(position)
+			}
 			recordBatch, headerErr := ipcMessageHeader(message)
 			if headerErr != nil {
 				return ipcExpansion{}, headerErr
@@ -299,6 +318,9 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 	}
 	if !sawRecordBatch {
 		return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC stream contains no RecordBatch")
+	}
+	if sawDictionary {
+		expansion.recordHeaderStart = 0
 	}
 	return expansion, nil
 }
