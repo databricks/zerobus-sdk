@@ -1274,7 +1274,7 @@ func TestCanonicalPayloadTakesSerializerOwnership(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	canonical := []byte{1, 2, 3, 4}
-	payload, err := protocol.payloadFromCanonicalIPC(canonical, 1)
+	payload, err := protocol.payloadFromCanonicalIPC(canonical, 1, []int64{1})
 	if err != nil {
 		t.Fatalf("payloadFromCanonicalIPC: %v", err)
 	}
