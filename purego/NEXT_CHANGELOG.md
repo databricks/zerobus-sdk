@@ -4,14 +4,7 @@
 
 ### New Features and Improvements
 
-- gRPC and SDK-managed HTTP requests now use the gRPC proxy environment variable
-  order. Open streams send HTTP/2 keepalive pings after 30 seconds without
-  received traffic and wait 10 seconds for a reply.
-
 ### Bug Fixes
-
-- `New` now rejects invalid Zerobus endpoints and malformed non-empty workspace
-  URLs before a stream opens. The non-retryable error names the invalid field.
 
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
@@ -27,9 +20,11 @@
 
 ### Breaking Changes
 
-- `New` rejects unsupported gRPC resolver schemes and hosts that cannot supply
-  an OAuth workspace ID, even with custom headers or PATs. Replace these targets
-  with a supported endpoint before upgrading.
+- `New` returns a non-retryable error for malformed Zerobus endpoints and
+  non-empty malformed workspace URLs. OAuth `CreateStream` also returns a
+  non-retryable error for a host without a workspace ID in its first DNS label.
+  PAT and custom-header streams do not need that label. Use a supported endpoint
+  shape and, for OAuth, the correct Zerobus host.
 - The SDK now uses `grpc_proxy` and other gRPC proxy variables for gRPC and
   SDK-managed HTTP requests. Check your proxy and bypass environment variables
   before upgrading. A client passed to `WithHTTPClient` keeps its own settings.
