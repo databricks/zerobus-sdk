@@ -174,6 +174,10 @@ func TestPublicInvalidArgumentValues(t *testing.T) {
 			_, err := s.NewUnaryClientWithProvider("main.sales.orders", nil, zerobus.WithUnaryJSON())
 			return err
 		}},
+		{"unary table empty", func(s *zerobus.SDK) error {
+			_, err := s.NewUnaryClientWithProvider("", provider, zerobus.WithUnaryJSON())
+			return err
+		}},
 		{"unary table format", func(s *zerobus.SDK) error {
 			_, err := s.NewUnaryClientWithProvider("bad", provider, zerobus.WithUnaryJSON())
 			return err
@@ -182,6 +186,7 @@ func TestPublicInvalidArgumentValues(t *testing.T) {
 			_, err := s.NewUnaryClientWithProvider("main.sales.orders", provider)
 			return err
 		}},
+		{"unary invalid JSON", func(*zerobus.SDK) error { _, err := client.IngestRecord(ctxT(t), []byte(`x`)); return err }},
 		{"unary invalid UTF-8", func(*zerobus.SDK) error { _, err := client.IngestRecord(ctxT(t), []byte{0xff}); return err }},
 		{"header value", func(*zerobus.SDK) error { return headerError(map[string]string{"x-value": "bad\nvalue"}) }},
 		{"header duplicate", func(*zerobus.SDK) error { return headerError(map[string]string{"x-key": "a", "X-Key": "b"}) }},
@@ -196,6 +201,9 @@ func TestPublicInvalidArgumentValues(t *testing.T) {
 			}
 			if !errors.Is(err, want) {
 				t.Fatalf("error = %v, want %v", err, want)
+			}
+			if tc.name == "closed before ready" && !strings.Contains(err.Error(), "first open") {
+				t.Fatalf("error = %v, want close before first open", err)
 			}
 			for _, other := range []error{zerobus.ErrInvalidArgument, zerobus.ErrClosed, zerobus.ErrPayloadTooLarge, zerobus.ErrStreamStillActive, zerobus.ErrOffsetExhausted} {
 				if other != want && errors.Is(err, other) {
@@ -218,6 +226,7 @@ func closedBeforeReadyError(t *testing.T) error {
 	t.Helper()
 	creates := make(chan *zerobuspb.CreateIngestStreamRequest, 1)
 	sdk := zerobus.NewWithConn(dialEcho(t, &echoServer{noReady: true, creates: creates}), "https://example.com", "https://example.com")
+	defer sdk.Close()
 	result := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -230,17 +239,16 @@ func closedBeforeReadyError(t *testing.T) error {
 	select {
 	case <-creates:
 	case <-ctx.Done():
-		t.Fatal("create request not received")
+		return ctx.Err()
 	}
 	if err := sdk.Close(); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	select {
 	case err := <-result:
 		return err
 	case <-ctx.Done():
-		t.Fatal("create did not return")
-		return nil
+		return ctx.Err()
 	}
 }
 
