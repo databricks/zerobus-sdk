@@ -62,9 +62,13 @@ stream lifecycle events: first-open retries, reconnects and their outcome,
 server-requested reconnects, an exhausted recovery budget, terminal stream
 failures, token mint outcomes, and callback panics. Unary ingestion logs each
 retried `InsertRecords` attempt the same way. Each failure event names a
-reason (the gRPC code, an HTTP status code, or an error class), never the raw
-error text. A token mint failure event also names a trigger, the reason the
-mint ran (for example a cold cache or a schema fetch). A nil logger disables
+reason (the gRPC code, an HTTP status code, or an error class such as
+`timeout` or `network`), never the raw error text. Stream, unary and token mint
+events use the same class names. A token mint failure event also names a
+trigger, the reason the mint ran (for example a cold cache or a schema fetch).
+Retry events log at Warn with `attempt` (failed attempts so far) and
+`max_attempts`. A stream that opened and then fails, or exhausts its recovery
+budget, logs at Error; a failed first open logs at Warn. A nil logger disables
 SDK logging. Callback panic values appear in the log.
 
 ```go

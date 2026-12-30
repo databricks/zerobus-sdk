@@ -2106,6 +2106,42 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 	}
 }
 
+type panickingAckCallback struct{}
+
+func (panickingAckCallback) OnAck(int64)          { panic("callback bug") }
+func (panickingAckCallback) OnError(int64, error) {}
+
+// WithLogger reaches the stream events, not only the token mint events.
+func TestWithLoggerReportsStreamEvents(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	conn := dialEcho(t, &echoServer{streamID: "logger-stream"})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com",
+		zerobus.WithLogger(logger))
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test-token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithAckCallback(panickingAckCallback{}))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"id":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.FlushContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Close waits for the queued callback, so its log is written before the
+	// test reads it.
+	if err := sdk.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), `"msg":"stream callback panicked"`) {
+		t.Fatalf("logs = %s, want the stream callback panic event", logs.String())
+	}
+}
+
 func TestWithLoggerReportsOAuthAndSchemaTokenFailures(t *testing.T) {
 	uc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rejected", http.StatusUnauthorized)

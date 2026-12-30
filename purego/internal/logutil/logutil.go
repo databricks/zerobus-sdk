@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 )
 
 // Discard returns a logger that drops every record. Configuration that logs
@@ -16,6 +18,7 @@ func Discard() *slog.Logger { return slog.New(slog.DiscardHandler) }
 // FailureReason names an error for a log field, so one log query tells a
 // rejected secret from a timeout. The reason is a fixed class: httpStatus for
 // an HTTP error response, else canceled, timeout, network, or a generic class.
+// Stream and unary retry logs fall back to the same classes.
 // Never the error text, which can carry response bodies or credentials.
 func FailureReason(err error, httpStatus int) string {
 	if httpStatus != 0 {
@@ -24,7 +27,9 @@ func FailureReason(err error, httpStatus int) string {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded),
+		// The SDK's own header budget can be the only cause in the chain.
+		errors.Is(err, authctx.ErrHeadersBudgetExceeded):
 		return "timeout"
 	}
 	var ne net.Error

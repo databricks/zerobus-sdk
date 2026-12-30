@@ -59,8 +59,9 @@
   budget, terminal stream failures, unary `InsertRecords` retries, token mint
   outcomes and callback panics. Failure events name a reason — the gRPC code,
   an HTTP status code, or an error class — never the raw error text. A token
-  mint failure event also names a trigger, the reason the mint ran. The SDK
-  does not log by default.
+  mint failure event also names a trigger, the reason the mint ran. A stream
+  that opened and then fails logs at Error; retries log at Warn. The SDK does
+  not log by default.
 - Add `(*Stream).Stats`, which returns a `StreamStats` snapshot (records in
   flight, last acknowledged offset, reconnects, last error as a
   `LastStreamError`, callback panics).

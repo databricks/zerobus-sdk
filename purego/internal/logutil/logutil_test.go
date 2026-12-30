@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"testing"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 )
 
 // FailureReason maps an error to a fixed class: the HTTP status code when the
@@ -33,6 +35,7 @@ func TestFailureReason(t *testing.T) {
 		{"canceled", context.Canceled, 0, "canceled"},
 		{"canceled wrapped", fmt.Errorf("mint: %w", context.Canceled), 0, "canceled"},
 		{"deadline", context.DeadlineExceeded, 0, "timeout"},
+		{"header budget", fmt.Errorf("mint: %w", authctx.ErrHeadersBudgetExceeded), 0, "timeout"},
 		{"net timeout", timeoutErr, 0, "timeout"},
 		{"network", plainNetErr, 0, "network"},
 		{"plain error", errors.New("boom"), 0, "error"},

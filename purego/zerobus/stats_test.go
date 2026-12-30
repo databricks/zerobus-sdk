@@ -123,8 +123,3 @@ func TestStreamStatsRecordsTerminalError(t *testing.T) {
 		t.Fatalf("Err = %v, want a retryable *zerobus.Error", got.LastError.Err)
 	}
 }
-
-type panickingAckCallback struct{}
-
-func (panickingAckCallback) OnAck(int64)          { panic("ack callback panic") }
-func (panickingAckCallback) OnError(int64, error) {}
