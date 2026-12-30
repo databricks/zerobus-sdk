@@ -6,9 +6,8 @@ name: PureGo CI
 # sensitive (single-writer send, separate recv goroutine, and a supervisor that
 # will reassign the stream ID on recovery).
 #
-# Personal access token auth (Private Preview) compiles only with the
-# zerobus_pat build tag, so the build, vet, test and examples jobs run once
-# without it and once with it; neither configuration may break.
+# Check both optional build tags alone and together in build, vet, test, and
+# examples jobs.
 
 on:
   workflow_call:
@@ -256,3 +255,13 @@ jobs:
         run: |
           go build -tags zerobus_pat ./...
           go vet -tags zerobus_pat ./...
+
+      - name: Build and vet (zerobus_arrow)
+        run: |
+          go build -tags zerobus_arrow ./...
+          go vet -tags zerobus_arrow ./...
+
+      - name: Build and vet (zerobus_arrow zerobus_pat)
+        run: |
+          go build -tags 'zerobus_arrow zerobus_pat' ./...
+          go vet -tags 'zerobus_arrow zerobus_pat' ./...
