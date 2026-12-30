@@ -20,6 +20,31 @@ import (
 
 type wrappedDictionary struct{ arrow.Array }
 
+func estimateAndEncodeDictionary(t *testing.T, p *Protocol, batch arrow.RecordBatch, input []byte) (int64, *Payload) {
+	t.Helper()
+	var estimate int64
+	var payload *Payload
+	var err error
+	if input == nil {
+		estimate, err = p.EstimateRecordBatchRetainedSize(batch)
+		if err == nil {
+			payload, err = p.EncodeRecordBatch(batch)
+		}
+	} else {
+		estimate, err = p.EstimateIPCRetainedSize(input)
+		if err == nil {
+			payload, err = p.EncodeIPC(input)
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if estimate < payload.RetainedSize() {
+		t.Fatalf("estimate %d < retained %d", estimate, payload.RetainedSize())
+	}
+	return estimate, payload
+}
+
 func TestWrappedDictionaryHydratesAndReserves(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -194,23 +219,11 @@ func TestDictionaryHydrationAdmissionChargesExpansion(t *testing.T) {
 	input := serializeRecords(t, schema, batch)
 	for _, method := range []string{"typed", "ipc"} {
 		t.Run(method, func(t *testing.T) {
-			var estimate int64
-			var payload *Payload
-			var err error
+			data := input
 			if method == "typed" {
-				estimate, err = p.EstimateRecordBatchRetainedSize(batch)
-				if err == nil {
-					payload, err = p.EncodeRecordBatch(batch)
-				}
-			} else {
-				estimate, err = p.EstimateIPCRetainedSize(input)
-				if err == nil {
-					payload, err = p.EncodeIPC(input)
-				}
+				data = nil
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			estimate, payload := estimateAndEncodeDictionary(t, p, batch, data)
 			if estimate < payload.RetainedSize() || payload.RetainedSize() < int64(len(input))*100 {
 				t.Fatalf("estimate = %d, hydrated = %d, input = %d", estimate, payload.RetainedSize(), len(input))
 			}
@@ -427,26 +440,11 @@ func TestMixedDictionaryColumns(t *testing.T) {
 	input := serializeRecords(t, schema, batch)
 	for _, method := range []string{"typed", "ipc"} {
 		t.Run(method, func(t *testing.T) {
-			var estimate int64
-			var payload *Payload
-			var err error
+			data := input
 			if method == "typed" {
-				estimate, err = p.EstimateRecordBatchRetainedSize(batch)
-				if err == nil {
-					payload, err = p.EncodeRecordBatch(batch)
-				}
-			} else {
-				estimate, err = p.EstimateIPCRetainedSize(input)
-				if err == nil {
-					payload, err = p.EncodeIPC(input)
-				}
+				data = nil
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if estimate < payload.RetainedSize() {
-				t.Fatalf("estimate %d < retained %d", estimate, payload.RetainedSize())
-			}
+			_, payload := estimateAndEncodeDictionary(t, p, batch, data)
 			decoded, err := p.decodeCanonicalIPC(payload.IPCBytes())
 			if err != nil {
 				t.Fatal(err)
@@ -509,28 +507,7 @@ func TestDictionaryHydrationRoundTrip(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			var payload *Payload
-			var estimate int64
-			var err error
-			if test.input == nil {
-				estimate, err = protocol.EstimateRecordBatchRetainedSize(batch)
-				if err != nil {
-					t.Fatal(err)
-				}
-				payload, err = protocol.EncodeRecordBatch(batch)
-			} else {
-				estimate, err = protocol.EstimateIPCRetainedSize(test.input)
-				if err != nil {
-					t.Fatal(err)
-				}
-				payload, err = protocol.EncodeIPC(test.input)
-			}
-			if err != nil {
-				t.Fatalf("encode: %v", err)
-			}
-			if estimate < payload.RetainedSize() {
-				t.Fatalf("estimate %d < retained %d", estimate, payload.RetainedSize())
-			}
+			_, payload := estimateAndEncodeDictionary(t, protocol, batch, test.input)
 			frames, _, err := protocol.EncodeFlightData(payload, 0)
 			if err != nil {
 				t.Fatalf("EncodeFlightData: %v", err)
@@ -683,17 +660,7 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 			if bound := saturatingProduct(expansion.rows, expansion.dictionaryPerRow); bound < actual {
 				t.Fatalf("IPC dictionary bound %d, hydrated buffers %d", bound, actual)
 			}
-			ipcEstimate, err := p.EstimateIPCRetainedSize(input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ipcPayload, err := p.EncodeIPC(input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if ipcEstimate < ipcPayload.RetainedSize() {
-				t.Fatalf("IPC estimate %d, retained %d", ipcEstimate, ipcPayload.RetainedSize())
-			}
+			estimateAndEncodeDictionary(t, p, batch, input)
 		})
 	}
 }
