@@ -118,7 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tags: ['', 'zerobus_pat']
+        tags: ['', 'zerobus_pat', 'zerobus_arrow', 'zerobus_arrow zerobus_pat']
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
@@ -167,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tags: ['', 'zerobus_pat']
+        tags: ['', 'zerobus_pat', 'zerobus_arrow', 'zerobus_arrow zerobus_pat']
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest

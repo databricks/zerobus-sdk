@@ -11,6 +11,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
+// The zerobus_arrow tag enables Flight dictionary hydration with arrow-go compute.
 const dictionaryHydrationEnabled = true
 
 func takeDictionary(dict *array.Dictionary, allocator memory.Allocator) (arrow.Array, error) {
