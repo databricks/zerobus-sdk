@@ -216,7 +216,7 @@ internal struct CArrowBatchArray
 }
 
 /// <summary>
-/// Represents a single record (either Proto or JSON) returned by get_unacked_records.
+/// Represents a Proto, JSON, or Avro record returned by get_unacked_records.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct CRecord
@@ -741,12 +741,6 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream")]
-    public static extern IntPtr SdkRecreateStream(
-        IntPtr sdk,
-        IntPtr stream,
-        ref CResult result);
-
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream_async")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool SdkRecreateStreamAsync(
@@ -832,6 +826,65 @@ internal static partial class NativeMethods
     public static extern unsafe bool StreamIngestJsonRecordsAsync(
         IntPtr stream,
         byte** jsonRecords,
+        nuint numRecords,
+        OffsetAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    // --- Avro record format (Beta); exported only by an FFI built with the `avro` feature ---
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_avro_stream_with_auth")]
+    public static extern IntPtr SdkCreateAvroStreamWithAuth(
+        IntPtr sdk,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string avroSchemaJson,
+        ref CStreamAuth auth,
+        ref CStreamConfigurationOptions options,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_avro_stream_with_auth_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkCreateAvroStreamWithAuthAsync(
+        IntPtr sdk,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string avroSchemaJson,
+        ref CStreamAuth auth,
+        ref CStreamConfigurationOptions options,
+        CreateStreamAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_avro_record")]
+    public static extern unsafe long StreamIngestAvroRecord(
+        IntPtr stream,
+        byte* data,
+        nuint dataLen,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_avro_record_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool StreamIngestAvroRecordAsync(
+        IntPtr stream,
+        byte* data,
+        nuint dataLen,
+        OffsetAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_avro_records")]
+    public static extern unsafe long StreamIngestAvroRecords(
+        IntPtr stream,
+        byte** records,
+        nuint* recordLens,
+        nuint numRecords,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_avro_records_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool StreamIngestAvroRecordsAsync(
+        IntPtr stream,
+        byte** records,
+        nuint* recordLens,
         nuint numRecords,
         OffsetAsyncCallback callback,
         IntPtr userData,
@@ -1068,6 +1121,16 @@ internal static partial class NativeMethods
     public static extern void SdkBuilderConnectionPerStream(
         IntPtr builder,
         [MarshalAs(UnmanagedType.I1)] bool enabled);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_token_cache_enabled")]
+    public static extern void SdkBuilderTokenCacheEnabled(
+        IntPtr builder,
+        [MarshalAs(UnmanagedType.I1)] bool enabled);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_token_refresh_buffer_ms")]
+    public static extern void SdkBuilderTokenRefreshBufferMs(
+        IntPtr builder,
+        ulong bufferMs);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_disable_tls")]
     public static extern void SdkBuilderDisableTls(IntPtr builder);

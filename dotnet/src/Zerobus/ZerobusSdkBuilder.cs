@@ -21,7 +21,7 @@ namespace Databricks.Zerobus;
 /// </para>
 /// </remarks>
 /// <example>
-/// OAuth credentials:
+/// OAuth client credentials or federated authentication:
 /// <code>
 /// using var sdk = ZerobusSdk.CreateBuilder()
 ///     .Endpoint(serverEndpoint)
@@ -46,6 +46,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private string? _applicationName;
     private string? _producerId;
     private bool? _connectionPerStream;
+    private bool? _tokenCacheEnabled;
+    private TimeSpan? _tokenRefreshBuffer;
     // TLS calls in call order, so the last call between DisableTls and a TLS setter wins.
     private readonly List<TlsStep> _tlsSteps = [];
 
@@ -76,11 +78,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Sets the Databricks workspace URL, used for Unity Catalog and OAuth token acquisition.
-    /// Required when using OAuth credentials; optional with a custom headers provider or a
-    /// personal access token.
+    /// Sets the Databricks workspace URL for OAuth client credentials or federated token exchange.
+    /// Custom headers providers and personal access tokens can omit it.
     /// </summary>
-    /// <param name="unityCatalogUrl">The Databricks workspace URL, used for Unity Catalog and OAuth.</param>
+    /// <param name="unityCatalogUrl">The Databricks workspace URL.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="unityCatalogUrl"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown if <paramref name="unityCatalogUrl"/> contains a NUL character.</exception>
@@ -176,7 +177,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Controls whether every JSON/protobuf stream receives a dedicated gRPC
+    /// Controls whether each JSON, protobuf, or Avro stream receives a dedicated gRPC
     /// connection. This is enabled by default. Pass <see langword="false"/> to
     /// share one HTTP/2 connection across streams.
     /// </summary>
@@ -187,6 +188,49 @@ public sealed class ZerobusSdkBuilder : IDisposable
     {
         ThrowIfConsumed();
         _connectionPerStream = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// Controls whether tokens minted by the built-in OAuth and federated
+    /// authentication paths are cached per table and reused across stream
+    /// creations and recoveries until near expiry. This is enabled by default.
+    /// Pass <see langword="false"/> to mint a fresh token for every stream
+    /// creation and recovery. Tokens are shared only across streams of the
+    /// same <see cref="ZerobusSdk"/>, so reuse the SDK. Reuse one
+    /// <see cref="StreamAuth"/> value per identity; see <see cref="StreamAuth"/>.
+    /// Has no effect on personal access token authentication or
+    /// <see cref="IHeadersProvider"/> streams.
+    /// </summary>
+    /// <param name="enabled">Whether to cache authentication tokens.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TokenCacheEnabled(bool enabled)
+    {
+        ThrowIfConsumed();
+        _tokenCacheEnabled = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how long before a cached token's expiry a new token is minted. A
+    /// stream creation or recovery in the last <paramref name="buffer"/> of a
+    /// cached token's lifetime mints a new token; there is no background
+    /// refresh. The default is 5 minutes. The real lead time is capped at half the cached
+    /// token's lifetime, and only applies when token caching is enabled.
+    /// Sub-millisecond parts are truncated. Has no effect on personal access
+    /// token authentication or <see cref="IHeadersProvider"/> streams.
+    /// </summary>
+    /// <param name="buffer">The refresh lead time. Must be zero or greater; zero refreshes only at expiry.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="buffer"/> is negative.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TokenRefreshBuffer(TimeSpan buffer)
+    {
+        ThrowIfConsumed();
+        if (buffer < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(buffer), buffer, "The token refresh buffer must be zero or greater.");
+        _tokenRefreshBuffer = buffer;
         return this;
     }
 
@@ -427,6 +471,31 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderProducerId(builderPtr, _producerId);
             if (_connectionPerStream.HasValue)
                 NativeMethods.SdkBuilderConnectionPerStream(builderPtr, _connectionPerStream.Value);
+            if (_tokenCacheEnabled.HasValue)
+            {
+                try
+                {
+                    NativeMethods.SdkBuilderTokenCacheEnabled(builderPtr, _tokenCacheEnabled.Value);
+                }
+                catch (EntryPointNotFoundException ex)
+                {
+                    throw NativeMethods.RequiresNewerFfi(
+                        "zerobus_sdk_builder_token_cache_enabled", "TokenCacheEnabled", ex);
+                }
+            }
+            if (_tokenRefreshBuffer.HasValue)
+            {
+                var bufferMs = NativeInterop.ToMilliseconds(_tokenRefreshBuffer)!.Value;
+                try
+                {
+                    NativeMethods.SdkBuilderTokenRefreshBufferMs(builderPtr, bufferMs);
+                }
+                catch (EntryPointNotFoundException ex)
+                {
+                    throw NativeMethods.RequiresNewerFfi(
+                        "zerobus_sdk_builder_token_refresh_buffer_ms", "TokenRefreshBuffer", ex);
+                }
+            }
             foreach (var step in _tlsSteps)
                 ApplyTlsStep(builderPtr, step);
         }

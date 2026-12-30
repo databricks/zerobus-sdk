@@ -1475,23 +1475,49 @@ func TestCreateStreamSharesTokenCacheAcrossStreams(t *testing.T) {
 }
 
 func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
-	conn := dialEcho(t, &echoServer{streamID: "stream-invalid"})
-	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	var dials atomic.Int64
+	dial := func() (*transport.Conn, error) {
+		dials.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	if err != nil {
+		t.Fatalf("NewWithDial: %v", err)
+	}
 	defer sdk.Close()
 	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
 
+	jsonOpts := []zerobus.StreamOption{zerobus.WithJSON()}
 	tests := []struct {
 		name  string
 		table string
 		opts  []zerobus.StreamOption
+		want  string
 	}{
-		{name: "empty table name", table: ""},
-		{name: "blank table name", table: "   "},
-		{name: "default proto without descriptor", table: "main.sales.orders"},
+		{name: "empty table name", table: "", want: "table name is required"},
+		{name: "blank table name", table: "   ", want: "table name is required"},
+		{
+			name:  "one-part table name",
+			table: "orders",
+			opts:  jsonOpts,
+			want:  `table name must be catalog.schema.table, got "orders"`,
+		},
+		{
+			name:  "default proto without descriptor",
+			table: "main.sales.orders",
+			want:  "WithProto requires a non-empty descriptor proto",
+		},
 		{
 			name:  "proto without descriptor",
 			table: "main.sales.orders",
 			opts:  []zerobus.StreamOption{zerobus.WithProto(nil)},
+			want:  "WithProto requires a non-empty descriptor proto",
+		},
+		{
+			name:  "malformed descriptor",
+			table: "main.sales.orders",
+			opts:  []zerobus.StreamOption{zerobus.WithProto([]byte("bad descriptor"))},
+			want:  "CreateStreamWithProvider: WithProto descriptor is not a valid DescriptorProto: ",
 		},
 	}
 	for _, tc := range tests {
@@ -1504,10 +1530,26 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 			if zerobus.Retryable(err) {
 				t.Errorf("error %v is retryable, want permanent", err)
 			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to contain %q", err, tc.want)
+			}
 		})
+	}
+	// The OAuth entry point shares the check and rejects before any mint.
+	st, err := sdk.CreateStream(context.Background(), "orders", "client-id", "client-secret", jsonOpts...)
+	if err == nil {
+		_ = st.Close()
+		t.Fatal("CreateStream succeeded, want a validation error")
+	}
+	const wantTable = `table name must be catalog.schema.table, got "orders"`
+	if zerobus.Retryable(err) || !strings.Contains(err.Error(), wantTable) {
+		t.Errorf("CreateStream error = %v, want a permanent %q", err, wantTable)
 	}
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
+	}
+	if n := dials.Load(); n != 0 {
+		t.Errorf("SDK dialed %d times, want 0 after rejected creates", n)
 	}
 }
 

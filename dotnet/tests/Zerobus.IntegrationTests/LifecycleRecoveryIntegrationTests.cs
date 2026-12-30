@@ -334,14 +334,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
             startGate.Wait();
             await Task.Delay(20);
 
-            try
-            {
-                stream.Dispose();
-            }
-            catch (ZerobusException)
-            {
-                // Dispose may surface close failure when racing with active ingesters.
-            }
+            stream.Dispose();
         });
 
         startGate.Set();
@@ -703,7 +696,9 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
 
         var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
-        Assert.That(ex.Message, Does.Contain("active stream"));
+        Assert.That(ex.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Contain("must be closed"));
+        Assert.That(fixture.MockServer.GetStreamCreateCount(), Is.EqualTo(1));
     }
 
     [Test]
@@ -724,7 +719,9 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
 
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(stream));
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
-        Assert.That(ex.Message, Does.Contain("active stream"));
+        Assert.That(ex.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Contain("must be closed"));
+        Assert.That(fixture.MockServer.GetStreamCreateCount(), Is.EqualTo(1));
     }
 }
 

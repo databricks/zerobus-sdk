@@ -120,6 +120,78 @@ public class ZerobusSdkBuilderTests
         Assert.That(ex.Message, Does.Contain("producer_id"));
     }
 
+    [Test]
+    public void TokenCacheEnabled_ReturnsSameBuilderInstance()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+
+        var returned = builder.TokenCacheEnabled(false);
+
+        Assert.That(returned, Is.SameAs(builder));
+    }
+
+    [Test]
+    public void TokenRefreshBuffer_ReturnsSameBuilderInstance()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+
+        var returned = builder.TokenRefreshBuffer(TimeSpan.FromMinutes(1));
+
+        Assert.That(returned, Is.SameAs(builder));
+    }
+
+    [Test]
+    public void TokenRefreshBuffer_Zero_Build_Succeeds()
+    {
+        var builder = ZerobusSdk.CreateBuilder()
+            .Endpoint("https://zerobus.databricks.com")
+            .UnityCatalogUrl("https://workspace.databricks.com")
+            .TokenRefreshBuffer(TimeSpan.Zero);
+
+        using var sdk = builder.Build();
+        Assert.That(sdk, Is.Not.Null);
+    }
+
+    [Test]
+    public void TokenRefreshBuffer_MaxValue_Build_Succeeds()
+    {
+        var builder = ZerobusSdk.CreateBuilder()
+            .Endpoint("https://zerobus.databricks.com")
+            .UnityCatalogUrl("https://workspace.databricks.com")
+            .TokenRefreshBuffer(TimeSpan.MaxValue);
+
+        using var sdk = builder.Build();
+        Assert.That(sdk, Is.Not.Null);
+    }
+
+    // The conversion Build uses for the refresh buffer: sub-millisecond parts are
+    // truncated, and TimeSpan.MaxValue fits in a ulong of milliseconds.
+    [TestCase(9999L, 0UL)]
+    [TestCase(10000L, 1UL)]
+    [TestCase(10001L, 1UL)]
+    [TestCase(long.MaxValue, 922337203685477UL)]
+    public void TokenRefreshBuffer_ToMilliseconds_TruncatesToWholeMilliseconds(long ticks, ulong expected)
+    {
+        Assert.That(NativeInterop.ToMilliseconds(TimeSpan.FromTicks(ticks)), Is.EqualTo(expected));
+    }
+
+    // -------------------------------------------------------------------------
+    // Negative token refresh buffer is rejected in the setter
+    // -------------------------------------------------------------------------
+
+    [TestCase(-1L)]
+    [TestCase(-TimeSpan.TicksPerSecond)]
+    [TestCase(long.MinValue)]
+    public void TokenRefreshBuffer_Negative_ThrowsArgumentOutOfRangeException(long ticks)
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(
+            () => builder.TokenRefreshBuffer(TimeSpan.FromTicks(ticks)))!;
+
+        Assert.That(ex.ParamName, Is.EqualTo("buffer"));
+    }
+
     // -------------------------------------------------------------------------
     // Null argument guards
     // -------------------------------------------------------------------------
@@ -253,6 +325,24 @@ public class ZerobusSdkBuilderTests
         builder.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => builder.ConnectionPerStream(false));
+    }
+
+    [Test]
+    public void TokenCacheEnabled_AfterDispose_ThrowsObjectDisposedException()
+    {
+        var builder = ZerobusSdk.CreateBuilder();
+        builder.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => builder.TokenCacheEnabled(true));
+    }
+
+    [Test]
+    public void TokenRefreshBuffer_AfterDispose_ThrowsObjectDisposedException()
+    {
+        var builder = ZerobusSdk.CreateBuilder();
+        builder.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => builder.TokenRefreshBuffer(TimeSpan.FromMinutes(1)));
     }
 
     [Test]

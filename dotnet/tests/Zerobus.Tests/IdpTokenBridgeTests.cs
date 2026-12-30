@@ -25,6 +25,56 @@ public class IdpTokenBridgeTests
         }
     }
 
+    [Test]
+    public void NativeCallback_FlowsSupplierContextAcrossAwaitAndClearsItOnFailure()
+    {
+        var inCallback = false;
+        var result = InvokeCallback(() =>
+        {
+            inCallback = Task.Run(async () =>
+            {
+                await Task.Yield();
+                return NativeCallbackScope.IsActive;
+            }).GetAwaiter().GetResult();
+            throw new InvalidOperationException("Test supplier failure");
+        });
+        try
+        {
+            Assert.That(inCallback, Is.True);
+            Assert.That(NativeCallbackScope.IsActive, Is.False);
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_AsyncSupplierRecreateFailsAfterAwait()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        using var stream = new ZerobusArrowStream(IntPtr.Zero);
+        ZerobusException? error = null;
+        var result = InvokeCallback(AsyncSupplier(async _ =>
+        {
+            await Task.Yield();
+            try { using var unexpected = sdk.RecreateStream(stream); }
+            catch (ZerobusException ex) { error = ex; }
+            return "jwt";
+        }));
+        try
+        {
+            Assert.That(Marshal.PtrToStringUTF8(result.Token), Is.EqualTo("jwt"));
+            Assert.That(error?.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+            Assert.That(error!.IsRetryable, Is.False);
+            Assert.That(NativeCallbackScope.IsActive, Is.False);
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
     private static IEnumerable<TestCaseData> InvalidTokens()
     {
         // Names avoid embedding a raw NUL byte in the discovered test name.
@@ -355,6 +405,58 @@ public class IdpTokenBridgeTests
         for (var i = 0; i < size; i++) Marshal.WriteByte(output, i, 0);
         Marshal.WriteIntPtr(output, (IntPtr)size);
         return output;
+    }
+
+    // The lifetime token is canceled during the call; the supplier observes it, and the
+    // cancellation is terminal, with the canceled message.
+    [Test]
+    public void FederatedAsyncSupplier_CanceledDuringCall_IsTerminal()
+    {
+        using var lifetime = new CancellationTokenSource();
+        async Task<string> Supply(CancellationToken token)
+        {
+            await Task.Yield();
+            lifetime.Cancel();
+            token.ThrowIfCancellationRequested();
+            return "unused";
+        }
+        var auth = (StreamAuth.FederatedAuth)StreamAuth.Federated(Supply, lifetime.Token);
+        var result = InvokeCallback(auth.IdpTokenSupplier);
+        try
+        {
+            Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo("The credential supplier was canceled."));
+            Assert.That(result.IsRetryable, Is.Zero);
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
+    // A timeout from the identity provider while the lifetime token is live is an ordinary
+    // failure, so it stays retryable.
+    [Test]
+    public void FederatedAsyncSupplier_TaskCanceledWhileLive_IsRetryable()
+    {
+        using var lifetime = new CancellationTokenSource();
+        async Task<string> Supply(CancellationToken _)
+        {
+            await Task.Yield();
+            throw new TaskCanceledException("idp timed out");
+        }
+        var auth = (StreamAuth.FederatedAuth)StreamAuth.Federated(Supply, lifetime.Token);
+        var result = InvokeCallback(auth.IdpTokenSupplier);
+        try
+        {
+            Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo("idp timed out"));
+            Assert.That(result.IsRetryable, Is.EqualTo((byte)1));
+        }
+        finally
+        {
+            FreeResult(result);
+        }
     }
 
     private static CIdpToken InvokeCallback(Func<string> supplier)
