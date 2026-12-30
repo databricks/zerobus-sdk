@@ -11,6 +11,11 @@
   SDK-managed HTTP requests. File sources are checked at `New` and read again for
   later TLS connections. Server certificates are checked against the dialed
   address, including IPs.
+- With TLS file options, the SDK reads the files again before each stream open,
+  stream recovery and unary attempt, and uses a new gRPC connection when they
+  changed, as the Rust SDK does. A stream or call on the old connection keeps it
+  until it ends. If the files cannot be read or used, the current connection is
+  kept.
 
 ### Bug Fixes
 

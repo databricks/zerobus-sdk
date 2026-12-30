@@ -148,6 +148,13 @@ func rootsFor(t *testing.T, cas ...testCA) *x509.CertPool {
 
 func startMTLSGRPC(t *testing.T, initial testCredential, clientRoots *x509.CertPool) (string, func(testCredential), <-chan string) {
 	t.Helper()
+	return startMTLSServer(t, initial, clientRoots, &echoServer{streamID: "tls-test"})
+}
+
+// startMTLSServer serves srv with mutual TLS. The channel gets the client
+// certificate name of each stream and unary call.
+func startMTLSServer(t *testing.T, initial testCredential, clientRoots *x509.CertPool, srv zerobuspb.ZerobusServer) (string, func(testCredential), <-chan string) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +162,16 @@ func startMTLSGRPC(t *testing.T, initial testCredential, clientRoots *x509.CertP
 	currentCert := &atomic.Pointer[tls.Certificate]{}
 	currentCert.Store(&initial.cert)
 	peerNames := make(chan string, 10)
+	record := func(ctx context.Context) {
+		if p, ok := peer.FromContext(ctx); ok {
+			if info, ok := p.AuthInfo.(credentials.TLSInfo); ok && len(info.State.PeerCertificates) != 0 {
+				select {
+				case peerNames <- info.State.PeerCertificates[0].Subject.CommonName:
+				default:
+				}
+			}
+		}
+	}
 	serverTLS := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		ClientAuth: tls.RequireAndVerifyClientCert,
@@ -166,18 +183,15 @@ func startMTLSGRPC(t *testing.T, initial testCredential, clientRoots *x509.CertP
 	server := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(serverTLS)),
 		grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-			if p, ok := peer.FromContext(stream.Context()); ok {
-				if info, ok := p.AuthInfo.(credentials.TLSInfo); ok && len(info.State.PeerCertificates) != 0 {
-					select {
-					case peerNames <- info.State.PeerCertificates[0].Subject.CommonName:
-					default:
-					}
-				}
-			}
+			record(stream.Context())
 			return handler(srv, stream)
 		}),
+		grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			record(ctx)
+			return handler(ctx, req)
+		}),
 	)
-	zerobuspb.RegisterZerobusServer(server, &echoServer{streamID: "tls-test"})
+	zerobuspb.RegisterZerobusServer(server, srv)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -542,6 +556,113 @@ func TestTLSFilesAreReloadedForNextConnection(t *testing.T) {
 		t.Fatalf("second client certificate = %q, want second-client", got)
 	}
 	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// rotationServer acks streams like echoServer and accepts unary calls.
+type rotationServer struct{ *echoServer }
+
+func (rotationServer) InsertRecords(context.Context, *zerobuspb.InsertRecordsRequest) (*zerobuspb.InsertRecordsResponse, error) {
+	return &zerobuspb.InsertRecordsResponse{}, nil
+}
+
+// rotationFiles writes a client identity to files and returns the options that
+// read them.
+func rotationFiles(t *testing.T, ca testCA, client testCredential) (zerobus.Option, zerobus.Option, func(testCredential)) {
+	t.Helper()
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client-key.pem")
+	writeTLSFile(t, caPath, ca.certPEM)
+	write := func(c testCredential) {
+		writeTLSFile(t, certPath, c.certPEM)
+		writeTLSFile(t, keyPath, c.keyPEM)
+	}
+	write(client)
+	return zerobus.WithCACertificateFile(caPath), zerobus.WithClientIdentityFiles(certPath, keyPath), write
+}
+
+// TestTLSRotationReachesSharedConnections pins that a new stream on the shared
+// stream connection and a unary attempt get a new connection after the files
+// change, while a stream on the old connection keeps working.
+func TestTLSRotationReachesSharedConnections(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	clientOne := ca.issue(t, "first-client", false)
+	clientTwo := ca.issue(t, "second-client", false)
+	addr, _, peerNames := startMTLSServer(t, ca.issue(t, "server", true), rootsFor(t, ca),
+		rotationServer{&echoServer{streamID: "tls-test"}})
+	caOption, identityOption, rotate := rotationFiles(t, ca, clientOne)
+	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+		caOption, identityOption, zerobus.WithConnectionPerStream(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
+	unary, err := sdk.NewUnaryClientWithProvider("catalog.schema.table", provider, zerobus.WithUnaryJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingestUnary := func(want string) {
+		t.Helper()
+		if _, err := unary.IngestRecords(context.Background(), [][]byte{[]byte(`{"id":1}`)}); err != nil {
+			t.Fatalf("IngestRecords: %v", err)
+		}
+		if got := receiveWithin(t, peerNames); got != want {
+			t.Errorf("unary client certificate = %q, want %q", got, want)
+		}
+	}
+
+	first := openTLSStream(t, sdk, provider)
+	if got := receiveWithin(t, peerNames); got != "first-client" {
+		t.Fatalf("first stream client certificate = %q, want first-client", got)
+	}
+	ingestUnary("first-client")
+
+	rotate(clientTwo)
+	openTLSStream(t, sdk, provider)
+	if got := receiveWithin(t, peerNames); got != "second-client" {
+		t.Errorf("stream after rotation: client certificate = %q, want second-client", got)
+	}
+	ingestUnary("second-client")
+	if _, err := first.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Flush(); err != nil {
+		t.Fatalf("stream on the replaced connection: Flush: %v", err)
+	}
+}
+
+// TestTLSRotationReachesDedicatedRecovery pins that a stream's recovery gets a
+// new dedicated connection after the files change.
+func TestTLSRotationReachesDedicatedRecovery(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	clientOne := ca.issue(t, "first-client", false)
+	clientTwo := ca.issue(t, "second-client", false)
+	caOption, identityOption, rotate := rotationFiles(t, ca, clientOne)
+	server := &echoServer{streamID: "tls-test", endAfterCreate: 1}
+	server.createHook = func(n int64) error {
+		if n == 1 {
+			rotate(clientTwo)
+		}
+		return nil
+	}
+	addr, _, peerNames := startMTLSServer(t, ca.issue(t, "server", true), rootsFor(t, ca), server)
+	sdk, err := zerobus.New("https://"+addr, "https://workspace.example", caOption, identityOption)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	stream := openTLSStream(t, sdk, zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}))
+	if got := receiveWithin(t, peerNames); got != "first-client" {
+		t.Fatalf("first open: client certificate = %q, want first-client", got)
+	}
+	if got := receiveWithin(t, peerNames); got != "second-client" {
+		t.Fatalf("recovery: client certificate = %q, want second-client", got)
+	}
+	if err := stream.Flush(); err != nil {
 		t.Fatal(err)
 	}
 }

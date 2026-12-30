@@ -111,11 +111,7 @@ func TestEphemeralOpenerCloseWaitsForDroppedConn(t *testing.T) {
 				grpc.WithTransportCredentials(insecure.NewCredentials()),
 			))
 	}
-	conn, err := dial()
-	if err != nil {
-		t.Fatal(err)
-	}
-	o := &ephemeralOpener{conn: conn, dial: dial}
+	o := &ephemeralOpener{conns: transport.NewShared(nil, dial, nil), owned: true}
 	params := StreamParams{
 		TableName:       "main.sales.orders",
 		RecordType:      zerobuspb.RecordType_JSON,

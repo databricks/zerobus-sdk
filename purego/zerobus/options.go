@@ -85,7 +85,8 @@ func WithCACertificatePEM(pem []byte) Option {
 
 // WithCACertificateFile adds CA certificates from a PEM file, read as
 // WithCACertificatePEM reads its data. The SDK reads the file for each new TLS
-// connection, so replacing it affects later connections. After New, a missing
+// connection, and before each stream open, stream recovery and unary attempt,
+// when it opens a new gRPC connection if the file changed. After New, a missing
 // or bad file fails each new connection until it is fixed; see the TLS section
 // of the README. Use an absolute path. It applies to gRPC and SDK-managed HTTP
 // requests.
@@ -115,8 +116,9 @@ func WithClientIdentityPEM(certPEM, keyPEM []byte) Option {
 
 // WithClientIdentityFiles sets a client certificate chain and private key
 // from PEM files. Both paths may name the same file when it holds both. The SDK
-// reads both files for each new TLS connection, so replacing them affects
-// later connections. After New, a missing or bad file fails each new connection
+// reads both files for each new TLS connection, and before each stream open,
+// stream recovery and unary attempt, when it opens a new gRPC connection if
+// they changed. After New, a missing or bad file fails each new connection
 // until it is fixed; see the TLS section of the README. Use absolute paths. It
 // applies to gRPC and SDK-managed HTTP requests.
 func WithClientIdentityFiles(certPath, keyPath string) Option {

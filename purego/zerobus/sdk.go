@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -70,17 +69,23 @@ func NewStaticHeadersProvider(headers map[string]string) HeadersProvider {
 
 // SDK creates streams and unary clients and owns their connection state.
 type SDK struct {
-	zerobusEndpoint     string
-	ucEndpoint          string
-	conn                *transport.Conn
+	zerobusEndpoint string
+	ucEndpoint      string
+	// streamConns is the connection shared by streams when
+	// WithConnectionPerStream(false) is set; nil otherwise.
+	streamConns         *transport.Shared
 	connectionPerStream bool
 	dialConn            func() (*transport.Conn, error)
 	// dialUnaryConn dials the connection shared by unary clients. It differs from
 	// dialConn only in keepalive settings.
 	dialUnaryConn func() (*transport.Conn, error)
-	// unaryConn is shared by every unary client, dialed on first use and never
+	// unaryConns is shared by every unary client, dialed on first use and never
 	// used by streams. Guarded by mu.
-	unaryConn *transport.Conn
+	unaryConns *transport.Shared
+	// tlsFiles is set when a TLS helper reads a file. Then each stream open,
+	// recovery and unary attempt checks the files, and gets a new connection
+	// if they changed.
+	tlsFiles *managedTLS
 	// Shared OAuth token cache across streams and unary clients.
 	tokenCache *auth.SharedTokenCache
 	httpClient *http.Client
@@ -89,7 +94,7 @@ type SDK struct {
 	ownsHTTPClient            bool
 	dynamicSchemaFetchTimeout time.Duration
 
-	// mu guards the open-stream set, unaryConn and the closed flag.
+	// mu guards the open-stream set, unaryConns and the closed flag.
 	mu     sync.Mutex
 	closed bool
 	// closeCtx is canceled by Close, to end unary attempts in flight and wake
@@ -102,17 +107,22 @@ type SDK struct {
 
 const defaultDynamicSchemaFetchTimeout = 10 * time.Second
 
-// newSDK builds an SDK around an existing connection.
+// newSDK builds an SDK around an existing connection, which streams share if it
+// is not nil.
 func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkConfig) *SDK {
 	fetchTimeout := cfg.dynamicSchemaFetchTimeout
 	if fetchTimeout <= 0 {
 		fetchTimeout = defaultDynamicSchemaFetchTimeout
 	}
 	closeCtx, signalClose := context.WithCancel(context.Background())
+	var streamConns *transport.Shared
+	if conn != nil {
+		streamConns = transport.NewShared(conn, nil, nil)
+	}
 	return &SDK{
 		zerobusEndpoint:           strings.TrimSpace(zerobusEndpoint),
 		ucEndpoint:                strings.TrimSpace(ucEndpoint),
-		conn:                      conn,
+		streamConns:               streamConns,
 		connectionPerStream:       cfg.connectionPerStream,
 		tokenCache:                auth.NewSharedTokenCache(),
 		httpClient:                cfg.httpClient,
@@ -189,15 +199,17 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	dialConn := func() (*transport.Conn, error) {
 		return transport.Dial(target, dialOpts...)
 	}
-	var conn *transport.Conn
+	sdk := newSDK(nil, zerobusEndpoint, ucEndpoint, cfg)
+	if managed != nil && managed.hasFiles() {
+		sdk.tlsFiles = managed
+	}
+	sdk.dialConn = dialConn
 	if !cfg.connectionPerStream {
-		conn, err = dialConn()
+		sdk.streamConns, err = sdk.dialShared(dialConn)
 		if err != nil {
 			return nil, &Error{Op: "New", cause: err, retryable: false}
 		}
 	}
-	sdk := newSDK(conn, zerobusEndpoint, ucEndpoint, cfg)
-	sdk.dialConn = dialConn
 	unaryDialOpts := append(append([]transport.DialOption(nil), dialOpts...), transport.WithUnaryKeepalive())
 	sdk.dialUnaryConn = func() (*transport.Conn, error) {
 		return transport.Dial(target, unaryDialOpts...)
@@ -225,17 +237,17 @@ func (s *SDK) Close() error {
 	for st := range s.streams {
 		open = append(open, st)
 	}
-	conn := s.conn
-	unaryConn := s.unaryConn
+	streamConns := s.streamConns
+	unaryConns := s.unaryConns
 	s.streams = nil
-	s.conn = nil
-	s.unaryConn = nil
+	s.streamConns = nil
+	s.unaryConns = nil
 	s.mu.Unlock()
 
 	errs := make([]error, len(open)+2)
 	// No stream uses the unary connection, so it need not wait for teardown.
-	if unaryConn != nil {
-		errs[len(open)+1] = unaryConn.Close()
+	if unaryConns != nil {
+		errs[len(open)+1] = unaryConns.Close()
 	}
 	var wg sync.WaitGroup
 	for i, st := range open {
@@ -250,8 +262,8 @@ func (s *SDK) Close() error {
 		s.httpClient.CloseIdleConnections()
 	}
 	// Close the shared connection after stream teardown.
-	if conn != nil {
-		errs[len(open)] = conn.Close()
+	if streamConns != nil {
+		errs[len(open)] = streamConns.Close()
 	}
 	return wrapErr("Close", errors.Join(errs...))
 }
@@ -397,22 +409,16 @@ func (s *SDK) createStreamConfigured(
 	if sc.waitReady {
 		openingCtx = ctx
 	}
-	conn, dedicated, err := s.connectionForStream()
+	conns, dedicated, err := s.connectionForStream()
 	if err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	var coreConn io.Closer
-	var core *stream.CoreStream[*zerobuspb.EphemeralStreamRequest, *zerobuspb.EphemeralStreamResponse]
-	if dedicated {
-		core, coreConn, err = stream.NewProtoJSONStreamWithDial(
-			openingCtx, conn, s.dialConn, params, sc.cfg, sc.callback,
-		)
-	} else {
-		core, err = stream.NewProtoJSONStream(openingCtx, conn, params, sc.cfg, sc.callback)
-	}
+	core, coreConn, err := stream.NewProtoJSONStream(
+		openingCtx, conns, dedicated, params, sc.cfg, sc.callback,
+	)
 	if err != nil {
 		if dedicated {
-			_ = conn.Close()
+			_ = conns.Close()
 		}
 		return nil, wrapErr(op, err)
 	}
@@ -422,9 +428,7 @@ func (s *SDK) createStreamConfigured(
 		recordType:              sc.recordType,
 		maxBatchRecords:         positiveOrDefault(sc.cfg.MaxBatchRecords, stream.DefaultMaxBatchRecords),
 		maxBufferedPayloadBytes: positiveOrDefault64(sc.cfg.MaxBufferedPayloadBytes, stream.DefaultMaxBufferedPayloadBytes),
-	}
-	if dedicated {
-		st.streamConn = coreConn
+		streamConn:              coreConn,
 	}
 	if sc.recordType == zerobuspb.RecordType_PROTO {
 		st.jsonConverter, st.jsonConverterErr = dynamicproto.NewFromDescriptorProtoBytes(sc.descriptor)
@@ -450,21 +454,44 @@ func (s *SDK) createStreamConfigured(
 	return st, nil
 }
 
-// connectionForStream gives a stream its own connection or the SDK's shared one.
-func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
+// connectionForStream gives a stream its own connection or the SDK's shared
+// one. The bool is true for a connection of its own.
+func (s *SDK) connectionForStream() (*transport.Shared, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, false, fmt.Errorf("SDK is closed")
 	}
 	if !s.connectionPerStream {
-		return s.conn, false, nil
+		if s.streamConns == nil {
+			return nil, false, fmt.Errorf("connection is unavailable")
+		}
+		return s.streamConns, false, nil
 	}
 	if s.dialConn == nil {
 		return nil, false, fmt.Errorf("connection dialer is unavailable")
 	}
-	conn, err := s.dialConn()
-	return conn, true, err
+	conns, err := s.dialShared(s.dialConn)
+	return conns, true, err
+}
+
+// dialShared returns a connection source over dial with its first connection
+// dialed. With TLS files, the source replaces the connection when the files
+// changed since its dial.
+func (s *SDK) dialShared(dial func() (*transport.Conn, error)) (*transport.Shared, error) {
+	var conns *transport.Shared
+	if s.tlsFiles == nil {
+		conns = transport.NewShared(nil, dial, nil)
+	} else {
+		watch := &tlsWatch{tls: *s.tlsFiles}
+		conns = transport.NewShared(nil, watch.dialer(dial), watch.changed)
+	}
+	lease, err := conns.Acquire()
+	if err != nil {
+		return nil, err
+	}
+	lease.Release()
+	return conns, nil
 }
 
 // validateStreamArgs fails fast on invalid stream arguments. tableName must
