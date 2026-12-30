@@ -11,6 +11,7 @@ import (
 )
 
 // supportsDictionaryTake follows arrow-go's array_take kernel registrations.
+// Null values are left out: arrow-go cannot read back their IPC dictionary.
 func supportsDictionaryTake(typ arrow.DataType) bool {
 	id := typ.ID()
 	if arrow.IsPrimitive(id) {
@@ -20,7 +21,7 @@ func supportsDictionaryTake(typ arrow.DataType) bool {
 		return true
 	}
 	switch id {
-	case arrow.NULL, arrow.DECIMAL128, arrow.DECIMAL256, arrow.FIXED_SIZE_BINARY:
+	case arrow.DECIMAL128, arrow.DECIMAL256, arrow.FIXED_SIZE_BINARY:
 		return true
 	case arrow.EXTENSION:
 		return supportsDictionaryTake(typ.(arrow.ExtensionType).StorageType())

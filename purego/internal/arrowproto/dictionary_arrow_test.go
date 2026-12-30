@@ -60,6 +60,7 @@ func TestDictionaryExtensionAndWidePrimitivesRejected(t *testing.T) {
 		want string
 	}{
 		{"extension", extensions.NewOpaqueType(arrow.BinaryTypes.String, "text", "test"), "arrow protocol: dictionary extension values are not supported by Flight hydration"},
+		{"null", arrow.Null, "arrow protocol: dictionary value type null is not supported by Flight hydration"},
 		{"wide", wide, "arrow protocol: dictionary value type month_day_nano_interval is not supported by Flight hydration"},
 		{"wide list child", arrow.ListOf(wide), "arrow protocol: dictionary value type list<item: month_day_nano_interval, nullable> is not supported by Flight hydration"},
 		{"wide struct child", arrow.StructOf(arrow.Field{Name: "c", Type: wide}), "arrow protocol: dictionary value type struct<c: month_day_nano_interval> is not supported by Flight hydration"},
