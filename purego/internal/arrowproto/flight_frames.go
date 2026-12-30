@@ -1,15 +1,18 @@
 package arrowproto
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	flatbuffers "github.com/google/flatbuffers/go"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -58,6 +61,12 @@ func (p *Protocol) EncodeFlightData(
 }
 
 func (p *Protocol) writeFlightPayload(payload *Payload, emitter *flightFrameEmitter) error {
+	if header, body, ok, err := p.singleChunkFlightMessage(payload); err != nil {
+		return err
+	} else if ok {
+		return emitter.sendCanonicalRecordBatch(header, body)
+	}
+
 	options, err := p.flightWriterOptions()
 	if err != nil {
 		return err
@@ -73,13 +82,109 @@ func (p *Protocol) writeFlightPayload(payload *Payload, emitter *flightFrameEmit
 	return nil
 }
 
+func (p *Protocol) singleChunkFlightMessage(
+	payload *Payload,
+) (header, body []byte, direct bool, err error) {
+	if payload == nil || len(payload.chunkRows) != 1 || payload.chunkRows[0] <= 0 ||
+		uint64(payload.chunkRows[0]) != payload.rows {
+		return nil, nil, false, nil
+	}
+	for _, field := range p.schema.Fields() {
+		switch field.Type.ID() {
+		case arrow.STRING_VIEW, arrow.BINARY_VIEW:
+			return nil, nil, false, nil
+		}
+	}
+	return canonicalIPCRecordBatchMessage(payload.ipcBytes)
+}
+
+func canonicalIPCRecordBatchMessage(data []byte) (
+	header, body []byte, direct bool, err error,
+) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			header, body, direct = nil, nil, false
+			err = fmt.Errorf("arrow protocol: invalid canonical IPC message: %v", recovered)
+		}
+	}()
+
+	var sawSchema, sawRecordBatch bool
+	for offset := 0; offset < len(data); {
+		if len(data)-offset < 4 {
+			return nil, nil, false, fmt.Errorf("arrow protocol: truncated canonical IPC framing")
+		}
+		prefix := binary.LittleEndian.Uint32(data[offset:])
+		offset += 4
+		if prefix == 0 {
+			if offset != len(data) || !sawSchema || !sawRecordBatch {
+				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC end marker")
+			}
+			return header, body, true, nil
+		}
+
+		metadataLength := prefix
+		if prefix == math.MaxUint32 {
+			if len(data)-offset < 4 {
+				return nil, nil, false, fmt.Errorf("arrow protocol: truncated canonical IPC metadata length")
+			}
+			metadataLength = binary.LittleEndian.Uint32(data[offset:])
+			offset += 4
+			if metadataLength == 0 {
+				if offset != len(data) || !sawSchema || !sawRecordBatch {
+					return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC end marker")
+				}
+				return header, body, true, nil
+			}
+		}
+		if metadataLength < 4 || uint64(metadataLength) > uint64(len(data)-offset) {
+			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC metadata length")
+		}
+		metadata := data[offset : offset+int(metadataLength)]
+		offset += int(metadataLength)
+		table := flatbuffers.Table{Bytes: metadata, Pos: flatbuffers.GetUOffsetT(metadata)}
+		typeOffset := flatbuffers.UOffsetT(table.Offset(6))
+		if typeOffset == 0 {
+			return nil, nil, false, fmt.Errorf("arrow protocol: canonical IPC message has no type")
+		}
+		messageType := ipc.MessageType(table.GetByte(typeOffset + table.Pos))
+		bodyLength := int64(0)
+		if bodyOffset := flatbuffers.UOffsetT(table.Offset(10)); bodyOffset != 0 {
+			bodyLength = table.GetInt64(bodyOffset + table.Pos)
+		}
+		if bodyLength < 0 || bodyLength > int64(len(data)-offset) {
+			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC body length")
+		}
+		messageBody := data[offset : offset+int(bodyLength)]
+		offset += int(bodyLength)
+
+		switch messageType {
+		case ipc.MessageSchema:
+			if sawSchema || sawRecordBatch || bodyLength != 0 {
+				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC schema message")
+			}
+			sawSchema = true
+		case ipc.MessageRecordBatch:
+			if !sawSchema || sawRecordBatch {
+				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC record-batch sequence")
+			}
+			sawRecordBatch = true
+			header, body = metadata, messageBody
+		default:
+			return nil, nil, false, nil
+		}
+	}
+	return nil, nil, false, fmt.Errorf("arrow protocol: canonical IPC stream has no end marker")
+}
+
 // flightFrameEmitter stamps record-batch offsets and sends each frame to its sink.
 type flightFrameEmitter struct {
-	frames     []*flight.FlightData
-	sink       func(*flight.FlightData) error
-	nextOffset int64
-	exhausted  bool
-	wantSchema bool
+	frames         []*flight.FlightData
+	sink           func(*flight.FlightData) error
+	nextOffset     int64
+	exhausted      bool
+	wantSchema     bool
+	directFrame    flight.FlightData
+	directMetadata [33]byte
 }
 
 func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
@@ -117,6 +222,34 @@ func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
 	if err != nil {
 		return fmt.Errorf("arrow protocol: marshal Flight frame metadata: %w", err)
 	}
+	frame.AppMetadata = metadata
+	if err := e.sink(frame); err != nil {
+		return err
+	}
+	if e.nextOffset == math.MaxInt64 {
+		e.exhausted = true
+	} else {
+		e.nextOffset++
+	}
+	return nil
+}
+
+func (e *flightFrameEmitter) sendCanonicalRecordBatch(header, body []byte) error {
+	if !e.wantSchema {
+		return fmt.Errorf("arrow protocol: Flight encoder emitted a duplicate schema frame")
+	}
+	e.wantSchema = false
+	if e.exhausted {
+		return fmt.Errorf("arrow protocol: Flight frame offset space exhausted")
+	}
+
+	frame := &e.directFrame
+	frame.DataHeader = header
+	frame.DataBody = body
+	metadata := e.directMetadata[:0]
+	metadata = append(metadata, `{"offset_id":`...)
+	metadata = strconv.AppendInt(metadata, e.nextOffset, 10)
+	metadata = append(metadata, '}')
 	frame.AppMetadata = metadata
 	if err := e.sink(frame); err != nil {
 		return err

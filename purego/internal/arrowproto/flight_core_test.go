@@ -3,6 +3,7 @@
 package arrowproto
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -207,6 +208,69 @@ func coreConfig() stream.Config {
 	cfg.RecoveryBackoff = time.Millisecond
 	cfg.DrainTimeout = 3 * time.Second
 	return cfg
+}
+
+func TestFlightCoreOneChunkSendsCanonicalMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		compression Compression
+	}{
+		{name: "none", compression: CompressionNone},
+		{name: "lz4", compression: CompressionLZ4},
+		{name: "zstd", compression: CompressionZstd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, fake := coreFlightSetup(t, coreConfig(), false, Options{Compression: tc.compression})
+			c := coreConnection(t, ctx, fake)
+			rows := []int32{3, 5, 8, 13}
+			batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), rows)
+			defer batch.Release()
+
+			payload, err := s.protocol.EncodeRecordBatch(batch)
+			if err != nil || len(payload.chunkRows) != 1 {
+				t.Fatalf("EncodeRecordBatch chunks=%v, error=%v", payload.chunkRows, err)
+			}
+			canonical := &flightDataCollector{}
+			options, err := s.protocol.flightWriterOptions()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := flight.NewRecordWriter(canonical, options...)
+			if err := writer.Write(batch); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if len(canonical.frames) != 2 {
+				t.Fatalf("canonical frames = %d, want schema and one batch", len(canonical.frames))
+			}
+
+			if _, err := s.IngestRecordBatch(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			event := coreEvent(t, ctx, c)
+			if event.err != nil {
+				t.Fatal(event.err)
+			}
+			want := canonical.frames[1]
+			if !bytes.Equal(event.frame.DataHeader, want.DataHeader) ||
+				!bytes.Equal(event.frame.DataBody, want.DataBody) {
+				t.Fatal("sent frame differs from canonical Flight IPC message")
+			}
+			if got := coreRows(t, c, event.frame); !reflect.DeepEqual(got, rows) {
+				t.Fatalf("server decoded rows = %v, want %v", got, rows)
+			}
+			metadata, err := ParseFlightBatchMetadata(event.frame.AppMetadata)
+			if err != nil || metadata.OffsetID != 0 {
+				t.Fatalf("frame metadata = %+v, error = %v", metadata, err)
+			}
+			coreAck(c, 0, len(rows))
+			if err := s.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestFlightCoreCumulativeAckFlushAndCloseDrain(t *testing.T) {
