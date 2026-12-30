@@ -29,7 +29,7 @@ var noProxyEnv = []string{
 // FromEnvironment returns the proxy for host, or nil when it must connect
 // directly. It follows gRPC's proxy and no-proxy environment variable order.
 func FromEnvironment(host string) (*url.URL, error) {
-	if isLoopbackHost(host) || matchesNoProxy(host, firstEnvironmentValue(noProxyEnv)) {
+	if IsLoopbackHost(host) || matchesNoProxy(host, firstEnvironmentValue(noProxyEnv)) {
 		return nil, nil
 	}
 	name, value := firstEnvironmentEntry(proxyEnv)
@@ -37,15 +37,10 @@ func FromEnvironment(host string) (*url.URL, error) {
 		return nil, nil
 	}
 
-	proxyURL, err := url.Parse(value)
-	if err != nil {
-		if strings.Contains(value, "://") {
-			return nil, fmt.Errorf("invalid proxy URL in %s", name)
-		}
-		proxyURL, err = url.Parse("http://" + value)
-	} else if proxyURL.Scheme == "" || proxyURL.Hostname() == "" {
-		proxyURL, err = url.Parse("http://" + value)
+	if !strings.Contains(value, "://") {
+		value = "http://" + value
 	}
+	proxyURL, err := url.Parse(value)
 	if err != nil {
 		return nil, fmt.Errorf("invalid proxy URL in %s", name)
 	}
@@ -65,7 +60,8 @@ func firstEnvironmentEntry(names []string) (name, value string) {
 	return "", ""
 }
 
-func isLoopbackHost(host string) bool {
+// IsLoopbackHost reports whether host is localhost or a loopback IP.
+func IsLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}

@@ -132,6 +132,33 @@ func TestOAuthRequiresWorkspaceIDAtStreamCreation(t *testing.T) {
 	}
 }
 
+func TestCustomHeadersAcceptHostWithoutWorkspaceID(t *testing.T) {
+	clearProxyEnvironment(t)
+	endpoint := "https://single-label"
+	sdk, err := zerobus.New(endpoint, "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	conn := dialEcho(t, &echoServer{streamID: "custom-headers"})
+	sdk = zerobus.NewWithConn(conn, endpoint, "")
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{
+		"authorization": "Bearer test-token",
+	})
+	stream, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Errorf("Stream.Close: %v", err)
+	}
+}
+
 func clearProxyEnvironment(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
@@ -240,17 +267,60 @@ func TestNewRejectsMalformedEndpoints(t *testing.T) {
 }
 
 func TestNewRejectsInvalidProxyConfiguration(t *testing.T) {
+	t.Run("unsupported scheme", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		t.Setenv("grpc_proxy", "socks5://proxy.example:1080")
+
+		_, err := zerobus.New(
+			"https://workspace.example.com",
+			"https://workspace.example.com",
+		)
+		if err == nil {
+			t.Fatal("New succeeded, want invalid proxy URL error")
+		}
+		if got, want := err.Error(), "zerobus: New: proxy URL in grpc_proxy must use http or https and have a host"; got != want {
+			t.Errorf("New error = %q, want %q", got, want)
+		}
+		if zerobus.Retryable(err) {
+			t.Errorf("error %v is retryable, want permanent", err)
+		}
+	})
+
+	for _, value := range []string{"https://", "http://"} {
+		t.Run("empty host "+value, func(t *testing.T) {
+			clearProxyEnvironment(t)
+			t.Setenv("grpc_proxy", value)
+
+			_, err := zerobus.New(
+				"https://workspace.example.com",
+				"https://workspace.example.com",
+			)
+			if err == nil {
+				t.Fatal("New succeeded, want invalid proxy URL error")
+			}
+			if got, want := err.Error(), "zerobus: New: proxy URL in grpc_proxy must use http or https and have a host"; got != want {
+				t.Errorf("New error = %q, want %q", got, want)
+			}
+			if zerobus.Retryable(err) {
+				t.Errorf("error %v is retryable, want permanent", err)
+			}
+		})
+	}
+}
+
+func TestNewRejectsInvalidWorkspaceProxyConfiguration(t *testing.T) {
 	clearProxyEnvironment(t)
-	t.Setenv("grpc_proxy", "socks5://proxy.example:1080")
+	t.Setenv("HTTPS_PROXY", "socks5://proxy.example:1080")
+	t.Setenv("NO_PROXY", "zerobus.example.com")
 
 	_, err := zerobus.New(
-		"https://workspace.example.com",
+		"https://zerobus.example.com",
 		"https://workspace.example.com",
 	)
 	if err == nil {
-		t.Fatal("New succeeded, want invalid proxy URL error")
+		t.Fatal("New succeeded, want invalid workspace proxy URL error")
 	}
-	if got, want := err.Error(), "zerobus: New: proxy URL in grpc_proxy must use http or https and have a host"; got != want {
+	if got, want := err.Error(), "zerobus: New: proxy URL in HTTPS_PROXY must use http or https and have a host"; got != want {
 		t.Errorf("New error = %q, want %q", got, want)
 	}
 	if zerobus.Retryable(err) {
@@ -403,6 +473,7 @@ func TestNewRejectsInvalidApplicationName(t *testing.T) {
 // success, so callers only check the error.
 func newWithOptions(t *testing.T, opts ...zerobus.Option) error {
 	t.Helper()
+	clearProxyEnvironment(t)
 	sdk, err := zerobus.New(
 		"https://ws.zerobus.databricks.com",
 		"https://ws.databricks.com",

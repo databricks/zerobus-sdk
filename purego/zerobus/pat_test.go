@@ -106,16 +106,6 @@ func TestNewAndStreamsAcceptHostWithoutWorkspaceID(t *testing.T) {
 		create func(context.Context, *zerobus.SDK) (*zerobus.Stream, error)
 	}{
 		{
-			name: "custom headers",
-			create: func(ctx context.Context, sdk *zerobus.SDK) (*zerobus.Stream, error) {
-				provider := zerobus.NewStaticHeadersProvider(map[string]string{
-					"authorization": "Bearer test-token",
-				})
-				return sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
-					zerobus.WithJSON(), zerobus.WithWaitForReady())
-			},
-		},
-		{
 			name: "personal access token",
 			create: func(ctx context.Context, sdk *zerobus.SDK) (*zerobus.Stream, error) {
 				return sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT,

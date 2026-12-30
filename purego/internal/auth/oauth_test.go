@@ -111,7 +111,7 @@ func newTestProvider(t *testing.T, srv *tokenServer) (*OAuthTokenProvider, *http
 	return p, ts
 }
 
-func TestMintTokenUsesGRPCProxy(t *testing.T) {
+func TestOAuthTokenProviderUsesGRPCProxy(t *testing.T) {
 	for _, name := range []string{
 		"grpc_proxy", "GRPC_PROXY", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
 		"no_grpc_proxy", "NO_GRPC_PROXY", "no_proxy", "NO_PROXY",
@@ -129,18 +129,11 @@ func TestMintTokenUsesGRPCProxy(t *testing.T) {
 	}
 	target := "workspace.example.com:" + port
 
-	sharedTransport, ok := proxy.DefaultHTTPClient(defaultHTTPTimeout).Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("shared transport type = %T, want *http.Transport", proxy.DefaultHTTPClient(defaultHTTPTimeout).Transport)
-	}
-	oldTLSConfig := sharedTransport.TLSClientConfig
-	tlsConfig := tokenServer.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	tlsConfig.ServerName = "127.0.0.1"
-	sharedTransport.TLSClientConfig = tlsConfig
-	t.Cleanup(func() {
-		sharedTransport.CloseIdleConnections()
-		sharedTransport.TLSClientConfig = oldTLSConfig
-	})
+	serverTransport := tokenServer.Client().Transport.(*http.Transport).Clone()
+	serverTransport.Proxy = proxy.HTTPProxy
+	serverTransport.TLSClientConfig.ServerName = "127.0.0.1"
+	client := &http.Client{Transport: serverTransport, Timeout: defaultHTTPTimeout}
+	t.Cleanup(client.CloseIdleConnections)
 
 	proxyListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -179,9 +172,14 @@ func TestMintTokenUsesGRPCProxy(t *testing.T) {
 		proxyErr <- err
 	}()
 
-	got, _, err := MintToken(context.Background(), "https://"+target, "cat.sch.tbl", "id", "secret", "12345")
+	provider, err := NewOAuthTokenProvider("id", "secret", "https://ws123.zerobus.databricks.com",
+		"https://"+target, WithHTTPClient(client))
 	if err != nil {
-		t.Fatalf("MintToken: %v", err)
+		t.Fatalf("NewOAuthTokenProvider: %v", err)
+	}
+	got, err := provider.Token(context.Background(), "cat.sch.tbl")
+	if err != nil {
+		t.Fatalf("Token: %v", err)
 	}
 	if got != "token" {
 		t.Fatalf("token = %q, want token", got)
@@ -1281,7 +1279,8 @@ func TestValidateEndpoint(t *testing.T) {
 	ok := []string{
 		"https://workspace.databricks.com",
 		"http://localhost:8080",
-		"http://LOCALHOST:8080", // hostnames are case-insensitive
+		"http://LOCALHOST:8080",  // hostnames are case-insensitive
+		"http://localhost.:8080", // a trailing dot is ignored for loopback hosts
 		"http://127.0.0.1:1234",
 		"http://[::1]:9000",
 	}

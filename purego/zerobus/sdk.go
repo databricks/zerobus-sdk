@@ -72,7 +72,7 @@ type SDK struct {
 	connectionPerStream bool
 	dialConn            func() (*transport.Conn, error)
 	// dialUnaryConn dials the connection shared by unary clients. It differs from
-	// dialConn only in keepalive settings.
+	// dialConn because unary clients have separate lifecycle state.
 	dialUnaryConn func() (*transport.Conn, error)
 	// unaryConn is shared by every unary client, dialed on first use and never
 	// used by streams. Guarded by mu.
@@ -120,14 +120,18 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 //
 // zerobusEndpoint is the Zerobus gRPC endpoint. ucEndpoint is the Databricks
 // workspace URL used to mint OAuth tokens and fetch Unity Catalog schemas.
-// OAuth streams derive a workspace ID from the Zerobus host. Custom headers and
-// streams created with CreateStreamWithPersonalAccessToken (zerobus_pat build
-// tag) do not use that ID. The workspace URL may be empty for custom-header or
-// PAT streams. OAuth streams and FetchProtoDescriptorFromUC need it. See the
-// [connection URL table] for cloud-specific formats.
+// OAuth streams and OAuth unary clients derive a workspace ID from the Zerobus host.
+// Custom headers and streams created with CreateStreamWithPersonalAccessToken
+// (zerobus_pat build tag) do not use that ID. The workspace URL may be empty for
+// custom-header or PAT streams. OAuth and FetchProtoDescriptorFromUC need it.
+// See the [connection URL table] for cloud-specific formats.
 //
 // New validates both endpoint shapes and returns a non-retryable error for
-// invalid values. TLS uses host root CAs unless overridden by WithTLSConfig.
+// invalid values. A non-empty workspace URL must use https; http is allowed only
+// for loopback hosts. The URL must not include userinfo, a query, or a fragment.
+// These checks also apply to PAT and custom-header SDKs. Pass an https://
+// workspace URL, or an empty string for PAT and custom-header SDKs. TLS uses host
+// root CAs unless overridden by WithTLSConfig.
 // Network dialing is lazy. It starts on the first stream open or unary call. Open
 // streams send a keepalive ping after 30 seconds without received traffic and
 // wait 10 seconds for a reply.
@@ -164,7 +168,8 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	if err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
-	if cfg.httpClient == nil {
+	useDefaultHTTPClient := cfg.httpClient == nil
+	if useDefaultHTTPClient {
 		cfg.httpClient = proxy.DefaultHTTPClient(30 * time.Second)
 	}
 	proxyHost, _, splitErr := net.SplitHostPort(authEndpoint)
@@ -174,6 +179,15 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	proxyURL, err := proxy.FromEnvironment(proxyHost)
 	if err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
+	}
+	if useDefaultHTTPClient && strings.TrimSpace(ucEndpoint) != "" {
+		workspaceURL, err := url.Parse(strings.TrimSpace(ucEndpoint))
+		if err != nil {
+			return nil, &Error{Op: "New", cause: err, retryable: false}
+		}
+		if _, err := proxy.FromEnvironment(workspaceURL.Hostname()); err != nil {
+			return nil, &Error{Op: "New", cause: err, retryable: false}
+		}
 	}
 
 	grpcOpts := []grpc.DialOption{grpc.WithUserAgent(ua)}
@@ -617,12 +631,10 @@ func grpcTarget(endpoint string) (string, error) {
 		return "", fmt.Errorf("zerobusEndpoint is required")
 	}
 	lower := strings.ToLower(endpoint)
-	if strings.Contains(endpoint, "://") &&
-		!strings.HasPrefix(lower, "https://") &&
-		!strings.HasPrefix(lower, "dns:///") {
-		return "", fmt.Errorf("zerobusEndpoint must use an https:// URL or dns:/// target")
-	}
-	if strings.HasPrefix(lower, "unix:") {
+	if strings.HasPrefix(lower, "unix:") ||
+		(strings.Contains(endpoint, "://") &&
+			!strings.HasPrefix(lower, "https://") &&
+			!strings.HasPrefix(lower, "dns:///")) {
 		return "", fmt.Errorf("zerobusEndpoint must use an https:// URL or dns:/// target")
 	}
 	prefix := ""

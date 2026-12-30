@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -35,38 +36,24 @@ func TestConfigureDefaultTransportPreservesReplacement(t *testing.T) {
 }
 
 func TestFromEnvironmentUsesGRPCPrecedence(t *testing.T) {
-	clearProxyEnvironment(t)
-	t.Setenv("grpc_proxy", "http://grpc-lower:3128")
-	t.Setenv("GRPC_PROXY", "http://grpc-upper:3128")
-	t.Setenv("https_proxy", "http://https-lower:3128")
-	t.Setenv("HTTPS_PROXY", "http://https-upper:3128")
-	t.Setenv("http_proxy", "http://http-lower:3128")
-	t.Setenv("HTTP_PROXY", "http://http-upper:3128")
-
-	proxyURL, err := FromEnvironment("service.example.com")
-	if err != nil {
-		t.Fatalf("FromEnvironment: %v", err)
-	}
-	if got, want := proxyURL.Host, "grpc-lower:3128"; got != want {
-		t.Errorf("proxy host = %q, want %q", got, want)
-	}
-}
-
-func TestEachProxyEnvironmentFallback(t *testing.T) {
-	clearProxyEnvironment(t)
 	names := []string{
 		"grpc_proxy", "GRPC_PROXY", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
 	}
-	for i := len(names) - 1; i >= 0; i-- {
-		t.Setenv(names[i], "http://"+names[i]+".example:3128")
-		got, err := FromEnvironment("target.example")
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := names[i] + ".example:3128"
-		if got.Host != want {
-			t.Errorf("%s selected %q, want %q", names[i], got.Host, want)
-		}
+	for i, name := range names {
+		t.Run(name, func(t *testing.T) {
+			clearProxyEnvironment(t)
+			for j := i; j < len(names); j++ {
+				t.Setenv(names[j], "http://"+names[j]+".example:3128")
+			}
+
+			proxyURL, err := FromEnvironment("service.example.com")
+			if err != nil {
+				t.Fatalf("FromEnvironment: %v", err)
+			}
+			if got, want := proxyURL.Host, name+".example:3128"; got != want {
+				t.Errorf("proxy host = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -124,7 +111,7 @@ func TestFromEnvironmentBypassesLoopbackHosts(t *testing.T) {
 	t.Setenv("grpc_proxy", "invalid-proxy-value")
 	t.Setenv("no_grpc_proxy", "other.example")
 
-	for _, host := range []string{"localhost", "127.0.0.1", "::1"} {
+	for _, host := range []string{"localhost", "localhost.", "127.0.0.1", "::1"} {
 		t.Run(host, func(t *testing.T) {
 			proxyURL, err := FromEnvironment(host)
 			if err != nil || proxyURL != nil {
@@ -260,6 +247,13 @@ func TestHTTPClientUsesLocalConnectProxy(t *testing.T) {
 
 func TestDefaultHTTPClientSharesTransport(t *testing.T) {
 	clearProxyEnvironment(t)
+	defaultBefore := http.DefaultTransport
+	defaultTransport, ok := defaultBefore.(*http.Transport)
+	if !ok {
+		t.Fatalf("http.DefaultTransport type = %T, want *http.Transport", defaultBefore)
+	}
+	defaultProxy := reflect.ValueOf(defaultTransport.Proxy).Pointer()
+
 	first := DefaultHTTPClient(5 * time.Second)
 	second := DefaultHTTPClient(10 * time.Second)
 	if first.Transport != second.Transport {
@@ -267,6 +261,16 @@ func TestDefaultHTTPClientSharesTransport(t *testing.T) {
 	}
 	if first.Timeout != 5*time.Second || second.Timeout != 10*time.Second {
 		t.Errorf("timeouts = %v and %v, want 5s and 10s", first.Timeout, second.Timeout)
+	}
+	if http.DefaultTransport != defaultBefore {
+		t.Error("DefaultHTTPClient replaced http.DefaultTransport")
+	}
+	currentDefault, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		t.Fatalf("http.DefaultTransport type = %T, want *http.Transport", http.DefaultTransport)
+	}
+	if got := reflect.ValueOf(currentDefault.Proxy).Pointer(); got != defaultProxy {
+		t.Error("DefaultHTTPClient changed http.DefaultTransport.Proxy")
 	}
 }
 

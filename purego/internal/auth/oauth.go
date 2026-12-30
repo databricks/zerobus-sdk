@@ -154,7 +154,7 @@ func NewOAuthTokenProvider(
 			clientSecret: clientSecret,
 			workspaceID:  workspaceID,
 			ucEndpoint:   ucEndpoint,
-			client:       &http.Client{Timeout: defaultHTTPTimeout},
+			client:       proxy.DefaultHTTPClient(defaultHTTPTimeout),
 		},
 		logger: slog.New(slog.DiscardHandler),
 	}
@@ -714,7 +714,7 @@ func validateEndpoint(endpoint string) error {
 	case "https":
 		return nil
 	case "http":
-		if isLoopbackHost(u.Hostname()) {
+		if proxy.IsLoopbackHost(u.Hostname()) {
 			return nil
 		}
 		return fmt.Errorf("ucEndpoint must use https (got plaintext http for non-loopback host %q); "+
@@ -722,18 +722,6 @@ func validateEndpoint(endpoint string) error {
 	default:
 		return fmt.Errorf("ucEndpoint must be an https URL, got scheme %q", u.Scheme)
 	}
-}
-
-// isLoopbackHost reports whether host is "localhost" or a loopback IP.
-// The "localhost" match is case-insensitive since DNS hostnames are.
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
 }
 
 // deriveWorkspaceIDFromEndpoint extracts workspace ID from Zerobus endpoint
@@ -763,7 +751,7 @@ func deriveWorkspaceIDFromEndpoint(endpoint string) (workspaceID string, err err
 	// subdomain — almost always the workspace URL passed by mistake — and would
 	// otherwise yield a syntactically valid but wrong audience whose every mint
 	// 401s with an opaque error. Reject it here so the misconfig fails fast.
-	if !strings.Contains(host, ".") && !isLoopbackHost(host) {
+	if !strings.Contains(host, ".") && !proxy.IsLoopbackHost(host) {
 		return "", fmt.Errorf("zerobusEndpoint host %q has no workspace subdomain", host)
 	}
 	workspaceID, _, _ = strings.Cut(host, ".")

@@ -13,31 +13,25 @@ import (
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 )
 
-// UnaryKeepaliveInterval is how long a unary connection waits without
-// receiving any frame before it sends an HTTP/2 PING. Pings are sent only while
-// a call is in flight, so a call that starts after a longer idle gap pings at
-// once. A silently dropped connection is then closed UnaryKeepaliveTimeout
+// UnaryKeepaliveInterval is how long a connection waits without receiving any
+// frame before it sends an HTTP/2 PING. Pings are sent only while a call is in
+// flight, so a call that starts after a longer idle gap pings at once. A silently
+// dropped connection is then closed UnaryKeepaliveTimeout
 // after such a call starts, instead of when the kernel stops retransmitting,
 // which takes about 15 minutes with Linux defaults.
 const UnaryKeepaliveInterval = 30 * time.Second
 
-// UnaryKeepaliveTimeout is how long a unary connection waits for the PING reply
+// UnaryKeepaliveTimeout is how long a connection waits for the PING reply
 // before it closes the connection.
 const UnaryKeepaliveTimeout = 10 * time.Second
 
 // WithKeepalive configures PINGs while a stream is open or a unary call runs.
-// These values match the Rust unary keepalive settings; Rust streams send no
-// keepalive.
 func WithKeepalive() DialOption {
-	return WithGRPCDialOptions(grpc.WithKeepaliveParams(defaultKeepaliveParams()))
-}
-
-func defaultKeepaliveParams() keepalive.ClientParameters {
-	return keepalive.ClientParameters{
+	return WithGRPCDialOptions(grpc.WithKeepaliveParams(keepalive.ClientParameters{
 		Time:                UnaryKeepaliveInterval,
 		Timeout:             UnaryKeepaliveTimeout,
 		PermitWithoutStream: false,
-	}
+	}))
 }
 
 // InsertRecords sends one unary InsertRecords call for tableName with

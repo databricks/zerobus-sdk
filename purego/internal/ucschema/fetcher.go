@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/proxy"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
 )
 
@@ -84,7 +85,7 @@ func New(cfg Config) (*Fetcher, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = proxy.DefaultHTTPClient(defaultHTTPTimeout)
 	}
 	timeout := cfg.RequestTimeout
 	if timeout <= 0 {
