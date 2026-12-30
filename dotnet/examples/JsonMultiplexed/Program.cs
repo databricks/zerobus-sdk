@@ -18,13 +18,25 @@ using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4,
     new MultiplexedStreamOptions { AckCallback = callback }))
 {
+    // At most 32 async ingests are outstanding. Each ingest is awaited only through
+    // the task list, and the flush runs once after the loop.
+    using var limit = new SemaphoreSlim(32);
+    var pending = new List<Task>();
     for (var i = 0; i < 5; i++)
     {
+        await limit.WaitAsync();
         // Change this JSON to match your table.
-        stream.IngestRecord("""{"device_name":"sensor-001","temp":20,"humidity":60}""");
+        pending.Add(IngestAsync("""{"device_name":"sensor-001","temp":20,"humidity":60}"""));
     }
+    await Task.WhenAll(pending);
     await stream.FlushAsync();
     stream.Close();
+
+    async Task IngestAsync(string record)
+    {
+        try { await stream.IngestRecordAsync(record); }
+        finally { limit.Release(); }
+    }
 }
 Console.WriteLine($"Acknowledgments received: {callback.Acknowledgments}");
 foreach (var (id, message) in callback.Errors)
