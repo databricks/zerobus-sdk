@@ -247,6 +247,8 @@ const (
 	ResponseUnknown
 	// ResponseMalformed is a recognized response with invalid fields.
 	ResponseMalformed
+	// ResponseIgnore is a response the stream drops: no progress, no rotation, no failure.
+	ResponseIgnore
 )
 
 // ResponseClassification describes independent durability and rotation signals.
@@ -278,6 +280,8 @@ func (m hookAckModel[Resp]) classify(resp Resp) responseClassification {
 		return responseClassification{failure: unknownResponse}
 	case ResponseMalformed:
 		return responseClassification{failure: malformedResponse}
+	case ResponseIgnore:
+		return responseClassification{}
 	case ResponseOK:
 		if !classified.HasAck && !classified.HasPause {
 			return responseClassification{failure: unknownResponse}
