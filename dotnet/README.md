@@ -96,56 +96,36 @@ one sub-stream, so send at least as many batches as sub-streams to spread load.
 Sync records keep their order within a sub-stream, not across them. Async ingests
 are queued per sub-stream in call order, after calls that returned before they
 started; a capacity wait delays later calls on that sub-stream only. Overlapping
-async calls have no defined order, and blocking ingests take no admission turn. Ingest returns an opaque `long` message ID that can be
-negative. Use it only with the same stream; do not sort or decode IDs. An empty
-batch returns `null`. `Flush` and `FlushAsync` cover every blocking ingest that
-returned and every async ingest accepted before the flush call, even if its task
-is still pending; an async ingest that fails is not covered, and later ingests
-may also be covered. Prefer one flush after an ingest loop over waiting for each ID.
+async calls have no defined order, and blocking ingests take no admission turn.
+Ingest returns an opaque `long` message ID that can be negative. Use it only with the
+same stream; do not sort or decode IDs. An empty batch returns `null`. `Flush` and
+`FlushAsync` cover every blocking ingest that returned and every async ingest accepted
+before the call, even if its task is still pending. An async ingest that fails is not
+covered, and later ingests may also be covered. Prefer one flush after an ingest loop
+over waiting for each ID.
 
-The APIs also have async forms: `CreateJsonMultiplexedStreamAsync`,
-`CreateProtoMultiplexedStreamAsync`, `IngestRecordAsync`, `IngestRecordsAsync`,
-`WaitForMessageIdAsync`, `FlushAsync` and `GetUnackedRecordsAsync`. The async
-creates take the same `TableProperties`, `StreamAuth`,
-stream count and options as the sync creates. Async ingests have no back-pressure,
-so cap the number outstanding; one that waits for lane capacity over 30 seconds
-fails. A task that fails before queueing its record is not in
-`GetUnackedRecordsAsync`, so keep that record for recovery. A canceled ingest has an
-unknown outcome: do not resend it.
+The async forms are `CreateJsonMultiplexedStreamAsync`, `CreateProtoMultiplexedStreamAsync`,
+`IngestRecordAsync`, `IngestRecordsAsync`, `WaitForMessageIdAsync`, `FlushAsync` and
+`GetUnackedRecordsAsync`. Async ingests have no back-pressure, so cap the number
+outstanding; one that waits for lane capacity over 30 seconds fails. A task that fails
+before queueing its record is not in `GetUnackedRecordsAsync`, so keep that record for
+recovery. See [`examples/JsonMultiplexed`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonMultiplexed/Program.cs) for a bounded async ingest loop.
 
-```csharp
-using var limit = new SemaphoreSlim(32);
-var pending = new List<Task>();
-foreach (var record in records)
-{
-    await limit.WaitAsync();
-    pending.Add(IngestAsync(record));
-}
-await Task.WhenAll(pending);
-await stream.FlushAsync();
-
-async Task IngestAsync(string record)
-{
-    try { await stream.IngestRecordAsync(record); }
-    finally { limit.Release(); }
-}
-```
-
-Every mux async method takes an optional `CancellationToken`.
-Canceling stops the wait; the native call continues if it has started; an already
-canceled token prevents it. Later cancellation can leave an ingest queued or let
-an async create succeed after the caller stops waiting; a stream created after
-cancellation is closed and freed. After a canceled ingest, the outcome is unknown:
-it may still be queued, so do not resend it. After `FlushAsync()` succeeds,
-each record it covers was acknowledged or its ingest failed. Do not cancel an ingest if the record must not be lost.
-`Dispose()` waits for pending async stream calls, including native work after a
-caller cancels its wait. Each queued async ingest on a full sub-stream waits its
-turn and then up to 30 seconds for capacity, so `Dispose()` can wait up to
-30 seconds for each queued ingest on that sub-stream. Pending flush or message-ID
-waits take up to `StreamConfigurationOptions.FlushTimeout`, after which close
-performs its own flush with another timeout. The flush budget starts at the call, so
-time a running `Close` or `GetUnackedRecords` holds the stream counts against it. `ZerobusSdk.Dispose()` and
-`DisposeAsync()` do not wait for a pending async create; the create continues and
+Every mux async method takes an optional `CancellationToken`. Canceling stops the wait;
+the native call continues if it has started; an already canceled token prevents it.
+Later cancellation can leave an ingest queued or let an async create succeed after the
+caller stops waiting; a stream created after cancellation is closed and freed. A
+canceled ingest has an unknown outcome: it may still be queued, so do not resend it. Do
+not cancel an ingest if the record must not be lost. After `FlushAsync()` succeeds, each
+record it covers was acknowledged or its ingest failed.
+`Dispose()` waits for pending async stream calls, including native work after a caller
+cancels its wait. Each queued async ingest on a full sub-stream waits its turn and then
+up to 30 seconds for capacity, so `Dispose()` can wait up to 30 seconds for each queued
+ingest on that sub-stream. A pending flush takes up to
+`StreamConfigurationOptions.FlushTimeout` from its call, plus the rest of a running
+`Close` or `GetUnackedRecords`. A message-ID wait takes up to that timeout once it gets
+the stream. Close then runs its own flush with another timeout. `ZerobusSdk.Dispose()`
+and `DisposeAsync()` do not wait for a pending async create; the create continues and
 the last pending create releases the native SDK.
 
 `MultiplexedStreamOptions.Options` supplies stream settings. Its
@@ -164,9 +144,10 @@ To receive acknowledgments, set `MultiplexedStreamOptions.AckCallback` to an
 `IMultiplexedAckCallback`. Each callback gets one opaque ID for a record or a
 batch. IDs are unique only within one multiplexed stream. Share one callback
 across streams only to count totals; to match IDs to submissions, use one
-instance per stream. An ack can run before `IngestRecord` or `IngestRecords`
-returns the ID. Do not store the ID after the call and remove it in `OnAck`: an
-ack that ran first leaves the entry in place forever. Handle an ack for an ID you
+instance per stream. An ack or `OnError` can run before `IngestRecord` or
+`IngestRecords` returns the ID, or before an async ingest's task completes. Do not
+store the ID after the call and remove it in `OnAck`: an ack that ran first leaves
+the entry in place forever. Handle an ack for an ID you
 have not stored yet. Different sub-streams can call it at the same time, so it
 must be thread-safe. Keep callbacks short and send slow work to your own queue.
 From a mux ack callback, use async stream creates or multiplexed methods without

@@ -285,8 +285,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A second Dispose that joins a rejected Dispose does not return while the stream
-    // is open: it disposes again and closes the stream.
+    // A Dispose that joins a rejected Dispose does not return while the stream is open; it retries.
     [Test]
     public void Dispose_JoinedRejectedDispose_RetriesAndCloses()
     {
@@ -377,8 +376,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A missing async export faults the returned task, like on the ordinary
-    // streams; it does not throw at the call.
+    // A missing async export faults the returned task, as on ordinary streams; the call does not throw.
     [Test]
     public void MissingAsyncExport_FaultsReturnedTask()
     {
@@ -562,8 +560,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A canceled async create is cleaned up inside the headers provider's callback scope,
-    // also when the caller already suppressed the execution flow.
+    // A canceled async create is cleaned up inside the callback scope, also with flow suppressed.
     [TestCase(false)]
     [TestCase(true)]
     public void CanceledAsyncCreate_CleanupRunsOutsideCallbackScope(bool suppressFlow)

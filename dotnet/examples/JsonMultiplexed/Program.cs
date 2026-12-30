@@ -18,23 +18,32 @@ using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4,
     new MultiplexedStreamOptions { AckCallback = callback }))
 {
-    // At most 32 async ingests are outstanding; one flush covers them all.
-    using var limit = new SemaphoreSlim(32);
-    var pending = new List<Task>();
+    // Await pending ingests in batches of 32 so the list stays small.
+    var pending = new List<(string Record, Task Task)>();
+    var failed = new List<string>();
     for (var i = 0; i < 5; i++)
     {
-        await limit.WaitAsync();
         // Change this JSON to match your table.
-        pending.Add(IngestAsync("""{"device_name":"sensor-001","temp":20,"humidity":60}"""));
+        var record = """{"device_name":"sensor-001","temp":20,"humidity":60}""";
+        pending.Add((record, stream.IngestRecordAsync(record)));
+        if (pending.Count == 32)
+            await DrainAsync();
     }
-    await Task.WhenAll(pending);
+    await DrainAsync();
     await stream.FlushAsync();
     stream.Close();
+    // A failed ingest may not be queued. Check GetUnackedRecordsAsync before you resend it.
+    foreach (var record in failed)
+        Console.WriteLine($"Ingest failed: {record}");
 
-    async Task IngestAsync(string record)
+    async Task DrainAsync()
     {
-        try { await stream.IngestRecordAsync(record); }
-        finally { limit.Release(); }
+        foreach (var (record, task) in pending)
+        {
+            try { await task; }
+            catch (Exception) { failed.Add(record); }
+        }
+        pending.Clear();
     }
 }
 Console.WriteLine($"Acknowledgments received: {callback.Acknowledgments}");

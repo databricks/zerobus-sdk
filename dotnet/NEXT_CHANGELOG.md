@@ -185,8 +185,7 @@
   ingests fault their returned task for bad arguments; disposed-state errors still
   throw at the call. A mux stream's `Dispose()` waits for pending async stream calls
   and logs a close error through `Trace` instead of throwing it; `Close()` still
-  throws. SDK `Dispose()` and `DisposeAsync()` do not wait for a pending async
-  create; the native SDK stays alive until it completes.
+  throws. SDK `Dispose()` and `DisposeAsync()` do not wait for a pending async create.
 
 - Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
   and encode JSON records without a generated protobuf class.

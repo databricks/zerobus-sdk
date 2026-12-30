@@ -112,8 +112,7 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
             async () => await stream.GetUnackedRecordsAsync());
     }
 
-    // Shared tail of the async create-and-recovery tests: wait, flush, close, later async
-    // calls report a closed stream, recovery returns no records, Dispose frees.
+    // Shared tail of the async create-and-recovery tests (wait, flush, close, recovery, Dispose).
     private static async Task AssertAsyncLifecycleAsync(
         TypedZerobusMultiplexedStream stream, long id,
         Func<Task> batchAfterClose,

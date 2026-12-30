@@ -89,6 +89,7 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// <param name="messageId">The ID returned by an ingest call.</param>
     /// <param name="cancellationToken">Cancels the wait, not the native operation.</param>
     /// <exception cref="ZerobusException">The record failed or the wait exceeded the flush timeout.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
     public Task WaitForMessageIdAsync(long messageId, CancellationToken cancellationToken = default) =>
         _inner.WaitForMessageIdAsync(messageId, cancellationToken);
@@ -98,8 +99,8 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// Covers every blocking ingest that returned and every async ingest accepted
     /// before the call, even if its task is still pending. An async ingest that fails is
     /// not covered. Later ingests may also be covered. Uses one
-    /// <see cref="StreamConfigurationOptions.FlushTimeout"/> budget. It starts at the call, so
-    /// time a running <c>Close</c> or <c>GetUnackedRecords</c> holds the stream counts.
+    /// <see cref="StreamConfigurationOptions.FlushTimeout"/> budget from the call. A running
+    /// <c>Close</c> or <c>GetUnackedRecords</c> can hold the stream first, so a flush can run longer.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// The flush timed out, the stream is closed, or a sub-stream failed; check
@@ -116,6 +117,7 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// <remarks>Covers the same ingests, with the same flush budget, as <see cref="Flush"/>.</remarks>
     /// <param name="cancellationToken">Cancels the wait, not the native operation.</param>
     /// <exception cref="ZerobusException">The stream is closed, a sub-stream failed, or the flush timed out.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
     public Task FlushAsync(CancellationToken cancellationToken = default) =>
         _inner.FlushAsync(cancellationToken);
@@ -143,9 +145,10 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// <remarks>
     /// Dispose waits for pending async operations and the native close. Each queued ingest
     /// on a full sub-stream waits its turn and then up to 30 seconds for capacity, so Dispose
-    /// can wait up to 30 seconds per queued ingest on that sub-stream. Pending flush or wait
-    /// calls take up to <see cref="StreamConfigurationOptions.FlushTimeout"/>, after which the close runs
-    /// its own flush with another timeout; canceling a wait does not shorten that work.
+    /// can wait up to 30 seconds per queued ingest on that sub-stream. A flush can outlast
+    /// <see cref="StreamConfigurationOptions.FlushTimeout"/> by the rest of a running Close or
+    /// GetUnackedRecords. A message-ID wait's timeout starts once it gets the stream. The close
+    /// then runs its own flush with another timeout; canceling a wait does not shorten that work.
     /// A concurrent Dispose returns after the first finishes. Do not call Dispose from any
     /// SDK callback. A call from a mux callback is rejected and leaves the stream open. See
     /// <see cref="IMultiplexedAckCallback"/>. The freeing call waits for running callbacks.
@@ -263,6 +266,7 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// <summary>Asynchronously closes the stream if needed and returns its unacknowledged records.</summary>
     /// <remarks>Errors from that close are ignored.</remarks>
     /// <param name="cancellationToken">Cancels the wait, not the close.</param>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the close continues.</exception>
     public Task<string[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default) =>
         Inner.GetUnackedJsonRecordsAsync(cancellationToken);
@@ -356,6 +360,7 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
     /// <summary>Asynchronously closes the stream if needed and returns its unacknowledged records.</summary>
     /// <remarks>Errors from that close are ignored.</remarks>
     /// <param name="cancellationToken">Cancels the wait, not the close.</param>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the close continues.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default) =>
         Inner.GetUnackedRecordsAsync(cancellationToken);

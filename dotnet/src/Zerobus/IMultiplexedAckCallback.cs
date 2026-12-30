@@ -19,9 +19,9 @@ namespace Databricks.Zerobus;
 /// </para>
 /// <para>
 /// An ack or error can run before <c>IngestRecord</c> or <c>IngestRecords</c> returns the
-/// message ID. Do not assume the ID is already stored. If you store the ID after the call and
-/// remove it in <c>OnAck</c>, an ack that ran first leaves the entry in place forever. Handle an
-/// ack for an ID you have not stored yet.
+/// message ID, or before the task of an async ingest completes. Do not assume the ID is already
+/// stored. If you store the ID after the call and remove it in <c>OnAck</c>, an ack that ran
+/// first leaves the entry in place forever. Handle an ack for an ID you have not stored yet.
 /// </para>
 /// <para>
 /// Callbacks run on shared SDK runtime threads. Keep them short and hand slow work to your own

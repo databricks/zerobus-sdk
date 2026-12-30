@@ -325,9 +325,8 @@ public class MultiplexedAckCallbackTests
         Assert.That(async () => await ingest, Throws.InstanceOf<ArgumentException>());
     }
 
-    // Async mux creates may start inside an ack callback; only the sync creates
-    // are rejected there. The stub SDK's own error may fault the task, but it is
-    // never the callback rejection.
+    // Async mux creates may start inside an ack callback; only the sync creates are rejected.
+    // The stub SDK's own error may fault the task, but never with the callback rejection.
     [Test]
     public async Task AsyncCreates_StartFromAckCallbackScope()
     {
