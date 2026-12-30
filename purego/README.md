@@ -153,10 +153,8 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 ```
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external
-credentials. A metadata key ending in `-bin` must carry standard base64 for its
-bytes, with or without padding, and no surrounding whitespace. The SDK decodes
-the value before sending; gRPC then encodes the bytes for the wire. Values for
-other metadata keys must use printable ASCII.
+credentials. Values for metadata keys that do not end in `-bin` must use
+printable ASCII.
 
 ```go
 headers := zerobus.NewStaticHeadersProvider(map[string]string{
