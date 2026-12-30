@@ -181,9 +181,12 @@
   (`CResult.is_retryable` false) that names the redirect target. Each token request
   now times out after 30 seconds with a retryable error (`CResult.is_retryable` true);
   before, a token endpoint that never answered held stream creation or recovery until
-  its own timeout ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
-  Migration: if the workspace URL redirects, set it to the redirect target that the
-  error names.
+  its own timeout. `zerobus_get_token` and `zerobus_proto_schema_fetch_async`, which
+  already refused redirects, now report one as `ZEROBUS_ERROR_INVALID_UC_ENDPOINT`
+  instead of `ZEROBUS_ERROR_INVALID_UC_TOKEN`
+  ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+  Migration: if the workspace URL redirects, set it to the base URL of the redirect
+  target (without `/oidc/v1/token`).
 
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread

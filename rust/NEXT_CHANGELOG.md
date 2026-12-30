@@ -18,9 +18,12 @@
   now times out after 30 seconds with a retryable `TokenFetchError`; before, a token
   endpoint that never answered held stream creation or recovery until its own
   timeout. The SDK also no longer panics when the HTTP client for that request can't
-  be built; it returns a non-retryable `InvalidStateError`
-  ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
-  Migration: set the workspace URL to the redirect target that the error names.
+  be built; it returns a non-retryable `InvalidStateError`.
+  `DefaultTokenFactory::get_token_with_expiry` and `fetch_uc_read_token`, which already
+  refused redirects, now return `InvalidUCEndpointError` for one instead of
+  `InvalidUCTokenError` ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+  Migration: set the workspace URL to the base URL of the redirect target (without
+  `/oidc/v1/token`).
 
 ### Documentation
 

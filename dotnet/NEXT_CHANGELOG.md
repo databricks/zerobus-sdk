@@ -434,8 +434,8 @@
   out after 30 seconds with a retryable `ZerobusException` (`IsRetryable` true);
   before, a token endpoint that never answered held stream creation or recovery until
   its own timeout ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
-  Migration: if the workspace URL redirects, set it to the redirect target that the
-  error names.
+  Migration: if the workspace URL redirects, set it to the base URL of the redirect
+  target (without `/oidc/v1/token`).
 
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call

@@ -82,7 +82,8 @@ pub enum ZerobusError {
     /// Returned when the specified Unity Catalog table name is invalid.
     #[error("Specified UC table name is invalid: {0}.")]
     InvalidTableName(String),
-    /// Returned when the specified Unity Catalog endpoint is in invalid format.
+    /// Returned when the specified Unity Catalog endpoint is in invalid format,
+    /// or when its token endpoint redirected the request.
     #[error("Specified UC endpoint is in invalid format: {0}.")]
     InvalidUCEndpointError(String),
     /// Returned when the specified Unity Catalog token is invalid.

@@ -86,8 +86,8 @@
   true); before, a token endpoint that never answered held stream creation or recovery
   until its own timeout
   ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
-  Migration: if the workspace URL redirects, set it to the redirect target that the
-  error names.
+  Migration: if the workspace URL redirects, set it to the base URL of the redirect
+  target (without `/oidc/v1/token`).
 
 - A slow `HeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one

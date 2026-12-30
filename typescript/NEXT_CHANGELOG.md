@@ -53,8 +53,8 @@
   out after 30 seconds with a `ZerobusSdkError` with `isRetryable: true`; before, a
   token endpoint that never answered held stream creation or recovery until its own
   timeout ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
-  Migration: if the workspace URL redirects, set it to the redirect target that the
-  error names.
+  Migration: if the workspace URL redirects, set it to the base URL of the redirect
+  target (without `/oidc/v1/token`).
 
 - `flush()` and `waitForOffset()` no longer reject with a retryable timeout error for
   an offset that the server acknowledged just before the timeout, so a retry does not

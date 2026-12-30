@@ -85,7 +85,8 @@ pub struct StreamConfigurationOptions {
     /// proactive token refresh at half its value, but only when the cached token
     /// has more life left than that cap, so a stalled endpoint falls back to the
     /// cached token before the attempt deadline. When too little of the token's
-    /// life remains, the refresh runs unbounded, like a cold miss.
+    /// life remains, the refresh has no such cap and is bounded only by the
+    /// 30-second token request timeout, like a cold miss.
     ///
     /// Default: 15,000 (15 seconds)
     pub recovery_timeout_ms: u64,
