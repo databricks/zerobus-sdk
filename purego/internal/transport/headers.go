@@ -90,7 +90,8 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 		}
 		normalized := normalizeHeaderKey(k)
 		if strings.HasSuffix(normalized, "-bin") {
-			value := strings.TrimSpace(v)
+			// Decode the value as is: surrounding spaces are not base64.
+			value := v
 			// Go's base64 decoder ignores CR and LF; metadata values must not.
 			if strings.ContainsAny(value, "\r\n") {
 				return nil, &invalidBinaryHeader{tableName: p.TableName, key: strings.TrimSpace(k)}

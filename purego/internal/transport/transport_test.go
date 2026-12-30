@@ -174,6 +174,15 @@ func (p *stubHeadersProvider) GetHeaders(_ context.Context, tableName string) (m
 	return out, nil
 }
 
+// sameMapProvider returns the same map on every call.
+type sameMapProvider struct{ headers map[string]string }
+
+func (p sameMapProvider) GetHeaders(context.Context, string) (map[string]string, error) {
+	return p.headers, nil
+}
+
+func (sameMapProvider) Invalidate(context.Context, string) {}
+
 func (p *stubHeadersProvider) Invalidate(_ context.Context, tableName string) {
 	p.invalidateCalls.Add(1)
 	p.lastTable.Store(tableName)
@@ -321,31 +330,36 @@ func TestBinaryProviderHeadersReachServer(t *testing.T) {
 		{"padded", "AQI=", "\x01\x02"},
 		{"unpadded", "AQI", "\x01\x02"},
 		{"empty", "", ""},
-		{"binary whitespace", " IAo= ", " \n"},
+		{"binary whitespace", "IAo=", " \n"},
 		{"non-ASCII bytes", "/wA=", "\xff\x00"},
 	}
 	for _, tc := range cases {
 		for _, method := range []string{"stream", "unary"} {
 			t.Run(tc.name+"/"+method, func(t *testing.T) {
-				srv := &fakeServer{streamID: "s", seen: make(chan observed, 1)}
+				srv := &fakeServer{streamID: "s", seen: make(chan observed, 2)}
 				conn := dialFake(t, srv)
-				provider := &stubHeadersProvider{headers: map[string]string{" X-Test-Bin ": tc.encoded}}
+				// The provider returns its own map on every call, so a decode
+				// that wrote into it would send decoded bytes the second time.
+				headers := map[string]string{" X-Test-Bin ": tc.encoded}
+				provider := sameMapProvider{headers: headers}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				if method == "stream" {
-					s, err := conn.Open(ctx, transport.StreamParams{TableName: "c.s.t", RecordType: zerobuspb.RecordType_JSON, HeadersProvider: provider})
-					if err != nil {
-						t.Fatalf("Open: %v", err)
+				for call := 0; call < 2; call++ {
+					if method == "stream" {
+						s, err := conn.Open(ctx, transport.StreamParams{TableName: "c.s.t", RecordType: zerobuspb.RecordType_JSON, HeadersProvider: provider})
+						if err != nil {
+							t.Fatalf("Open %d: %v", call, err)
+						}
+						defer s.Close()
+					} else if err := conn.InsertRecords(ctx, "c.s.t", provider, []byte("[{}]"), time.Second); err != nil {
+						t.Fatalf("InsertRecords %d: %v", call, err)
 					}
-					defer s.Close()
-				} else if err := conn.InsertRecords(ctx, "c.s.t", provider, []byte("[{}]"), time.Second); err != nil {
-					t.Fatalf("InsertRecords: %v", err)
+					if got := (<-srv.seen).binaryMD; !reflect.DeepEqual(got, []string{tc.want}) {
+						t.Fatalf("call %d: server metadata = %q, want %q", call, got, []string{tc.want})
+					}
 				}
-				if got := (<-srv.seen).binaryMD; !reflect.DeepEqual(got, []string{tc.want}) {
-					t.Fatalf("server metadata = %q, want %q", got, []string{tc.want})
-				}
-				if got := provider.headers[" X-Test-Bin "]; got != tc.encoded {
-					t.Fatal("provider headers were changed")
+				if got := headers[" X-Test-Bin "]; got != tc.encoded {
+					t.Fatalf("provider map value = %q, want %q", got, tc.encoded)
 				}
 			})
 		}
@@ -353,7 +367,7 @@ func TestBinaryProviderHeadersReachServer(t *testing.T) {
 }
 
 func TestBinaryProviderHeadersRejectInvalidBase64(t *testing.T) {
-	for _, value := range []string{"secret!", "AQ=", "AQ\nID", "_w==", "AB==", "é"} {
+	for _, value := range []string{"secret!", "AQ=", "AQ\nID", "_w==", "AB==", "AB", "AAB", " IAo= ", "\u00a0AQID", "é"} {
 		for _, method := range []string{"stream", "unary"} {
 			t.Run(fmt.Sprintf("%q/%s", value, method), func(t *testing.T) {
 				srv := &fakeServer{streamID: "s", seen: make(chan observed, 1)}
