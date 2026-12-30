@@ -509,17 +509,20 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 		want:      "arrow protocol: IPC stream must contain exactly one RecordBatch (found extra batch)",
 		preflight: true,
 	}, {
-		name: "invalid stream header",
-		data: stream[:4],
-		want: "arrow protocol: IPC: invalid Arrow IPC stream: arrow/ipc: could not read message schema: arrow/ipc: could not read message length: EOF",
+		name:      "invalid stream header",
+		data:      stream[:4],
+		want:      "arrow protocol: IPC message extends beyond 4-byte input",
+		preflight: true,
 	}, {
-		name: "truncated first batch",
-		data: stream[:len(stream)-9],
-		want: "arrow protocol: IPC: record batch read failed: arrow/ipc: could not read message body: unexpected EOF",
+		name:      "truncated first batch",
+		data:      stream[:len(stream)-9],
+		want:      fmt.Sprintf("arrow protocol: IPC message extends beyond %d-byte input", len(stream)-9),
+		preflight: true,
 	}, {
-		name: "truncated second batch",
-		data: twoBatches[:len(twoBatches)-9],
-		want: "arrow protocol: IPC: trailing message read failed: arrow/ipc: could not read message body: unexpected EOF",
+		name:      "truncated second batch",
+		data:      twoBatches[:len(twoBatches)-9],
+		want:      fmt.Sprintf("arrow protocol: IPC message extends beyond %d-byte input", len(twoBatches)-9),
+		preflight: true,
 	}} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.preflight {
@@ -527,11 +530,7 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 				assertInvalidIPC(t, err, test.want)
 			}
 			_, err := protocol.EncodeIPC(test.data)
-			if strings.Contains(test.want, "arrow/ipc:") {
-				assertInvalidIPCPrefix(t, err, "arrow protocol:")
-			} else {
-				assertInvalidIPC(t, err, test.want)
-			}
+			assertInvalidIPC(t, err, test.want)
 			allocator.AssertSize(t, 0)
 		})
 	}
@@ -539,27 +538,32 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		data []byte
+		// want is the exact SDK message. Empty checks only the prefix and class.
+		want string
 	}{
 		{name: "truncated stream", data: stream[:len(stream)/2]},
 		{name: "file format", data: bytes.Clone(fileBytes.Bytes())},
 		{name: "garbage", data: []byte("not IPC at all")},
-		{name: "trailing bytes", data: append(bytes.Clone(stream), 'x')},
-		{name: "concatenated streams", data: append(bytes.Clone(stream), stream...)},
+		{
+			name: "trailing bytes",
+			data: append(bytes.Clone(stream), 'x'),
+			want: "arrow protocol: IPC stream contains 1 trailing bytes",
+		},
+		{
+			name: "concatenated streams",
+			data: append(bytes.Clone(stream), stream...),
+			want: fmt.Sprintf(
+				"arrow protocol: IPC stream contains %d trailing bytes",
+				len(stream),
+			),
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, estimateErr := protocol.EstimateIPCRetainedSize(test.data)
 			_, encodeErr := protocol.EncodeIPC(test.data)
-			if test.name == "trailing bytes" {
-				want := "arrow protocol: IPC stream contains 1 trailing bytes"
-				assertInvalidIPC(t, estimateErr, want)
-				assertInvalidIPC(t, encodeErr, want)
-			} else if test.name == "concatenated streams" {
-				want := fmt.Sprintf(
-					"arrow protocol: IPC stream contains %d trailing bytes",
-					len(stream),
-				)
-				assertInvalidIPC(t, estimateErr, want)
-				assertInvalidIPC(t, encodeErr, want)
+			if test.want != "" {
+				assertInvalidIPC(t, estimateErr, test.want)
+				assertInvalidIPC(t, encodeErr, test.want)
 			} else {
 				assertInvalidIPCPrefix(t, estimateErr, "arrow protocol:")
 				assertInvalidIPCPrefix(t, encodeErr, "arrow protocol:")
@@ -623,6 +627,8 @@ func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
 		name   string
 		values []*string
 		mutate func(*testing.T, []byte, flatbuffers.Table, []byte)
+		// maxEstimate bounds the preflight estimate. Zero leaves it unchecked.
+		maxEstimate int64
 	}{
 		{
 			name: "non-monotonic string offsets",
@@ -657,8 +663,9 @@ func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
 			},
 		},
 		{
-			name:   "all-null bitmap with empty buffers",
-			values: []*string{nil},
+			name:        "all-null bitmap with empty buffers",
+			values:      []*string{nil},
+			maxEstimate: 1 << 20,
 			mutate: func(t *testing.T, _ []byte, batch flatbuffers.Table, _ []byte) {
 				rowCountPosition, present, err := ipcTableField(
 					batch,
@@ -712,8 +719,8 @@ func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
 			if err != nil {
 				t.Fatalf("EstimateIPCRetainedSize: %v", err)
 			}
-			if test.name == "all-null bitmap with empty buffers" && estimate > 1<<20 {
-				t.Fatalf("all-null estimate = %d, want less than 1 MiB", estimate)
+			if test.maxEstimate != 0 && estimate > test.maxEstimate {
+				t.Fatalf("estimate = %d, want at most %d", estimate, test.maxEstimate)
 			}
 			_, err = protocol.EncodeIPC(input)
 			assertInvalidIPCPrefix(t, err, "arrow protocol:")
