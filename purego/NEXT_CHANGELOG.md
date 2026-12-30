@@ -18,6 +18,10 @@
 
 ### Internal Changes
 
+- CI now builds, vets and tests the `zerobus_arrow` build tag, alone and with
+  `zerobus_pat`. `go.mod` gains indirect requirements for Arrow compute; only
+  builds with the `zerobus_arrow` tag compile them.
+
 ### Breaking Changes
 
 ### Deprecations
