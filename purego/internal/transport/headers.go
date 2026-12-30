@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
@@ -47,6 +48,22 @@ type HeadersProvider interface {
 	Invalidate(ctx context.Context, tableName string)
 }
 
+// providerTimeoutError is a headers provider error that matches
+// context.DeadlineExceeded while the SDK's context is still live: the
+// provider's own network timeout, such as an http.Client Timeout or a dial
+// timeout. Unlike a deadline of the caller's context, it is temporary.
+type providerTimeoutError struct{ err error }
+
+func (e providerTimeoutError) Error() string     { return e.err.Error() }
+func (e providerTimeoutError) Unwrap() error     { return e.err }
+func (e providerTimeoutError) IsRetryable() bool { return true }
+
+// classifiesRetry reports whether err already says whether it is retryable.
+func classifiesRetry(err error) bool {
+	var classified interface{ IsRetryable() bool }
+	return errors.As(err, &classified)
+}
+
 // resolveHeaders fetches the provider's headers for the open attempt and
 // validates that each key and value is safe to send as gRPC metadata, so a
 // malformed header fails loudly here rather than opaquely inside gRPC. It
@@ -59,7 +76,11 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 	}
 	headers, err := p.HeadersProvider.GetHeaders(ctx, p.TableName)
 	if err != nil {
-		return nil, fmt.Errorf("transport: open %q: headers provider: %w", p.TableName, err)
+		err = fmt.Errorf("transport: open %q: headers provider: %w", p.TableName, err)
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && !classifiesRetry(err) {
+			return nil, providerTimeoutError{err}
+		}
+		return nil, err
 	}
 	// Snapshot provider output so downstream processing can't race or change if
 	// a provider reuses and mutates an internal map.
@@ -73,14 +94,14 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 		// opaquely, and validating first means a doubled invalid key reports as
 		// invalid rather than misleadingly as a duplicate.
 		if !isUsableAsHeaderKey(k) {
-			return nil, fmt.Errorf("transport: open %q: header key %q is not a valid gRPC metadata key", p.TableName, strings.TrimSpace(k))
+			return nil, fmt.Errorf("transport: open %q: header key %q is not a valid gRPC metadata key: %w", p.TableName, strings.TrimSpace(k), ErrInvalidParams)
 		}
 		if !isUsableAsHeaderValue(v) {
-			return nil, fmt.Errorf("transport: open %q: header %q contains invalid value characters", p.TableName, strings.TrimSpace(k))
+			return nil, fmt.Errorf("transport: open %q: header %q contains invalid value characters: %w", p.TableName, strings.TrimSpace(k), ErrInvalidParams)
 		}
 		normalized := normalizeHeaderKey(k)
 		if _, exists := seenNormalizedKeys[normalized]; exists {
-			return nil, fmt.Errorf("transport: open %q: duplicate header key %q after normalization", p.TableName, normalized)
+			return nil, fmt.Errorf("transport: open %q: duplicate header key %q after normalization: %w", p.TableName, normalized, ErrInvalidParams)
 		}
 		seenNormalizedKeys[normalized] = struct{}{}
 	}
@@ -167,8 +188,9 @@ func IsAuthRejection(err error) bool {
 
 // IsTerminalStatus reports whether err carries a gRPC status code that a retry
 // cannot fix. Reconnecting on these only burns the recovery budget and resends
-// pending data; the caller must fail fast instead. Errors that carry no gRPC
-// status (code Unknown) are treated as transient and are not classified here.
+// pending data; the caller must fail fast instead. It reports false for an
+// error that carries no gRPC status; the stream's retry classification decides
+// about such an error.
 //
 // FailedPrecondition is terminal: the service returns it for state a reconnect
 // cannot change, such as a table whose schema no longer matches the stream, so

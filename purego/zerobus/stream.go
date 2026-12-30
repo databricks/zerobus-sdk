@@ -61,6 +61,11 @@ func (s *Stream) IngestRecordsOffsetContext(ctx context.Context, records [][]byt
 }
 
 // Flush waits until all queued records are acknowledged or the stream fails.
+//
+// If the flush timeout (WithFlushTimeout) runs out first, the error is
+// retryable and matches context.DeadlineExceeded. The stream stays open, so
+// call Flush again. Do not ingest the records again: they are still queued,
+// and a second copy is written twice.
 func (s *Stream) Flush() error {
 	return wrapErr("Flush", s.core.Flush(context.Background()))
 }
@@ -71,7 +76,8 @@ func (s *Stream) FlushContext(ctx context.Context) error {
 }
 
 // WaitForOffset waits until offset is acknowledged or the stream fails.
-// Prefer Flush for bulk durability checks.
+// Prefer Flush for bulk durability checks. A flush timeout is reported as for
+// Flush: the stream stays open, so wait again rather than ingest again.
 func (s *Stream) WaitForOffset(offset int64) error {
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(context.Background(), offset))
 }

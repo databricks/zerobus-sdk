@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestFetchProtoDescriptorDroppedResponseIsRetryable(t *testing.T) {
@@ -44,6 +45,34 @@ func TestFetchProtoDescriptorDroppedResponseIsRetryable(t *testing.T) {
 			var zerr *Error
 			if !errors.As(err, &zerr) || !zerr.Retryable() || !Retryable(err) || !errors.Is(err, tc.cause) {
 				t.Fatalf("FetchProtoDescriptorFromUC error = %v (retryable=%v), want retryable %v", err, zerr != nil && zerr.Retryable(), tc.cause)
+			}
+		})
+	}
+}
+
+// RetryAfter returns the Retry-After wait of a throttled response, for both
+// Unity Catalog requests of FetchProtoDescriptorFromUC.
+func TestFetchProtoDescriptorRetryAfter(t *testing.T) {
+	for _, path := range []string{"/oidc/v1/token", "/api/2.1/unity-catalog/tables/main.sales.orders"} {
+		t.Run(path, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != path {
+					_, _ = io.WriteString(w, `{"access_token":"abc"}`)
+					return
+				}
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer srv.Close()
+			sdk := newSDK(nil, "https://ws.example.com", srv.URL, sdkConfig{httpClient: srv.Client()})
+			defer sdk.Close()
+			_, err := sdk.FetchProtoDescriptorFromUC(context.Background(), "main.sales.orders", "id", "secret")
+			var zerr *Error
+			if !errors.As(err, &zerr) || !zerr.Retryable() {
+				t.Fatalf("error = %v, want a retryable *Error", err)
+			}
+			if got := zerr.RetryAfter(); got != 7*time.Second {
+				t.Fatalf("RetryAfter() = %v, want 7s", got)
 			}
 		})
 	}

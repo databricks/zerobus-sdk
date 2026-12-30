@@ -15,13 +15,20 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
 )
 
 const (
-	defaultHTTPTimeout     = 30 * time.Second
-	defaultRequestTimeout  = 10 * time.Second
-	maxTokenResponseBytes  = 16 * 1024
+	defaultHTTPTimeout    = 30 * time.Second
+	defaultRequestTimeout = 10 * time.Second
+	// maxTokenResponseBytes bounds how much of a token response is decoded. A
+	// table-scoped token can be several KiB, so the bound sits far above any
+	// legitimate response.
+	maxTokenResponseBytes = 1 << 20
+	// maxDrainResponseBytes bounds the drain of the unread rest of a token
+	// response, after a success or an error.
+	maxDrainResponseBytes  = 4096
 	maxSchemaResponseBytes = 2 * 1024 * 1024
 )
 
@@ -33,6 +40,8 @@ type FetchError struct {
 	msg       string
 	cause     error
 	retryable bool
+	// retryAfter is the capped Retry-After wait of a 408 or 429 response, or zero.
+	retryAfter time.Duration
 }
 
 func (e *FetchError) Error() string {
@@ -48,6 +57,10 @@ func (e *FetchError) Error() string {
 
 func (e *FetchError) Unwrap() error     { return e.cause }
 func (e *FetchError) IsRetryable() bool { return e.retryable }
+
+// RetryAfter returns the wait the server asked for with Retry-After, capped at
+// authctx.MaxRetryAfter, or zero if it sent none.
+func (e *FetchError) RetryAfter() time.Duration { return e.retryAfter }
 
 // Config configures a schema fetcher.
 type Config struct {
@@ -131,7 +144,10 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 		}
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxSchemaResponseBytes))
+		// A 408 or 429 isn't read, so a stalled body can't delay its Retry-After hint.
+		if !authctx.IsRetryAfterStatus(resp.StatusCode) {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxSchemaResponseBytes))
+		}
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode/100 != 2 {
@@ -205,7 +221,9 @@ func (f *Fetcher) fetchToken(ctx context.Context) (string, error) {
 		}
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTokenResponseBytes))
+		if !authctx.IsRetryAfterStatus(resp.StatusCode) {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainResponseBytes))
+		}
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode/100 != 2 {
@@ -245,6 +263,14 @@ func (f *Fetcher) doNoRedirect(req *http.Request) (*http.Response, error) {
 }
 
 func classifyHTTPError(op string, resp *http.Response) error {
+	if authctx.IsRetryAfterStatus(resp.StatusCode) {
+		return &FetchError{
+			op:         op,
+			msg:        fmt.Sprintf("%s HTTP %d", op, resp.StatusCode),
+			retryable:  true,
+			retryAfter: authctx.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+		}
+	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	trimmed := strings.TrimSpace(string(body))
 	msg := fmt.Sprintf("%s HTTP %d", op, resp.StatusCode)
@@ -254,7 +280,7 @@ func classifyHTTPError(op string, resp *http.Response) error {
 	return &FetchError{
 		op:        op,
 		msg:       msg,
-		retryable: resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
+		retryable: resp.StatusCode >= 500,
 	}
 }
 

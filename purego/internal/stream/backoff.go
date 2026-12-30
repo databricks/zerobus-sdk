@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"errors"
 	"math"
 	"math/rand/v2"
 	"time"
@@ -8,6 +9,8 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 )
 
 // RetryDelay returns the stream retry delay for use by other internal clients.
@@ -37,9 +40,22 @@ func retryDelay(base time.Duration, err error) time.Duration {
 	return floor + jitter
 }
 
-// serverRetryDelay returns the delay the server asked for in a google.rpc.RetryInfo
-// detail, for a ResourceExhausted status. It reports false otherwise.
+// retryAfterHinter is implemented by an error that carries a Retry-After wait
+// from a token endpoint.
+type retryAfterHinter interface{ RetryAfter() time.Duration }
+
+// serverRetryDelay returns the delay the server asked for: the Retry-After wait
+// of a token endpoint error, or the google.rpc.RetryInfo detail of a
+// ResourceExhausted status. It reports false otherwise.
 func serverRetryDelay(err error) (time.Duration, bool) {
+	var hinter retryAfterHinter
+	if errors.As(err, &hinter) {
+		// Cap the hint here, not only in the parser: a custom headers provider
+		// can return any wait.
+		if d := hinter.RetryAfter(); d > 0 {
+			return min(d, authctx.MaxRetryAfter), true
+		}
+	}
 	st, ok := status.FromError(err)
 	if !ok || st.Code() != codes.ResourceExhausted {
 		return 0, false

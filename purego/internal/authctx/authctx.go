@@ -1,6 +1,6 @@
-// Package authctx holds context-cancellation causes shared between the auth and
-// transport layers. It is a dependency-free leaf so both can reference the same
-// sentinel without importing each other.
+// Package authctx holds the context-cancellation causes and the Retry-After
+// parser shared between the auth, schema-fetch and transport layers. It is a
+// dependency-free leaf so they can share them without importing each other.
 package authctx
 
 import "errors"

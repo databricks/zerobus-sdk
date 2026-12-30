@@ -43,11 +43,13 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
 // the SDK waits for it. A unary client calls it before every attempt, so cache
-// credentials. A unary client retries an error that implements
-// IsRetryable() bool if it returns true. It retries other errors unless they
-// carry a terminal gRPC status or wrap a context error; it retries an attempt
-// timeout. Invalidate is called after an auth rejection. It should drop cached
-// credentials and return quickly.
+// credentials. A stream, on its first open and on recovery, and a unary client
+// retry an error from GetHeaders that implements IsRetryable() bool and returns
+// true. They retry other errors only if Retryable reports them temporary, for
+// example a network timeout or a failed connection. Any other error, such as a
+// plain errors.New value, fails the stream or the call. A unary client also
+// retries an attempt timeout. Invalidate is called after an auth rejection. It
+// should drop cached credentials and return quickly.
 //
 // On a server auth rejection, the SDK calls Invalidate. On the first open it
 // retries once so a refreshed credential can be sent, provided the first-open
@@ -266,8 +268,9 @@ func (s *SDK) CreateStreamWithProvider(
 
 // FetchProtoDescriptorFromUC returns a protobuf descriptor built from a Unity
 // Catalog table schema. Every call performs a fresh Unity Catalog request; the
-// SDK does not cache the result. A dropped connection or interrupted response
-// body is retryable.
+// SDK does not cache the result. A dropped connection, an interrupted response
+// body, HTTP 408, 429 and 5xx are retryable; the call makes one attempt. For a
+// 408 or 429, (*Error).RetryAfter returns the wait the server asked for.
 func (s *SDK) FetchProtoDescriptorFromUC(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,

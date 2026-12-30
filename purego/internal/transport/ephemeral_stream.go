@@ -12,7 +12,8 @@ import (
 )
 
 // ErrInvalidParams marks an Open failure caused by invalid stream parameters
-// (empty table name, unsupported record type, missing descriptor). These are
+// (empty table name, unsupported record type, missing descriptor) or by a
+// header from the headers provider that is not valid gRPC metadata. These are
 // deterministic: reopening with the same params reproduces the failure, so
 // higher layers can use errors.Is to treat them as non-retryable rather than
 // reconnecting in a loop.

@@ -108,6 +108,11 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
 
+A stream or a unary call retries a `GetHeaders` error only if it is temporary
+(see [Error handling](#error-handling)). Any other error fails the stream or the
+call. To have a custom error retried, implement `IsRetryable() bool` on it and
+return `true`.
+
 When the server rejects credentials, the SDK calls the provider's `Invalidate`.
 On the first open, the SDK retries once so a refreshed credential can be sent,
 provided the first-open retry budget has a retry left. The built-in PAT provider
@@ -197,16 +202,19 @@ returns an `OAuthToken` with `AccessToken` and `ExpiresAt` (the zero `time.Time`
 server reported no lifetime). Use it to authenticate clients of Zerobus' other
 [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
 such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new
-token, so call it from the client's refresh hook.
+token, so call it from the client's refresh hook. It makes one attempt; on a retryable
+error, `(*Error).RetryAfter()` gives the wait the server asked for (0 if none).
 
 For example, a [franz-go](https://github.com/twmb/franz-go) Kafka producer writing to
 Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
 can authenticate with SASL/OAUTHBEARER. franz-go asks for a token on every broker
-connection, so the callback reuses one until a minute before it expires:
+connection, so the callback reuses one until a minute before it expires. On a
+retryable error it waits the `RetryAfter` delay and tries once more:
 
 ```go
 import (
     "context"
+    "errors"
     "sync"
     "time"
 
@@ -218,11 +226,25 @@ var (
     tok zerobus.OAuthToken
 )
 
+getToken := func(ctx context.Context) (zerobus.OAuthToken, error) {
+    fresh, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+    var zerr *zerobus.Error
+    if err == nil || !zerobus.Retryable(err) || !errors.As(err, &zerr) {
+        return fresh, err
+    }
+    select {
+    case <-time.After(zerr.RetryAfter()):
+    case <-ctx.Done():
+        return zerobus.OAuthToken{}, ctx.Err()
+    }
+    return zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+}
+
 mechanism := oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
     mu.Lock()
     defer mu.Unlock()
     if time.Until(tok.ExpiresAt) < time.Minute {
-        fresh, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+        fresh, err := getToken(ctx)
         if err != nil {
             return oauth.Auth{}, err
         }
@@ -360,12 +382,51 @@ Operations return `*Error`. Use `Retryable(err)` to check retryability:
 ```go
 if _, err := stream.IngestRecordOffset(rec); err != nil {
     if zerobus.Retryable(err) {
-        // retryable
+        // temporary
     } else {
-        // non-retryable
+        // permanent
     }
 }
 ```
+
+`Retryable` reports `true` only for these temporary errors. Every other error is
+permanent:
+
+- A gRPC status from the server other than `InvalidArgument`, `Unauthenticated`,
+  `PermissionDenied`, `OutOfRange`, `Unimplemented`, `NotFound` and
+  `FailedPrecondition`.
+- A lost connection: `io.EOF`, `io.ErrUnexpectedEOF`, a network timeout or a
+  failed connection (`*net.OpError`), a connection reset, abort, refusal or
+  broken pipe, and a failed reconnect dial.
+- A stream open that ran out of its time budget, no acknowledgment within the
+  lack-of-ack timeout, a clean close by the server, and a `Flush`,
+  `WaitForOffset` or `Close` that ran out of the flush timeout. A flush timeout
+  also matches `context.DeadlineExceeded`. A deadline or cancel of your own
+  context does not count: it is permanent.
+- A `Flush` or `WaitForOffset` that `Close` or `SDK.Close` ended before its
+  records were acknowledged. The records are not lost: `GetUnackedBatches`
+  returns them.
+- A token endpoint failure with HTTP status 408, 429 or 5xx, or a dropped
+  response. `GetToken` and `FetchProtoDescriptorFromUC` make one attempt; on
+  such an error, `(*Error).RetryAfter()` gives the server's Retry-After wait
+  (capped at 60 s, 0 if none). Wait that long before you call again.
+- An error from a headers provider that implements `IsRetryable() bool` and
+  returns `true`. To keep a custom error temporary, add that method to it.
+
+Permanent errors include invalid input, a record or batch that is too large,
+an exhausted offset space, an unsupported record type, an invalid header from
+the headers provider, an acknowledgment from the server that the stream cannot
+match (unless a send on that connection failed first: then the stream
+reconnects), a response the SDK cannot interpret, another `net.Error` such as a
+raw `syscall.Errno`, and an error with no classification. A stream that fails
+with one of these does not reconnect.
+
+`Retryable` classifies the cause, not the stream. After a flush timeout the
+stream is still open (`IsClosed` reports `false`): retry with another `Flush` or
+`WaitForOffset`. Do not ingest the records again: they are still queued, and a
+second copy is written twice. `Close` returns the same error again on a second
+call, so after a `Close` that timed out, or on a closed or failed stream, read
+`GetUnackedBatches` and replay the records on a new stream.
 
 ## Recovery
 
@@ -398,9 +459,12 @@ stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 ```
 
 Each first-open retry waits as `WithRecoveryBackoff` sets: between the base and
-twice it (2 to 4 s by default), or between a longer server `RetryInfo` delay and
-twice that. Each attempt is bounded by `WithRecoveryTimeout` (15 s by default).
-Both apply even with recovery disabled, so
+twice it (2 to 4 s by default). With a server hint, a `RetryInfo` delay or a
+token endpoint `Retry-After` capped at 60 s, it waits between the larger of the
+hint and the base and twice that, so at most 120 s for a `Retry-After` when the
+base is at most 60 s.
+Each attempt is bounded by `WithRecoveryTimeout` (15 s by default). Both apply
+even with recovery disabled, so
 `WithRecovery(zerobus.RecoveryDisabled), WithCreateRetries(1)` waits 2 to 4 s
 before its one retry.
 
@@ -470,8 +534,9 @@ How a call behaves:
 - **Retries:** a retryable error is retried `WithUnaryRecoveryRetries` times
   (default 4). Each wait includes random jitter and is in [base, 2 × base),
   where base is `WithUnaryRecoveryBackoff` (default 2 seconds, so [2 s, 4 s)).
-  If a `ResourceExhausted` rejection has a server `RetryInfo` delay, the wait
-  is in [floor, 2 × floor), where floor is the larger of the hint and base.
+  If a `ResourceExhausted` rejection has a server `RetryInfo` delay, or the
+  token endpoint answers 408 or 429 with a `Retry-After` header (capped at 60 s),
+  the wait is in [floor, 2 × floor), where floor is the larger of the hint and base.
   A retried batch can be written twice if an earlier attempt reached the server
   (at-least-once). With `WithUnaryRecovery(zerobus.RecoveryDisabled)`, nothing
   is retried, so the SDK never writes a batch twice. One authentication
@@ -487,8 +552,8 @@ How a call behaves:
   whether the last failure was retryable. Validation errors are not retryable,
   and the typed `*ValidationError` cause guarantees nothing was sent.
   A headers provider error that implements `IsRetryable() bool` is retried if
-  it returns true. Other provider errors are retried unless they carry a
-  terminal gRPC status or wrap a context error; an attempt timeout is retried.
+  it returns true. Other provider errors are retried only if they are a
+  temporary error listed under Error handling; an attempt timeout is retried.
   When `ctx` is done, the error wraps `ctx.Err()` and is not retryable. After
   `SDK.Close`, calls with a non-empty batch fail with a non-retryable error,
   also a call in flight. An error from a call that was sent does not prove

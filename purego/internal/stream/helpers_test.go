@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -171,7 +172,7 @@ func (o *controlledThenPlainOpener) Open(_ context.Context, _ transport.StreamPa
 	case 2:
 		return transport.NewFakeStreamForTesting(o.second), nil
 	}
-	return nil, fmt.Errorf("controlledThenPlainOpener: no more RPCs")
+	return nil, errTransient("controlledThenPlainOpener: no more RPCs")
 }
 
 func (o *controlledThenPlainOpener) openCount() int {
@@ -269,7 +270,7 @@ func (o *reconnectControlledOpener) Open(_ context.Context, _ transport.StreamPa
 	if o.opens == 2 {
 		return transport.NewFakeStreamForTesting(o.second), nil
 	}
-	return nil, fmt.Errorf("reconnectControlledOpener: no more RPCs")
+	return nil, errTransient("reconnectControlledOpener: no more RPCs")
 }
 
 // malformedAck sends an IngestRecordResponse with no offset field set — a
@@ -303,6 +304,10 @@ func (f *fakeRPC) closeSignalWithDuration(d time.Duration) {
 	}
 }
 
+// errTransient returns a temporary error with msg, standing in for a transport
+// failure that the supervisor must reconnect after.
+func errTransient(msg string) error { return &temporaryError{cause: errors.New(msg)} }
+
 // fakeOpener wraps a fakeRPC as a transport.Opener by building a rawStream
 // from it. Each call to Open returns the same underlying fakeRPC so tests
 // can send acks from it.
@@ -333,7 +338,7 @@ func (fo *fakeOpener) Open(_ context.Context, _ transport.StreamParams) (wireStr
 		return nil, fo.openErr
 	}
 	if fo.idx >= len(fo.rpcs) {
-		return nil, fmt.Errorf("fakeOpener: no more RPCs")
+		return nil, errTransient("fakeOpener: no more RPCs")
 	}
 	rpc := fo.rpcs[fo.idx]
 	serverID := "fake-stream"
@@ -586,7 +591,7 @@ func (o *scriptedOpenOpener) Open(context.Context, transport.StreamParams) (wire
 	defer o.mu.Unlock()
 	o.attempts++
 	if o.attempts > len(o.steps) {
-		return nil, fmt.Errorf("scriptedOpenOpener: no result for attempt %d", o.attempts)
+		return nil, errTransient(fmt.Sprintf("scriptedOpenOpener: no result for attempt %d", o.attempts))
 	}
 	step := o.steps[o.attempts-1]
 	if step.err != nil {
@@ -776,7 +781,7 @@ func (o *streamSequenceOpener) Open(_ context.Context, _ transport.StreamParams)
 	defer o.mu.Unlock()
 	o.attempts++
 	if len(o.streams) == 0 {
-		return nil, fmt.Errorf("streamSequenceOpener: no more streams")
+		return nil, errTransient("streamSequenceOpener: no more streams")
 	}
 	stream := o.streams[0]
 	o.streams = o.streams[1:]

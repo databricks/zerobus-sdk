@@ -3,6 +3,7 @@ package transport_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync/atomic"
@@ -361,6 +362,10 @@ func TestOpenRejectsInvalidHeaders(t *testing.T) {
 			})
 			if err == nil {
 				t.Fatal("Open with invalid provider header: got nil error, want rejection")
+			}
+			// Marked so an open that also times out cannot become retryable.
+			if !errors.Is(err, transport.ErrInvalidParams) {
+				t.Fatalf("Open error %v does not match ErrInvalidParams", err)
 			}
 		})
 	}
@@ -754,7 +759,65 @@ func TestOpenBoundsGetHeadersWithDeadline(t *testing.T) {
 	if gotErr := <-p.ctxErr; !errors.Is(gotErr, context.DeadlineExceeded) {
 		t.Fatalf("GetHeaders context error = %v, want DeadlineExceeded", gotErr)
 	}
+	// The caller's deadline ended the call: the error is not the provider's
+	// own timeout.
+	if retryable, ok := retryClassification(err); ok {
+		t.Fatalf("Open error classifies retry = %t, want no classification", retryable)
+	}
 }
+
+// retryClassification returns what err says about retry, if it says anything.
+func retryClassification(err error) (retryable, ok bool) {
+	var classified interface{ IsRetryable() bool }
+	if errors.As(err, &classified) {
+		return classified.IsRetryable(), true
+	}
+	return false, false
+}
+
+// timeoutError is a net.Error timeout that matches context.DeadlineExceeded, as
+// the timeouts of net/http and of a net dial do.
+type timeoutError struct{}
+
+func (timeoutError) Error() string        { return "i/o timeout" }
+func (timeoutError) Timeout() bool        { return true }
+func (timeoutError) Temporary() bool      { return true }
+func (timeoutError) Is(target error) bool { return target == context.DeadlineExceeded }
+
+// The provider's own network timeout, while the open context is live, is
+// temporary. A provider error that classifies itself keeps its own answer.
+func TestOpenProviderTimeoutIsRetryable(t *testing.T) {
+	conn := dialFake(t, &fakeServer{streamID: "s", seen: make(chan observed, 1)})
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"network timeout", fmt.Errorf("token request: %w", timeoutError{}), true},
+		{"permanent timeout", permanentError{timeoutError{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := conn.Open(context.Background(), transport.StreamParams{
+				TableName:       "c.s.t",
+				RecordType:      zerobuspb.RecordType_JSON,
+				HeadersProvider: &errHeadersProvider{err: tc.err},
+			})
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("Open error = %v, want it to wrap %v", err, tc.err)
+			}
+			if retryable, ok := retryClassification(err); !ok || retryable != tc.want {
+				t.Fatalf("Open error retryable = (%t, %t), want (%t, true)", retryable, ok, tc.want)
+			}
+		})
+	}
+}
+
+// permanentError marks its cause as not retryable.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string     { return e.err.Error() }
+func (e permanentError) Unwrap() error     { return e.err }
+func (e permanentError) IsRetryable() bool { return false }
 
 // delayedHeadersProvider sleeps before returning headers unless ctx is done.
 type delayedHeadersProvider struct {

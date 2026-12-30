@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
+	"syscall"
 	"time"
+
+	"google.golang.org/grpc/status"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
@@ -25,8 +30,12 @@ func (cs *CoreStream[Req, Resp]) supervise(lifecycleCtx, firstOpenCtx context.Co
 				items := cs.buf.drain()
 				cs.retainUnacked(items)
 				if len(items) > 0 {
+					// The records are not lost: GetUnackedRecords returns them,
+					// and an error callback that requeues on Retryable must
+					// still see them as temporary.
 					cs.dispatcher.enqueueErrors(
-						items[0].offset, items[len(items)-1].offset, errWatermarkClosed,
+						items[0].offset, items[len(items)-1].offset,
+						&temporaryError{cause: errWatermarkClosed},
 					)
 				}
 			}
@@ -91,9 +100,9 @@ superviseLoop:
 			if !openedOnce {
 				backoffCtx = firstOpenCtx
 			}
-			// Jittered, and at least the server's RetryInfo delay when it sent one,
-			// matching the Rust core, so streams rejected together don't all retry
-			// together.
+			// Jittered, and at least the server's RetryInfo delay or the token
+			// endpoint's Retry-After when one was sent, matching the Rust core, so
+			// streams rejected together don't all retry together.
 			timer := time.NewTimer(retryDelay(cs.cfg.RecoveryBackoff, retryHint))
 			select {
 			case <-timer.C:
@@ -174,7 +183,7 @@ superviseLoop:
 			// Server closed the stream cleanly (EOF). Treat as a retryable
 			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
 			// after a clean end of stream, this waits the retry delay first.
-			runErr = fmt.Errorf("stream: server closed the stream")
+			runErr = &temporaryError{cause: errors.New("stream: server closed the stream")}
 		}
 
 		var openErr *openFailure
@@ -221,10 +230,12 @@ superviseLoop:
 		failedAttempts++
 	}
 
-	// Terminal failure path.
+	// Terminal failure path. Publish the error before waking the waiters: a
+	// waiter whose flush timeout runs out once woken must find the stream
+	// failure, not report a retryable timeout for a failed stream.
+	cs.setTerminalErr(err)
 	cs.signalReady(err)
 	cs.wm.fail(err)
-	cs.setTerminalErr(err)
 
 	if cs.dispatcher != nil {
 		// Retain records and queue one callback range.
@@ -253,7 +264,37 @@ type retryableError interface {
 // zerobus package to derive the retryability of the errors it surfaces.
 func IsRetryable(err error) bool { return isRetryable(err) }
 
-// isRetryable reports whether reconnecting may succeed.
+// isRetryable reports whether err is temporary: a retry, a reconnect or a fresh
+// stream may succeed. It is an allowlist, so an error that is not listed is
+// permanent. The checks run in this order; the first that matches decides:
+//
+//  1. a validation failure is permanent.
+//  2. an error that reports IsRetryable() decides by its result. The SDK's own
+//     temporary errors report true: an open that ran out of its time budget, a
+//     flush or WaitForOffset timeout, no acknowledgment within the lack-of-ack
+//     timeout, a clean close by the server, a server-requested pause, a failed
+//     redial and a wait that a stream close ended before the offset was
+//     acknowledged. So do a token endpoint failure that is 408, 429 or 5xx, a
+//     headers provider error that says so, and a network timeout of the
+//     headers provider while the SDK's context is live (it matches
+//     DeadlineExceeded, so the transport marks it).
+//  3. a cancel or deadline of the caller's context is permanent. This runs
+//     before the next checks because a context error satisfies net.Error, and
+//     after the previous one because a flush timeout matches DeadlineExceeded.
+//  4. a gRPC status from the server is temporary unless it is one of the seven
+//     terminal ones (InvalidArgument, Unauthenticated, PermissionDenied,
+//     OutOfRange, Unimplemented, NotFound, FailedPrecondition). A server
+//     Canceled or Unknown status is temporary.
+//  5. a lost connection is temporary: io.EOF, io.ErrUnexpectedEOF, a
+//     connection reset, abort, broken pipe or refusal, a network timeout or a
+//     failed connection (*net.OpError). gRPC reports a broken stream to Send
+//     as io.EOF. Another net.Error, such as a raw errno, is permanent.
+//
+// Everything else is permanent. This covers an invalid header from the headers
+// provider, ErrPayloadTooLarge, ErrOffsetExhausted, an unsupported record type,
+// an unusable or over-large acknowledgment from the server, a closed stream
+// (errClosed, ErrStreamStillActive) and any error that carries no
+// classification.
 func isRetryable(err error) bool {
 	if err == nil {
 		return false
@@ -263,24 +304,35 @@ func isRetryable(err error) bool {
 	if errors.As(err, &ve) {
 		return false
 	}
-	if errors.Is(err, errClosed) {
-		return false
-	}
 	// Honor self-classifying wrapped errors.
 	var re retryableError
 	if errors.As(err, &re) {
 		return re.IsRetryable()
 	}
+	// A context error satisfies net.Error, so it is excluded first.
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	// Permanent gRPC status codes (bad request, auth, unimplemented, ...) can't
 	// be fixed by reconnecting; retrying only burns the budget and resends data.
-	if transport.IsTerminalStatus(err) {
-		return false
+	if _, ok := status.FromError(err); ok {
+		return !transport.IsTerminalStatus(err)
 	}
-	// Treat remaining failures as transient.
-	return true
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	// A network timeout or a failed connection (*net.OpError, which also wraps
+	// a DNS miss during a dial) is temporary. Any other net.Error is not: a raw
+	// syscall.Errno (ENOENT, EINVAL), a bare DNS lookup error or an address that
+	// does not parse is a config error.
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr)
 }
 
 // deniesRetry reports whether err already classifies itself as permanently

@@ -383,6 +383,17 @@ func (c *clientCredentials) fetchToken(ctx context.Context, tableName string) (f
 	if err != nil {
 		return fetchedToken{}, &TokenError{msg: fmt.Sprintf("token request: %v", err), retryable: isRetryableTransportError(ctx, err), cause: err}
 	}
+	// A 408 or 429 doesn't use its body: don't read or drain it, so a body that
+	// stalls can't delay the Retry-After hint.
+	if authctx.IsRetryAfterStatus(resp.StatusCode) {
+		retryAfter := authctx.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		_ = resp.Body.Close()
+		return fetchedToken{}, &TokenError{
+			msg:        fmt.Sprintf("HTTP %d", resp.StatusCode),
+			retryable:  true,
+			retryAfter: retryAfter,
+		}
+	}
 	// Anchor the token's TTL to response receipt so post-receipt work (JSON
 	// decode, the synchronous mint logger) can't inflate its cached lifetime.
 	receivedAt := time.Now()
@@ -548,11 +559,17 @@ type TokenError struct {
 	retryable      bool
 	cause          error
 	callerCanceled bool
-	ResponseBody   string // raw (bounded) HTTP error body, empty for non-HTTP failures
+	// retryAfter is the capped Retry-After wait of a 408 or 429 response, or zero.
+	retryAfter   time.Duration
+	ResponseBody string // raw (bounded) HTTP error body, empty for non-HTTP failures
 }
 
 func (e *TokenError) Error() string     { return "auth: oauth: " + e.msg }
 func (e *TokenError) IsRetryable() bool { return e.retryable }
+
+// RetryAfter returns the wait the server asked for with Retry-After, capped at
+// authctx.MaxRetryAfter, or zero if it sent none.
+func (e *TokenError) RetryAfter() time.Duration { return e.retryAfter }
 
 // Unwrap exposes the cause so [errors.Is]/[errors.As] can inspect it.
 func (e *TokenError) Unwrap() error { return e.cause }
@@ -570,10 +587,10 @@ func markCallerCancellation(ctx context.Context, err error) {
 }
 
 // isRetryableStatus reports whether an HTTP status is a transient failure worth
-// suppressing when a cached token can be served. Only 5xx responses qualify;
-// all 4xx (including 429 and 408) are non-retryable.
+// suppressing when a cached token can be served: 5xx, 408 and 429. Every other
+// 4xx is non-retryable.
 func isRetryableStatus(code int) bool {
-	return code >= 500
+	return code >= 500 || authctx.IsRetryAfterStatus(code)
 }
 
 func classifyHTTPError(resp *http.Response) error {

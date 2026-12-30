@@ -245,8 +245,11 @@ func (w *watermark) current() int64 {
 	return w.offset
 }
 
+// closeForClean wakes the waiters of a stream that closed with records still
+// unacknowledged. The error is temporary, as the OnError report of those
+// records: they are not lost, GetUnackedBatches returns them.
 func (w *watermark) closeForClean() {
-	w.fail(errWatermarkClosed)
+	w.fail(&temporaryError{cause: errWatermarkClosed})
 }
 
 // waitFor blocks until the watermark reaches target or the watermark becomes
@@ -345,6 +348,10 @@ type CoreStream[Req, Resp any] struct {
 	closeErr  error
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
+
+	// sendCompleted is a test hook, nil in production. The receiver calls it
+	// with the result of each Send once it has taken that Send's completion.
+	sendCompleted func(err error)
 }
 
 // newClientStreamID mints the client-side stream identifier sent at handshake.
@@ -717,9 +724,22 @@ func (cs *CoreStream[Req, Resp]) flushThrough(ctx context.Context, target int64)
 // caller context expires, FlushTimeout expires, or the stream fails. Prefer
 // Flush, which waits for exactly the records ingested so far.
 func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64) error {
-	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
+	boundedCtx, cancel := context.WithTimeoutCause(ctx, cs.cfg.FlushTimeout, errFlushTimeout)
 	defer cancel()
-	return cs.wm.waitFor(boundedCtx, offset)
+	err := cs.wm.waitFor(boundedCtx, offset)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// The flush timeout can run out after the stream failed: report the
+	// failure, which is the real cause.
+	if terminal := cs.terminalErr(); terminal != nil {
+		return terminal
+	}
+	if errors.Is(err, context.DeadlineExceeded) &&
+		errors.Is(context.Cause(boundedCtx), errFlushTimeout) {
+		return &flushTimeoutError{timeout: cs.cfg.FlushTimeout}
+	}
+	return err
 }
 
 // GetUnackedBatches returns records that were ingested but never acknowledged,
@@ -923,9 +943,14 @@ func (cs *CoreStream[Req, Resp]) runOnce(
 		}
 		// A deadline that happens to expire alongside a permanent rejection must
 		// not promote it to retryable: the status, or the error's own
-		// classification, still decides.
+		// classification, still decides. Only a temporary error, or one that the
+		// ended open context caused (a deadline or a cancel, as for unary
+		// calls), counts as the open timeout. Another error, such as a config
+		// error from a HeadersProvider, keeps its own classification.
 		if openTimedOut && lifecycleCtx.Err() == nil && !openingCtxDone &&
-			!transport.IsTerminalStatus(err) && !deniesRetry(err) {
+			!transport.IsTerminalStatus(err) && !deniesRetry(err) &&
+			(isRetryable(err) || errors.Is(err, context.DeadlineExceeded) ||
+				errors.Is(err, context.Canceled)) {
 			// Let the opener drop a connection whose stream RPC went unanswered.
 			if opener, ok := cs.opener.(interface{ OpenTimedOut() }); ok {
 				opener.OpenTimedOut()
@@ -1436,6 +1461,10 @@ func (cs *CoreStream[Req, Resp]) receiver(
 	nextPhysical := int64(0)
 	var submitted []SubmittedRange
 	var sending *SubmittedRange
+	// sendFailed records that a Send on this connection failed. The server may
+	// have acknowledged data from that Send, so an ack that the submitted ranges
+	// cannot support is then a consequence of the send failure, not a violation.
+	var sendFailed bool
 	var pendingAckUnits uint64
 	pendingAck := false
 
@@ -1486,7 +1515,7 @@ func (cs *CoreStream[Req, Resp]) receiver(
 		}
 		discarded, progressed, err := cs.buf.acknowledge(resolution)
 		if err != nil {
-			return err
+			return &invalidAcknowledgment{cause: err}
 		}
 		if progressed {
 			cs.durableProgress.Add(1)
@@ -1534,7 +1563,27 @@ func (cs *CoreStream[Req, Resp]) receiver(
 		state := ackState(true)
 		resolution, err := resolveAck(resp, legacyOffset, state)
 		if err != nil {
-			return err
+			if sendFailed {
+				// The send failure drives recovery, which replays the record.
+				// A cumulative ack still covers the records submitted before the
+				// failed one: apply that prefix first, or recovery replays
+				// records the server already has.
+				if _, custom := cs.ackMdl.(resolvingAckModel[Resp]); !custom && legacyOffset >= 0 {
+					if acked := min(uint64(legacyOffset)+1, submittedUnits); acked > lastAckedUnits {
+						prefix, prefixErr := ResolveAcknowledgedUnits(acked, ackState(false))
+						if prefixErr != nil {
+							return &temporaryError{cause: err}
+						}
+						if applyErr := applyResolution(prefix); applyErr != nil {
+							return applyErr
+						}
+					}
+				}
+				return &temporaryError{cause: err}
+			}
+			// An acknowledgment the submitted ranges can't support will not
+			// resolve after a reconnect either: fail the stream.
+			return &invalidAcknowledgment{cause: err}
 		}
 		if sending != nil && resolution.AcknowledgedUnits > submittedUnits {
 			if !pendingAck || resolution.AcknowledgedUnits > pendingAckUnits {
@@ -1549,7 +1598,7 @@ func (cs *CoreStream[Req, Resp]) receiver(
 				submittedUnits, ackState(false),
 			)
 			if err != nil {
-				return err
+				return &invalidAcknowledgment{cause: err}
 			}
 			return applyResolution(completed)
 		}
@@ -1580,6 +1629,12 @@ func (cs *CoreStream[Req, Resp]) receiver(
 				ItemUnitEnd:   event.unitEnd,
 			}
 			return nil
+		}
+		if event.err != nil {
+			sendFailed = true
+		}
+		if cs.sendCompleted != nil {
+			cs.sendCompleted(event.err)
 		}
 		// rejectSubmission releases the sender and clears the active-send state
 		// before reporting a protocol violation. The completion event has
@@ -1739,9 +1794,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			if cs.buf.inFlight() == 0 {
 				continue
 			}
-			handleTerminal(fmt.Errorf(
+			handleTerminal(&temporaryError{cause: fmt.Errorf(
 				"stream: no ack from server for %s", cs.cfg.LackOfAckTimeout,
-			))
+			)})
 			return
 		case <-pauseC:
 			pauseTimer = nil

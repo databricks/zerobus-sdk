@@ -97,7 +97,8 @@ func WithUnaryRecoveryRetries(n int) UnaryOption {
 // WithUnaryRecoveryBackoff sets the base delay between attempts. Without a
 // server hint, the wait is in [base, 2*base), including random jitter. With
 // the default base of 2 seconds, it is in [2 seconds, 4 seconds). For a
-// ResourceExhausted rejection with a RetryInfo delay, the wait is in
+// ResourceExhausted rejection with a RetryInfo delay, or a token endpoint 408
+// or 429 with Retry-After (capped at 60 seconds), the wait is in
 // [floor, 2*floor), where floor is the larger of the hint and base. A
 // non-positive value uses the default.
 func WithUnaryRecoveryBackoff(d time.Duration) UnaryOption {
@@ -271,8 +272,8 @@ func (c *UnaryClient) IngestRecord(ctx context.Context, record []byte) (*UnaryIn
 //     Retryable reports the classification.
 //   - errors from the headers provider, such as a failed token mint. An
 //     error that implements IsRetryable() bool is retried if it returns true.
-//     Other errors are retried unless they carry a terminal gRPC status or
-//     wrap a context error; an attempt timeout is retried.
+//     Other errors are retried only if Retryable reports them temporary, for
+//     example a connection error; an attempt timeout is retried.
 //   - ctx is done: wraps ctx.Err() and the last attempt's error. Not retryable.
 //   - the SDK is closed, also while a call is in flight (an empty batch still
 //     succeeds). Not retryable.
@@ -321,7 +322,8 @@ func deniesRetry(err error) bool {
 
 // sendWithRetries sends the body, retrying retryable errors up to retries times
 // with a jittered backoff, or at least the server's RetryInfo delay after a
-// ResourceExhausted rejection. One auth rejection may spend a retry so the
+// ResourceExhausted rejection or the token endpoint's Retry-After after a 408
+// or 429 (capped at 60 s). One auth rejection may spend a retry so the
 // invalidated credential is re-minted; a second one is terminal. A personal
 // access token provider (zerobus_pat build tag) gets no such retry, because a
 // PAT cannot be refreshed, so its rejection is terminal.

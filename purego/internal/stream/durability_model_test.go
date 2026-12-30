@@ -925,7 +925,7 @@ func TestHookProtocolSubmissionReceiptPreservesPrefixAck(t *testing.T) {
 	failing := &partialRowWire{
 		rowWire:    newRowWire(),
 		submitRows: 2,
-		failWith:   fmt.Errorf("frame rejected"),
+		failWith:   errTransient("frame rejected"),
 	}
 	second := newRowWire()
 	cs := newRowStream(t, rowConfig(), newRowOpener(failing, second))
@@ -1076,7 +1076,7 @@ func TestHookProtocolPartialFailureReceiverArbitration(t *testing.T) {
 	}{
 		{
 			name:        "terminal sender and retryable receiver",
-			receiverErr: errors.New("receiver disconnected"),
+			receiverErr: errTransient("receiver disconnected"),
 			wantSender:  true,
 		},
 		{
@@ -1086,7 +1086,7 @@ func TestHookProtocolPartialFailureReceiverArbitration(t *testing.T) {
 		{
 			name:            "retryable sender and receiver",
 			senderRetryable: true,
-			receiverErr:     errors.New("receiver disconnected"),
+			receiverErr:     errTransient("receiver disconnected"),
 		},
 	}
 	for _, tc := range tests {

@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -45,6 +46,33 @@ type pauseSignal struct {
 }
 
 func (pauseSignal) Error() string { return "stream: server requested pause (close-stream signal)" }
+
+// IsRetryable reports true: a pause ends in a reconnect.
+func (pauseSignal) IsRetryable() bool { return true }
+
+// temporaryError marks a failure the SDK itself detected that a reconnect can
+// recover from.
+type temporaryError struct{ cause error }
+
+func (e *temporaryError) Error() string   { return e.cause.Error() }
+func (e *temporaryError) Unwrap() error   { return e.cause }
+func (*temporaryError) IsRetryable() bool { return true }
+
+// errFlushTimeout is the cause of the context that bounds WaitForOffset, so the
+// SDK's own timeout can be told from the caller's deadline.
+var errFlushTimeout = errors.New("stream: flush timeout")
+
+// flushTimeoutError is returned when WaitForOffset or Flush runs out of
+// Config.FlushTimeout. It unwraps to context.DeadlineExceeded, so errors.As
+// finds the net.Error that zerobus.Error exposes, and it is temporary, unlike
+// the caller's own deadline.
+type flushTimeoutError struct{ timeout time.Duration }
+
+func (e *flushTimeoutError) Error() string {
+	return fmt.Sprintf("stream: flush timed out after %s: %s", e.timeout, context.DeadlineExceeded)
+}
+func (*flushTimeoutError) Unwrap() error     { return context.DeadlineExceeded }
+func (*flushTimeoutError) IsRetryable() bool { return true }
 
 // openFailure distinguishes failures before a transport stream is established
 // from failures on a live or recovering stream.

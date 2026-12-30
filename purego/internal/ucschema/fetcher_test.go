@@ -328,3 +328,55 @@ func TestDecodeBoundedJSONRejectsTrailingAndOversizedResponses(t *testing.T) {
 		t.Fatal("expected oversized-response error")
 	}
 }
+
+// retryAfterHint is the hint accessor that a stream or unary retry reads.
+type retryAfterHint interface{ RetryAfter() time.Duration }
+
+// A 408 or 429 on either request is retryable and keeps its Retry-After hint
+// without waiting for the response body, which a stalled server never finishes.
+func TestFetchTableSchema_TemporaryStatusKeepsRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		status     int
+	}{
+		{"token 408", "/oidc/v1/token", http.StatusRequestTimeout},
+		{"token 429", "/oidc/v1/token", http.StatusTooManyRequests},
+		{"schema 408", "/api/2.1/unity-catalog/tables/main.sales.orders", http.StatusRequestTimeout},
+		{"schema 429", "/api/2.1/unity-catalog/tables/main.sales.orders", http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.path {
+					_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "abc"})
+					return
+				}
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(tc.status)
+				w.(http.Flusher).Flush()
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			defer srv.Close()
+			defer close(release)
+			fetcher, err := New(Config{WorkspaceEndpoint: srv.URL, ClientID: "id", ClientSecret: "secret", HTTPClient: srv.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+
+			_, err = fetcher.FetchTableSchema(ctx, "main.sales.orders")
+			var fe *FetchError
+			var hint retryAfterHint
+			if !errors.As(err, &fe) || !fe.IsRetryable() || ctx.Err() != nil {
+				t.Fatalf("error = %v (ctx=%v), want a retryable FetchError without waiting for the body", err, ctx.Err())
+			}
+			if !errors.As(err, &hint) || hint.RetryAfter() != 7*time.Second {
+				t.Fatalf("error = %v, want a Retry-After hint of 7s", err)
+			}
+		})
+	}
+}
