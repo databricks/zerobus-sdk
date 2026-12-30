@@ -92,8 +92,8 @@ type tlsSources struct {
 	identity *clientIdentitySource
 }
 
-// managedTLS builds TLS settings for each new connection. PEM bytes are parsed
-// once in New. File sources are read again for each handshake, so later
+// managedTLS builds TLS settings for each new connection. CA PEM bytes are
+// parsed once in New. File sources are read again for each handshake, so later
 // connections use the current files.
 type managedTLS struct {
 	roots    *x509.CertPool // system roots plus PEM-byte CAs; nil without CA sources
@@ -281,13 +281,19 @@ func newHTTPClient(m managedTLS) *http.Client {
 			return nil, err
 		}
 		cfg.ServerName = host
-		cfg.NextProtos = []string{"h2", "http/1.1"}
+		cfg.NextProtos = []string{"http/1.1"}
 		raw, err := dial(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
 		conn := tls.Client(raw, cfg)
-		if err := conn.HandshakeContext(ctx); err != nil {
+		handshakeCtx := ctx
+		var cancel context.CancelFunc
+		if tr.TLSHandshakeTimeout > 0 {
+			handshakeCtx, cancel = context.WithTimeout(ctx, tr.TLSHandshakeTimeout)
+			defer cancel()
+		}
+		if err := conn.HandshakeContext(handshakeCtx); err != nil {
 			_ = raw.Close()
 			return nil, err
 		}
