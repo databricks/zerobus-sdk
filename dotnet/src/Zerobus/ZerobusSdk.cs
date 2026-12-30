@@ -87,6 +87,10 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// The factory also gets exceptions from <see cref="IAckCallback"/> methods, as errors
     /// in category <c>Databricks.Zerobus</c>, on the SDK thread that ran the callback.
     /// With no factory set, they go to <see cref="System.Diagnostics.Trace"/>.
+    /// It also gets close failures from <c>Dispose</c> and <c>DisposeAsync</c>, as errors in
+    /// category <c>Databricks.Zerobus.Stream</c>, inline on the thread that finishes disposal, which
+    /// after <c>DisposeAsync</c> can be a pool thread. With no factory set, those go
+    /// to stderr whatever <c>RUST_LOG</c> says. This call waits for a running log call of either kind.
     /// Never call this method from a logging provider, while holding a lock the
     /// provider needs, or from a thread the provider waits for.
     /// See the <see href="https://github.com/databricks/zerobus-sdk/blob/main/dotnet/README.md#logging">README logging section</see>
@@ -207,7 +211,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ThrowIfHasNul(clientId, nameof(clientId));
         ThrowIfHasNul(clientSecret, nameof(clientSecret));
 
-        ValidateStreamConfiguration(tableProperties, options);
+        try
+        {
+            ValidateStreamConfiguration(tableProperties, options);
+        }
+        catch (ZerobusException error)
+        {
+            return Task.FromException<ZerobusStream>(error);
+        }
 
         return CreateStreamCoreAsync(tableProperties, clientId, clientSecret, options, cancellationToken);
     }
@@ -385,9 +396,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     // Registration does not throw: a stream without metrics still works.
-    private static ZerobusStream RegisterMetrics(ZerobusStream stream, string table, StreamConfigurationOptions? options)
+    private static ZerobusStream RegisterMetrics(ZerobusStream stream, string table, StreamConfigurationOptions? options) =>
+        RegisterMetrics(stream, table, options?.RecordType ?? RecordType.Proto);
+
+    private static ZerobusStream RegisterMetrics(ZerobusStream stream, string table, RecordType kind)
     {
-        stream.RegisterMetrics(table, options?.RecordType ?? RecordType.Proto);
+        stream.RegisterMetrics(table, kind);
         return stream;
     }
 
@@ -616,7 +630,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(headersProvider);
 
-        ValidateStreamConfiguration(tableProperties, options);
+        try
+        {
+            ValidateStreamConfiguration(tableProperties, options);
+        }
+        catch (ZerobusException error)
+        {
+            return Task.FromException<ZerobusStream>(error);
+        }
 
         return CreateStreamWithHeadersProviderCoreAsync(tableProperties, headersProvider, options, cancellationToken);
     }
@@ -990,7 +1011,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(token);
         ThrowIfHasNul(token, nameof(token));
 
-        ValidateStreamConfiguration(tableProperties, options);
+        try
+        {
+            ValidateStreamConfiguration(tableProperties, options);
+        }
+        catch (ZerobusException error)
+        {
+            return Task.FromException<ZerobusStream>(error);
+        }
 
         return CreateStreamWithPersonalAccessTokenCoreAsync(tableProperties, token, options, cancellationToken);
     }
@@ -1360,7 +1388,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(auth);
-        ValidateStreamConfiguration(tableProperties, options);
+        try
+        {
+            ValidateStreamConfiguration(tableProperties, options);
+        }
+        catch (ZerobusException error)
+        {
+            return Task.FromException<ZerobusStream>(error);
+        }
 
         return CreateStreamWithAuthCoreAsync(tableProperties, auth, options, cancellationToken);
     }
@@ -1540,7 +1575,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
     /// <para>The stream reports the Arrow event counters only if a listener for
-    /// <see cref="ZerobusMetrics.MeterName"/> is enabled when it is created. The gauge and errors
+    /// <see cref="ZerobusMetrics.MeterName"/> is enabled when it is created. The gauges and errors
     /// counter need no listener at create. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
     /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
@@ -1705,7 +1740,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Recreates a JSON or Protocol Buffer stream from an existing stream.
+    /// Recreates a stream from an existing stream.
     /// This is used for recovery scenarios where a stream needs to be re-established
     /// using the existing stream's configuration and state.
     /// </summary>
@@ -1720,7 +1755,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// so <c>using</c> declarations remain safe:
     /// <code>
     /// using var stream = sdk.CreateJsonStream(...);
-    /// stream.Close();
+    /// try { stream.Close(); }
+    /// catch (ZerobusException) { /* RecreateStream re-queues the unacknowledged records. */ }
     /// using var recreated = sdk.RecreateStream(stream);
     /// </code>
     /// </para>
@@ -1729,7 +1765,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
     /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier or ack callback called this method (BlockingInAckCallback).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source stream is disposed before native recreation is scheduled.</exception>
-    /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     [Obsolete("Use the typed RecreateStream overloads. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ZerobusStream RecreateStream(ZerobusStream stream)
     {
@@ -1768,10 +1803,10 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             catch { ack?.Release(); stream.ReleaseRecreate(); throw; }
             GC.KeepAlive(this);
             try { return stream.Recreate(ptr, ack); }
-            catch (Exception handoffError)
+            catch
             {
-                try { new ZerobusStream(ptr, ack).Dispose(); }
-                catch (Exception closeError) { throw new AggregateException(handoffError, closeError); }
+                // Disposing a fresh stream logs a close failure and never throws it.
+                new ZerobusStream(ptr, ack).Dispose();
                 throw;
             }
         }
@@ -1798,13 +1833,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Recreates a JSON or Protocol Buffer stream asynchronously from an existing stream.
+    /// Recreates a stream asynchronously from an existing stream.
     /// </summary>
     /// <param name="stream">The existing stream to recreate from.</param>
     /// <param name="cancellationToken">Cancels only before the native recreate is scheduled.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure, the source is not closed, or another recreate of it is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source or SDK is disposed before native scheduling.</exception>
-    /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">Canceled before native scheduling, including while waiting for the source to close: no recreate starts, so a retry is safe. Once scheduled, cancellation is ignored.</exception>
     /// <remarks>Deprecated; removed in 2.0.0. Use the typed RecreateStreamAsync overloads.</remarks>
@@ -1847,10 +1881,10 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
         catch { ack?.Release(); stream.ReleaseRecreate(); throw; }
         try { return stream.Recreate(ptr, ack); }
-        catch (Exception handoffError)
+        catch
         {
-            try { await new ZerobusStream(ptr, ack).DisposeAsync().ConfigureAwait(false); }
-            catch (Exception closeError) { throw new AggregateException(handoffError, closeError); }
+            // Disposing a fresh stream logs a close failure and never throws it.
+            await new ZerobusStream(ptr, ack).DisposeAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -2020,7 +2054,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
     /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier or ack callback called this method (BlockingInAckCallback).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source stream is disposed before native recreation is scheduled.</exception>
-    /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public JsonZerobusStream RecreateStream(JsonZerobusStream stream)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -2038,7 +2071,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <remarks>The input stream is disposed after successful recreation and cannot be used afterward. A failed recreate may already have re-sent some records, so a retry can write them twice.</remarks>
     /// <exception cref="ZerobusException">The returned task reports an operation failure, the source is not closed, or another recreate of it is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source or SDK is disposed before native scheduling.</exception>
-    /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">Canceled before native scheduling, including while waiting for the source to close: no recreate starts, so a retry is safe. Once scheduled, cancellation is ignored.</exception>
     public Task<JsonZerobusStream> RecreateStreamAsync(
@@ -2061,7 +2093,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
     /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier or ack callback called this method (BlockingInAckCallback).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source stream is disposed before native recreation is scheduled.</exception>
-    /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public ProtoZerobusStream RecreateStream(ProtoZerobusStream stream)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -2079,7 +2110,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <remarks>The input stream is disposed after successful recreation and cannot be used afterward. A failed recreate may already have re-sent some records, so a retry can write them twice.</remarks>
     /// <exception cref="ZerobusException">The returned task reports an operation failure, the source is not closed, or another recreate of it is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source or SDK is disposed before native scheduling.</exception>
-    /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">Canceled before native scheduling, including while waiting for the source to close: no recreate starts, so a retry is safe. Once scheduled, cancellation is ignored.</exception>
     public Task<ProtoZerobusStream> RecreateStreamAsync(ProtoZerobusStream stream, CancellationToken cancellationToken = default)
@@ -2099,6 +2129,153 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     private static async Task<ProtoZerobusStream> WrapProtoStreamAsync(Task<ZerobusStream> task)
     {
         return new ProtoZerobusStream(await task.ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Recreates an Avro-only stream after the original stream has failed or closed (Beta).
+    /// The Avro writer schema is carried over from the original stream.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This method transfers ownership from <paramref name="stream"/> to the returned stream.
+    /// The input stream is disposed after successful recreation and cannot be used afterward.
+    /// A failed recreate may already have re-sent some records, so a retry can write them twice.
+    /// </para>
+    /// <para>
+    /// <strong>Beta.</strong> Requires a native library built with the FFI's <c>avro</c> feature.
+    /// </para>
+    /// </remarks>
+    /// <param name="stream">The existing Avro stream to recreate from.</param>
+    /// <returns>A new <see cref="AvroZerobusStream"/> ready for record ingestion.</returns>
+    /// <exception cref="ArgumentNullException">The stream is null.</exception>
+    /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a native callback called this method (BlockingInAckCallback).</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or source stream is disposed before native recreation is scheduled.</exception>
+    public AvroZerobusStream RecreateStream(AvroZerobusStream stream)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(stream);
+
+        return new AvroZerobusStream(RecreateStream(stream.InnerStream));
+    }
+
+    /// <summary>
+    /// Recreates an Avro-only stream asynchronously after the original stream has failed or
+    /// closed (Beta). The Avro writer schema is carried over from the original stream.
+    /// </summary>
+    /// <inheritdoc cref="RecreateStream(AvroZerobusStream)" path="/remarks"/>
+    /// <exception cref="ArgumentNullException">The stream is null; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source or SDK is disposed before native scheduling.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure, the source is not closed, or another recreate of it is running (InvalidState).</exception>
+    public Task<AvroZerobusStream> RecreateStreamAsync(AvroZerobusStream stream)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(stream);
+
+        return WrapAvroStreamAsync(RecreateStreamAsync(stream.InnerStream));
+    }
+
+    private static async Task<AvroZerobusStream> WrapAvroStreamAsync(Task<ZerobusStream> task)
+    {
+        return new AvroZerobusStream(await task.ConfigureAwait(false));
+    }
+
+    /// <summary>Creates an Avro stream with the given authentication (Beta).</summary>
+    /// <remarks>
+    /// The writer schema is read from <see cref="TableProperties.AvroSchema"/> and
+    /// validated before connecting. Records are pre-encoded Avro binary datums.
+    /// Avro streams are ephemeral and require the native <c>avro</c> feature.
+    /// <see cref="RecreateStream(AvroZerobusStream)"/> carries the schema over.
+    /// Personal access tokens are Private Preview, as for <see cref="StreamAuth.PersonalAccessToken"/>.
+    /// </remarks>
+    /// <param name="tableProperties">The table and Avro writer schema; no protobuf descriptor.</param>
+    /// <param name="auth">A reusable OAuth, personal access token, federated, or headers-provider authentication value.</param>
+    /// <param name="options">Optional stream configuration.</param>
+    /// <returns>A stream ready for Avro ingestion.</returns>
+    /// <exception cref="ArgumentNullException">The table, table name, or authentication is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// The table name or schema contains a NUL character, the schema is blank, or a descriptor is set.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">An option exceeds its supported range.</exception>
+    /// <exception cref="ZerobusException">The schema can't be parsed (<see cref="ZerobusErrorCode.InvalidSchema"/>), or stream creation fails; a schema the server rejects is reported as <see cref="ZerobusErrorCode.CreateStream"/>.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
+    public AvroZerobusStream CreateAvroStream(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(auth);
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ValidateAvroStreamConfiguration(tableProperties);
+        ValidateStreamOptions(options);
+        var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
+        var sdkPtr = AcquireCreate();
+        try
+        {
+            var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOptions);
+            IntPtr ptr;
+            try
+            {
+                ptr = NativeInterop.SdkCreateAvroStreamWithAuth(sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions);
+            }
+            catch
+            {
+                ack?.Release();
+                throw;
+            }
+            return new AvroZerobusStream(RegisterMetrics(new ZerobusStream(ptr, ack), tableProperties.TableName, RecordType.Avro));
+        }
+        finally
+        {
+            ReleaseCreate();
+        }
+    }
+
+    /// <summary>Creates an Avro stream asynchronously (Beta).</summary>
+    /// <remarks>Argument and disposal errors are thrown at the call. The returned task reports operational failures. This method takes no <see cref="System.Threading.CancellationToken"/> yet.</remarks>
+    /// <param name="tableProperties">The table and Avro writer schema; no protobuf descriptor.</param>
+    /// <param name="auth">A reusable OAuth, personal access token, federated, or headers-provider authentication value.</param>
+    /// <param name="options">Optional stream configuration.</param>
+    /// <returns>A task yielding a stream ready for Avro ingestion.</returns>
+    /// <exception cref="ArgumentNullException">The table, table name, or authentication is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// The table name or schema contains a NUL character, the schema is blank, or a descriptor is set.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">An option exceeds its supported range.</exception>
+    /// <exception cref="ZerobusException">The schema can't be parsed (<see cref="ZerobusErrorCode.InvalidSchema"/>), or stream creation fails; a schema the server rejects is reported as <see cref="ZerobusErrorCode.CreateStream"/>.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
+    public Task<AvroZerobusStream> CreateAvroStreamAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(auth);
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ValidateAvroStreamConfiguration(tableProperties);
+        ValidateStreamOptions(options);
+        return CreateAvroStreamCoreAsync(tableProperties, auth, options);
+    }
+
+    private async Task<AvroZerobusStream> CreateAvroStreamCoreAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options)
+    {
+        var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
+        var sdkPtr = AcquireCreate();
+        try
+        {
+            var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOptions);
+            Task<IntPtr> createTask;
+            try
+            {
+                createTask = NativeInterop.SdkCreateAvroStreamWithAuthAsync(
+                    sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions);
+            }
+            catch
+            {
+                ack?.Release();
+                throw;
+            }
+            var ptr = await AwaitStreamCreationAsync(createTask, CancellationToken.None, ack).ConfigureAwait(false);
+            return new AvroZerobusStream(RegisterMetrics(new ZerobusStream(ptr, ack), tableProperties.TableName, RecordType.Avro));
+        }
+        finally
+        {
+            ReleaseCreate();
+        }
     }
 
     private static StreamConfigurationOptions NormalizeStreamOptions(
@@ -2131,6 +2308,25 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             var recordType => recordType,
         };
 
+        if (effectiveRecordType == RecordType.Avro)
+        {
+            // Pre-check so the managed error names the .NET factory (the FFI's own
+            // rejection names its C function) and an Avro datum can never be misrouted
+            // through the generic create path.
+            throw new ZerobusException(
+                "Avro record type requires CreateAvroStream, which takes the Avro writer schema; the generic create methods cannot create Avro streams.",
+                isRetryable: false,
+                ZerobusErrorCode.InvalidArgument,
+                grpcCode: null);
+        }
+
+        if (tableProperties.AvroSchema is not null)
+        {
+            throw new ArgumentException(
+                "AvroSchema applies only to Avro streams. Use CreateAvroStream(...).",
+                nameof(tableProperties));
+        }
+
         // TableProperties turns empty memory into null, so a descriptor here is non-empty.
         var hasDescriptor = descriptor is not null;
 
@@ -2148,6 +2344,11 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 nameof(tableProperties));
         }
 
+        ValidateStreamOptions(options);
+    }
+
+    private static void ValidateStreamOptions(StreamConfigurationOptions? options)
+    {
         if (options is not null)
         {
             ValidateMaxInflightRequests(options.MaxInflightRequests, IntPtr.Size);
@@ -2216,6 +2417,28 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         public IntPtr Pointer { get; } = sdk.AcquireCreate();
         public void Dispose() => sdk.ReleaseCreate();
+    }
+
+    private static void ValidateAvroStreamConfiguration(TableProperties tableProperties)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
+        ThrowIfHasNul(tableProperties.TableName, nameof(tableProperties), "TableName");
+
+        if (string.IsNullOrWhiteSpace(tableProperties.AvroSchema))
+        {
+            throw new ArgumentException(
+                "Avro streams require a non-blank TableProperties.AvroSchema with the writer schema. Set it with TableProperties { AvroSchema = schemaJson } or CreateAvroStream(...).",
+                nameof(tableProperties));
+        }
+
+        ThrowIfHasNul(tableProperties.AvroSchema, nameof(tableProperties), "AvroSchema");
+        if (tableProperties.DescriptorProto is not null)
+        {
+            throw new ArgumentException(
+                "Avro streams cannot specify DescriptorProto. Use TableProperties(tableName) { AvroSchema = schemaJson } or CreateAvroStream(...).",
+                nameof(tableProperties));
+        }
     }
 
     // Disposal prevents new leases and defers native release until the last

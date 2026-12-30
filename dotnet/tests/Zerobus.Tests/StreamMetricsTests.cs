@@ -12,11 +12,13 @@ namespace Databricks.Zerobus.Tests;
 public class StreamMetricsTests
 {
     private const string Gauge = "zerobus.client.records.in_flight";
+    private const string ReconnectsGauge = "zerobus.client.stream.reconnects";
     private const string Errors = "zerobus.client.errors";
 
-    private static StreamLifetime Lifetime(Action<IntPtr>? close = null, Func<IntPtr, Task>? closeAsync = null) =>
+    private static StreamLifetime Lifetime(Action<IntPtr>? close = null, Func<IntPtr, Task>? closeAsync = null,
+        bool throwDisposeFailure = false) =>
         new(new object(), (IntPtr)1, _ => false, close ?? (_ => { }), closeAsync ?? (_ => Task.CompletedTask),
-            _ => { }, false);
+            _ => { }, throwDisposeFailure);
 
     private static ZerobusException Error(ZerobusErrorCode code = ZerobusErrorCode.StreamClosed) =>
         new("failure", false, code, null);
@@ -24,7 +26,26 @@ public class StreamMetricsTests
     private static T Field<T>(StreamLifetime lifetime, string name) =>
         (T)typeof(StreamLifetime).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lifetime)!;
 
-    private static StreamStats Stats(IntPtr _) => new(7, null, 0, null);
+    private static StreamStats Stats(IntPtr _) => new(7, null, 3, null);
+
+    [TestCase(RecordType.Json, "json")]
+    [TestCase(RecordType.Proto, "proto")]
+    [TestCase(RecordType.Avro, "avro")]
+    public async Task GrpcStream_RegistersKindTag(RecordType recordType, string kind)
+    {
+        var table = $"metrics.unit.kind_{kind}";
+        using var listener = new MetricListener(table, Errors);
+#pragma warning disable ZEROBUS0001 // The typed streams wrap the legacy stream.
+        var stream = new ZerobusStream(IntPtr.Zero, null);
+        var lifetime = (StreamLifetime)typeof(ZerobusStream)
+            .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
+#pragma warning restore ZEROBUS0001
+        stream.RegisterMetrics(table, recordType);
+        lifetime.RecordError(Error());
+        var error = listener.Snapshot().Single();
+        Assert.That(error.Tags["zerobus.stream.kind"], Is.EqualTo(kind));
+        await stream.DisposeAsync();
+    }
 
     [Test]
     public void Registry_AddRemoveAndPruneDeadLifetime()
@@ -125,6 +146,32 @@ public class StreamMetricsTests
             listener.Collect();
             var points = listener.Snapshot().ToDictionary(m => (string)m.Tags["zerobus.stream.kind"]!, m => m.Value);
             Assert.That(points, Is.EqualTo(new Dictionary<string, long> { ["json"] = 14, ["proto"] = 7 }));
+        }
+        finally
+        {
+            foreach (var entry in entries)
+                StreamMetricsRegistry.Default.Remove(entry);
+        }
+        GC.KeepAlive(lifetimes);
+    }
+
+    [Test]
+    public void ReconnectsGauge_SumsReconnectsPerTableAndKind()
+    {
+        const string table = "metrics.unit.reconnects";
+        using var listener = new MetricListener(table, ReconnectsGauge);
+        var lifetimes = new[] { Lifetime(), Lifetime(), Lifetime() };
+        var entries = new[]
+        {
+            StreamMetricsRegistry.Default.Register(lifetimes[0], table, "json", Stats),
+            StreamMetricsRegistry.Default.Register(lifetimes[1], table, "json", Stats),
+            StreamMetricsRegistry.Default.Register(lifetimes[2], table, "arrow", Stats),
+        };
+        try
+        {
+            listener.Collect();
+            var points = listener.Snapshot().ToDictionary(m => (string)m.Tags["zerobus.stream.kind"]!, m => m.Value);
+            Assert.That(points, Is.EqualTo(new Dictionary<string, long> { ["json"] = 6, ["arrow"] = 3 }));
         }
         finally
         {
@@ -306,9 +353,9 @@ public class StreamMetricsTests
         listener.Start();
 
         registry.Register(lifetime, table, "json", Stats);
-        Assert.That(published, Is.EqualTo(2));
+        Assert.That(published, Is.EqualTo(3));
         registry.Register(lifetime, table, "json", Stats);
-        Assert.That(published, Is.EqualTo(2));
+        Assert.That(published, Is.EqualTo(3));
         registry.RecordError(table, "json", Error());
         Assert.That(errors, Is.EqualTo(1));
     }
@@ -347,9 +394,10 @@ public class StreamMetricsTests
             Trace.Listeners.Remove(throwing);
         }
         var failures = traced.Lines.Where(line => line.Contains("listener failed")).ToArray();
-        Assert.That(failures, Has.Length.EqualTo(2));
+        Assert.That(failures, Has.Length.EqualTo(3));
         Assert.That(failures[0], Does.Contain(Errors));
         Assert.That(failures[1], Does.Contain(Gauge));
+        Assert.That(failures[2], Does.Contain(ReconnectsGauge));
         Assert.That(lockHeld, Is.Not.Empty.And.All.False);
         // The errors counter is off, so an error counts nothing and does not throw.
         Assert.DoesNotThrow(() => registry.RecordError(table, "json", Error()));
@@ -376,7 +424,7 @@ public class StreamMetricsTests
                 published.Add(instrument.Name);
                 // As a callback that creates a stream of the other kind: an Arrow stream from a
                 // registry instrument, a JSON stream from an Arrow counter.
-                if (instrument.Name is Errors or Gauge)
+                if (instrument.Name is Errors or Gauge or ReconnectsGauge)
                     nestedArrow.Add(arrow.Get());
                 else
                     registry.Register(lifetime, table, "json", Stats);
@@ -398,24 +446,24 @@ public class StreamMetricsTests
                 // The nested register made no registry instruments.
                 Assert.That(published, Has.Count.EqualTo(5).And.None.EqualTo(Errors).And.None.EqualTo(Gauge));
                 registry.Register(lifetime, table, "json", Stats);
-                Assert.That(published.Skip(5), Is.EqualTo(new[] { Errors, Gauge }));
-                Assert.That(nestedArrow, Has.Count.EqualTo(2).And.All.SameAs(counters));
+                Assert.That(published.Skip(5), Is.EqualTo(new[] { Errors, Gauge, ReconnectsGauge }));
+                Assert.That(nestedArrow, Has.Count.EqualTo(3).And.All.SameAs(counters));
             }
             else
             {
                 registry.Register(lifetime, table, "json", Stats);
-                Assert.That(published, Is.EqualTo(new[] { Errors, Gauge }));
-                Assert.That(nestedArrow, Has.Count.EqualTo(2).And.All.SameAs(ArrowCounters.None));
+                Assert.That(published, Is.EqualTo(new[] { Errors, Gauge, ReconnectsGauge }));
+                Assert.That(nestedArrow, Has.Count.EqualTo(3).And.All.SameAs(ArrowCounters.None));
                 var counters = arrow.Get();
                 Assert.That(counters, Is.Not.SameAs(ArrowCounters.None));
-                Assert.That(published, Has.Count.EqualTo(7));
+                Assert.That(published, Has.Count.EqualTo(8));
             }
         }
         finally
         {
             Trace.Listeners.Remove(traced);
         }
-        Assert.That(traced.Lines.Count(line => line.Contains("cross listener failed")), Is.EqualTo(7));
+        Assert.That(traced.Lines.Count(line => line.Contains("cross listener failed")), Is.EqualTo(8));
         Assert.That(lockHeld, Is.Not.Empty.And.All.False);
         GC.KeepAlive(lifetime);
     }
@@ -462,16 +510,21 @@ public class StreamMetricsTests
         Assert.That(listener.Snapshot().Sum(m => m.Value), Is.EqualTo(1));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void Dispose_CloseErrorCountsOnce(bool async)
+    // A stream that logs the dispose failure (gRPC) counts it as one that throws it (Arrow).
+    [Test]
+    public void Dispose_CloseErrorCountsOnce([Values] bool async, [Values] bool throwDisposeFailure)
     {
         const string table = "metrics.unit.dispose_close";
         using var listener = new MetricListener(table, Errors);
         var lifetime = Lifetime(close: _ => throw Error(ZerobusErrorCode.ConnectionTimeout),
-            closeAsync: _ => Task.FromException(Error(ZerobusErrorCode.ConnectionTimeout)));
+            closeAsync: _ => Task.FromException(Error(ZerobusErrorCode.ConnectionTimeout)), throwDisposeFailure);
         lifetime.RegisterMetrics(table, "json", Stats);
-        if (async)
+        if (!throwDisposeFailure)
+        {
+            if (async) lifetime.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            else lifetime.Dispose(disposing: true);
+        }
+        else if (async)
             Assert.ThrowsAsync<ZerobusException>(async () => await lifetime.DisposeAsync());
         else
             Assert.Throws<ZerobusException>(() => lifetime.Dispose(disposing: true));
@@ -512,6 +565,26 @@ public class StreamMetricsTests
         Assert.That(error.Tags["error.type"], Is.EqualTo("InvalidState"));
         lifetime.ReleaseRecreate();
         await lifetime.DisposeAsync();
+    }
+
+    [Test]
+    public async Task IngestRejectedDuringClose_CountsInvalidStateOnce()
+    {
+        const string table = "metrics.unit.rejected_ingest";
+        using var listener = new MetricListener(table, Errors);
+        var close = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lifetime = Lifetime(closeAsync: _ => close.Task);
+        lifetime.RegisterMetrics(table, "json", Stats);
+        var closing = lifetime.CloseAsync(default);
+        var call = lifetime.RunCancelableAsync(_ => Task.FromResult(1L), default, rejectDuringClose: true);
+        var ex = Assert.ThrowsAsync<ZerobusException>(() => call);
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        close.SetResult();
+        await closing;
+        await lifetime.DisposeAsync();
+        var error = listener.Snapshot().Single();
+        Assert.That(error.Value, Is.EqualTo(1));
+        Assert.That(error.Tags["error.type"], Is.EqualTo("InvalidState"));
     }
 
     [Test]

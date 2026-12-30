@@ -1,11 +1,16 @@
 package com.databricks.zerobus;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -32,6 +37,57 @@ class NativePanicGuardTest {
         assertThrows(
             IllegalStateException.class, NativeTestHelper::nativeTestThrowWithPendingException);
     assertEquals("pending exception", exception.getMessage());
+  }
+
+  @Test
+  void asyncPanicCompletesTheFutureExceptionally() {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    for (boolean returnsValue : new boolean[] {true, false}) {
+      CompletableFuture<?> future = NativeTestHelper.nativeTestSpawnPanic(returnsValue);
+      ExecutionException thrown =
+          assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
+      assertInstanceOf(NonRetriableException.class, thrown.getCause());
+      assertEquals(
+          "Internal error in Zerobus native code: test async panic",
+          thrown.getCause().getMessage());
+    }
+  }
+
+  @Test
+  void failedExceptionBuildCompletesWithThePendingException() {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    assertFailsWithPendingException(NativeTestHelper.nativeTestCompleteWithPendingException(true));
+    assertFailsWithPendingException(NativeTestHelper.nativeTestCompleteAfterBoxingFailure(true));
+  }
+
+  @Test
+  void failedExceptionBuildWithoutAPendingExceptionStillCompletes() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    CompletableFuture<?> withNull = NativeTestHelper.nativeTestCompleteWithPendingException(false);
+    assertNull(withNull.get(60, TimeUnit.SECONDS));
+
+    CompletableFuture<?> boxing = NativeTestHelper.nativeTestCompleteAfterBoxingFailure(false);
+    ExecutionException thrown =
+        assertThrows(ExecutionException.class, () -> boxing.get(60, TimeUnit.SECONDS));
+    assertEquals(ZerobusException.class, thrown.getCause().getClass());
+    assertEquals("Null pointer in test boxing failure", thrown.getCause().getMessage());
+  }
+
+  @Test
+  void exceptionLeftInACompletionIsCleared() {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    assertDoesNotThrow(NativeTestHelper::nativeTestLeaveExceptionInCompletionFrame);
+  }
+
+  private static void assertFailsWithPendingException(CompletableFuture<?> future) {
+    ExecutionException thrown =
+        assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
+    assertInstanceOf(IllegalStateException.class, thrown.getCause());
+    assertEquals("test pending exception", thrown.getCause().getMessage());
   }
 
   @Test

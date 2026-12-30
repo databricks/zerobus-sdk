@@ -7,6 +7,10 @@
 
 #![allow(non_snake_case)]
 
+use crate::async_bridge::{
+    complete_after_boxing_failed, complete_with_pending_exception, create_completable_future,
+    in_local_frame, spawn_and_complete, spawn_and_complete_void, TaskLabel,
+};
 use crate::callbacks::JavaAckCallback;
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::guard;
@@ -17,7 +21,7 @@ use databricks_zerobus_ingest_sdk::{
     AckCallback, FederatedTokenProvider, HeadersProvider, ZerobusError,
 };
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::jint;
+use jni::sys::{jboolean, jint};
 use jni::JNIEnv;
 use std::sync::Arc;
 use std::time::Duration;
@@ -342,6 +346,117 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestPa
     _class: JClass<'local>,
 ) {
     guard(env, |_env| panic!("test panic"))
+}
+
+/// Starts an async operation that panics, through the bridge the SDK's async
+/// methods use, and returns its `CompletableFuture`.
+///
+/// With `returns_value` the operation produces a `Long`, as `createStream`
+/// does; otherwise `Void`, as `ingestRecord` does.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestSpawnPanic<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    returns_value: jboolean,
+) -> JObject<'local> {
+    guard(env, |env| native_test_spawn_panic(env, returns_value))
+}
+
+fn native_test_spawn_panic<'local>(
+    mut env: JNIEnv<'local>,
+    returns_value: jboolean,
+) -> JObject<'local> {
+    let future = match create_completable_future(&mut env) {
+        Ok(future) => future,
+        Err(_) => return JObject::null(),
+    };
+    let future_ref = match env.new_global_ref(&future) {
+        Ok(future_ref) => future_ref,
+        Err(_) => return JObject::null(),
+    };
+    let label = TaskLabel::operation("testSpawnPanic");
+    if returns_value != 0 {
+        spawn_and_complete(label, future_ref, panicking_operation::<i64>(), |value| {
+            value
+        });
+    } else {
+        spawn_and_complete_void(label, future_ref, panicking_operation());
+    }
+    future
+}
+
+async fn panicking_operation<T>() -> Result<T, ZerobusError> {
+    panic!("test async panic")
+}
+
+/// Completes a future through the path for a failed exception build, with an
+/// `IllegalStateException("test pending exception")` pending if `pending`.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteWithPendingException<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    pending: jboolean,
+) -> JObject<'local> {
+    guard(env, |env| {
+        complete_after_failed_build(env, pending, |env, future| {
+            complete_with_pending_exception(env, future, "test build failure")
+        })
+    })
+}
+
+/// Completes a future through the path for a failed `Long` boxing, with an
+/// `IllegalStateException("test pending exception")` pending if `pending`.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteAfterBoxingFailure<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    pending: jboolean,
+) -> JObject<'local> {
+    guard(env, |env| {
+        complete_after_failed_build(env, pending, |env, future| {
+            complete_after_boxing_failed(
+                env,
+                future,
+                &jni::errors::Error::NullPtr("test boxing failure"),
+            )
+        })
+    })
+}
+
+/// Runs a completion that leaves an `IllegalStateException` pending inside the
+/// local frame that future completions use.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestLeaveExceptionInCompletionFrame<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    guard(env, |mut env| {
+        in_local_frame(&mut env, |env| {
+            let _ = env.throw_new("java/lang/IllegalStateException", "test leftover exception");
+        })
+    })
+}
+
+fn complete_after_failed_build<'local>(
+    mut env: JNIEnv<'local>,
+    pending: jboolean,
+    complete: impl FnOnce(&mut JNIEnv<'local>, &JObject<'local>),
+) -> JObject<'local> {
+    let future = match create_completable_future(&mut env) {
+        Ok(future) => future,
+        Err(_) => return JObject::null(),
+    };
+    if pending != 0
+        && env
+            .throw_new("java/lang/IllegalStateException", "test pending exception")
+            .is_err()
+    {
+        return JObject::null();
+    }
+    complete(&mut env, &future);
+    future
 }
 
 /// Leaves an `IllegalStateException` pending, as a failed JNI call does, then
