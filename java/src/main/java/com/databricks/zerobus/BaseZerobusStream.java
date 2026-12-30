@@ -315,7 +315,7 @@ abstract class BaseZerobusStream implements AutoCloseable {
 
   // ==================== Native methods implemented in Rust ====================
 
-  private static native void nativeDestroy(long handle);
+  static native void nativeDestroy(long handle);
 
   protected native CompletableFuture<Void> nativeIngestRecord(long handle, byte[] payload);
 

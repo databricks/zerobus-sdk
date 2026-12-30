@@ -394,7 +394,7 @@ public class ZerobusArrowStream implements AutoCloseable {
 
   // ==================== Native methods implemented in Rust ====================
 
-  private static native void nativeDestroy(long handle);
+  static native void nativeDestroy(long handle);
 
   private native long nativeIngestBatch(long handle, byte[] batchData);
 

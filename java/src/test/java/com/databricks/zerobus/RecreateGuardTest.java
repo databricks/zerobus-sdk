@@ -3,6 +3,7 @@ package com.databricks.zerobus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CompletableFuture;
@@ -146,5 +147,40 @@ class RecreateGuardTest {
 
     assertFalse(stale.startReplay());
     assertEquals(RecreateGuard.IN_PROGRESS_MESSAGE, guard.tryClaim().getFailure().getMessage());
+  }
+
+  @Test
+  void replayThatEndsAfterTheCallerGaveUpClosesTheNewStream() throws Exception {
+    RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
+    CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
+    CompletableFuture<FakeStream> result = ZerobusSdk.releaseIfAbandoned(claim, recreate);
+
+    assertTrue(result.cancel(false));
+    FakeStream stream = new FakeStream();
+    recreate.complete(stream);
+
+    assertTrue(stream.closed);
+  }
+
+  @Test
+  void replayThatEndsFirstReturnsTheOpenStream() throws Exception {
+    RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
+    CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
+    CompletableFuture<FakeStream> result = ZerobusSdk.releaseIfAbandoned(claim, recreate);
+
+    FakeStream stream = new FakeStream();
+    recreate.complete(stream);
+
+    assertSame(stream, result.get());
+    assertFalse(stream.closed);
+  }
+
+  private static final class FakeStream implements AutoCloseable {
+    private boolean closed;
+
+    @Override
+    public void close() {
+      closed = true;
+    }
   }
 }
