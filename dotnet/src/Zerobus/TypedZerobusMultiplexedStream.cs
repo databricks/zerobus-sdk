@@ -98,9 +98,8 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// Covers every blocking ingest that returned and every async ingest accepted
     /// before the call, even if its task is still pending. An async ingest that fails is
     /// not covered. Later ingests may also be covered. Uses one
-    /// <see cref="StreamConfigurationOptions.FlushTimeout"/> budget. The budget starts when
-    /// the call is made, so time that a running <c>Close</c> or <c>GetUnackedRecords</c> holds
-    /// the stream counts against it.
+    /// <see cref="StreamConfigurationOptions.FlushTimeout"/> budget. It starts at the call, so
+    /// time a running <c>Close</c> or <c>GetUnackedRecords</c> holds the stream counts.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// The flush timed out, the stream is closed, or a sub-stream failed; check
@@ -234,8 +233,7 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
     public Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
     {
-        // Checked before the disposed and canceled checks, as the protobuf batch is. A bad
-        // batch faults the task; the encode pass checks the same records again.
+        // Checked before the disposed and canceled checks, as the protobuf batch is.
         try
         {
             ArgumentNullException.ThrowIfNull(records);

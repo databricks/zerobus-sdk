@@ -18,8 +18,7 @@ using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4,
     new MultiplexedStreamOptions { AckCallback = callback }))
 {
-    // At most 32 async ingests are outstanding. Each ingest is awaited only through
-    // the task list, and the flush runs once after the loop.
+    // At most 32 async ingests are outstanding; one flush covers them all.
     using var limit = new SemaphoreSlim(32);
     var pending = new List<Task>();
     for (var i = 0; i < 5; i++)

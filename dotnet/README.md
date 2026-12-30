@@ -136,17 +136,15 @@ Canceling stops the wait; the native call continues if it has started; an alread
 canceled token prevents it. Later cancellation can leave an ingest queued or let
 an async create succeed after the caller stops waiting; a stream created after
 cancellation is closed and freed. After a canceled ingest, the outcome is unknown:
-the record may still be queued, so do not resend it. After `FlushAsync()` succeeds,
-each record it covers was acknowledged or its ingest failed. Do not cancel an ingest
-if the record must not be lost.
+it may still be queued, so do not resend it. After `FlushAsync()` succeeds,
+each record it covers was acknowledged or its ingest failed. Do not cancel an ingest if the record must not be lost.
 `Dispose()` waits for pending async stream calls, including native work after a
 caller cancels its wait. Each queued async ingest on a full sub-stream waits its
 turn and then up to 30 seconds for capacity, so `Dispose()` can wait up to
 30 seconds for each queued ingest on that sub-stream. Pending flush or message-ID
 waits take up to `StreamConfigurationOptions.FlushTimeout`, after which close
-performs its own flush with another timeout. The flush budget starts when the call
-is made, so time that a running `Close` or `GetUnackedRecords` holds the stream
-counts against it. `ZerobusSdk.Dispose()` and
+performs its own flush with another timeout. The flush budget starts at the call, so
+time a running `Close` or `GetUnackedRecords` holds the stream counts against it. `ZerobusSdk.Dispose()` and
 `DisposeAsync()` do not wait for a pending async create; the create continues and
 the last pending create releases the native SDK.
 
@@ -196,12 +194,11 @@ waits for running callbacks and can drop queued callbacks. A concurrent
 especially if the callback references it. Check flush and close errors as well
 as callback errors.
 
-A failed sub-stream closes the mux for new ingests. To recover, stop new ingests and
-wait for every ingest task you started. Then call `GetUnackedRecords()`, which closes
-the mux and returns a snapshot of records not acknowledged. Replay that snapshot once
-on a new stream, plus only the records whose ingest call failed before queueing them.
-Repeated reads return the same records. Records that reached the server before the
-failure can be written twice by the replay. `Close()` retains the handle for recovery;
+A failed sub-stream closes the mux for new ingests. To recover, stop new ingests, wait
+for every ingest task, then call `GetUnackedRecords()`. It closes the mux and returns a
+snapshot of unacknowledged records. Replay that snapshot once on a new stream, plus only
+the records whose ingest call failed before queueing them. Records that reached the
+server before the failure can be written twice by the replay. `Close()` retains the handle for recovery;
 `Dispose()` closes and frees it; it logs a close error through `Trace`
 instead of throwing it, so call `Close()` first to check it. A separate `Flush`
 and `Close` can each wait for their full timeout.

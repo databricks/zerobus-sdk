@@ -254,14 +254,12 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         {
             if (!rejected) EndDispose();
         }
-        // Traced after EndDispose: a trace listener that disposes this stream on this
-        // thread then returns at once, instead of waiting on its own dispose.
+        // After EndDispose, so a listener that disposes this stream here returns at once.
         if (closeError is not null) TraceDisposeError("Dispose", closeError);
-        if (interrupted) throw new ThreadInterruptedException();
+        if (interrupted) Thread.CurrentThread.Interrupt();
     }
 
-    // Waits for the drain through interrupts. Returns true when an interrupt arrived,
-    // so the caller re-raises it after the teardown.
+    // Returns true when an interrupt arrived; the caller re-arms it after teardown.
     private static bool AwaitIgnoringInterrupts(Task task)
     {
         var interrupted = false;

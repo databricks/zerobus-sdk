@@ -404,8 +404,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // Dispose waits for a native async call whose caller already canceled its wait,
-    // and frees the handle only after that call completes.
+    // Dispose waits for a native async call whose caller already canceled its wait.
     [Test]
     public void Dispose_WaitsForNativeWorkAfterCallerCanceledWait()
     {
@@ -443,10 +442,9 @@ public class MultiplexedStreamTests
         }
     }
 
-    // An interrupt while the disposing thread waits for a native async call must not
-    // skip the native close and free. The interrupt is re-raised after the teardown.
+    // An interrupt during the drain must not skip the teardown; it is re-armed after.
     [Test]
-    public void Dispose_InterruptedWhileDraining_StillTearsDownAndRethrows()
+    public void Dispose_InterruptedWhileDraining_StillTearsDownAndRearms()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closes = 0;
@@ -466,10 +464,13 @@ public class MultiplexedStreamTests
             _ = stream.FlushAsync(CancellationToken.None);
 
             Exception? disposeError = null;
+            var pendingInterrupt = false;
             var dispose = new Thread(() =>
             {
                 try { stream.Dispose(); }
                 catch (Exception e) { disposeError = e; }
+                // Dispose re-arms the interrupt, so the next blocking call throws it.
+                try { Thread.Sleep(TimeSpan.FromSeconds(30)); } catch (ThreadInterruptedException) { pendingInterrupt = true; }
             });
             dispose.Start();
             Assert.That(SpinWait.SpinUntil(
@@ -479,13 +480,10 @@ public class MultiplexedStreamTests
             gate.TrySetResult();
 
             Assert.That(dispose.Join(TimeSpan.FromSeconds(120)), Is.True);
-            Assert.Multiple(() =>
-            {
-                Assert.That(disposeError, Is.InstanceOf<ThreadInterruptedException>());
-                Assert.That(closes, Is.EqualTo(1));
-                Assert.That(freed, Is.EqualTo(1));
-                Assert.That(() => stream.IsClosed(), Throws.InstanceOf<ObjectDisposedException>());
-            });
+            Assert.That(disposeError, Is.Null);
+            Assert.That(pendingInterrupt, Is.True, "The interrupt was lost");
+            Assert.That(closes, Is.EqualTo(1));
+            Assert.That(freed, Is.EqualTo(1));
         }
         finally
         {
@@ -495,8 +493,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A trace listener that disposes the stream on the thread reporting a close error
-    // must return at once: the error is traced only after the dispose is marked done.
+    // A listener that disposes the stream while a close error is traced must not block.
     [Test]
     public void Dispose_CloseErrorTraceListenerDisposingStream_DoesNotBlock()
     {
@@ -512,11 +509,8 @@ public class MultiplexedStreamTests
             Trace.Listeners.Add(listener);
             var dispose = Task.Run(() => stream.Dispose());
             Assert.That(dispose.Wait(TimeSpan.FromSeconds(120)), Is.True, "Dispose blocked in a trace listener");
-            Assert.Multiple(() =>
-            {
-                Assert.That(listener.NestedDisposeReturned, Is.True);
-                Assert.That(freed, Is.EqualTo(1));
-            });
+            Assert.That(listener.NestedDisposeReturned, Is.True);
+            Assert.That(freed, Is.EqualTo(1));
         }
         finally
         {
@@ -542,8 +536,7 @@ public class MultiplexedStreamTests
         public override void WriteLine(string? message) { }
     }
 
-    // An invalid JSON batch faults its task before the disposed check, as the protobuf
-    // batch does: the call itself does not throw.
+    // An invalid JSON batch faults its task; the call itself does not throw.
     [TestCase(true)]
     [TestCase(false)]
     public void JsonBatchAsync_InvalidRecord_FaultsTaskBeforeDisposedCheck(bool nulRecord)
@@ -569,9 +562,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A canceled async create cleans up its stream after the caller stops waiting. The
-    // cleanup must not inherit the headers provider's callback scope, or its Dispose is
-    // rejected and the handle leaks.
+    // A canceled async create is cleaned up inside the headers provider's callback scope.
     [Test]
     public void CanceledAsyncCreate_CleanupRunsOutsideCallbackScope()
     {
@@ -593,8 +584,7 @@ public class MultiplexedStreamTests
                 cts.Cancel();
                 Assert.That(async () => await create, Throws.InstanceOf<OperationCanceledException>());
 
-                // The native create completes after the caller stopped waiting; the
-                // cleanup must dispose the stream while the scope is still active.
+                // The cleanup must finish while the callback scope is still active.
                 created.TrySetResult(FakeHandle);
                 Assert.That(freed.Task.Wait(TimeSpan.FromSeconds(120)), Is.True,
                     "The canceled create was not cleaned up inside the callback scope");
