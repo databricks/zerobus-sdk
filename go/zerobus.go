@@ -916,10 +916,14 @@ func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, erro
 //	// Confirm a group of records with a single wait on the last offset.
 //	var last int64
 //	for _, r := range records {
-//	    last, _ = stream.IngestRecordOffset(r)
+//	    offset, err := stream.IngestRecordOffset(r)
+//	    if err != nil {
+//	        return err
+//	    }
+//	    last = offset
 //	}
 //	if err := stream.WaitForOffset(last); err != nil { // confirms all prior offsets too
-//	    log.Printf("Record at offset %d failed: %v", last, err)
+//	    return err
 //	}
 //
 // An offset of -1, which IngestRecordsOffset returns for an empty batch, returns
