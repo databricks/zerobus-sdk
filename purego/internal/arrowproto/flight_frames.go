@@ -10,6 +10,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -267,6 +268,7 @@ type chunkSearch struct {
 	priorRows int64
 	maxBytes  int
 	target    int
+	hard      int
 }
 
 func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, error) {
@@ -294,7 +296,7 @@ func (p *Protocol) planChunks(
 	if batch == nil || batch.NumRows() <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: Flight chunk input must contain at least one row")
 	}
-	search := chunkSearch{target: p.flightTarget, priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader))}
+	search := chunkSearch{target: p.flightTarget, hard: p.maxPayloadBytes, priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader), p.flightTarget)}
 	chunks := make([]int64, 0, 1)
 	for rowStart := int64(0); rowStart < batch.NumRows(); {
 		rowCount, err := p.findChunkRows(batch, rowStart, &search)
@@ -307,9 +309,9 @@ func (p *Protocol) planChunks(
 	return chunks, search.maxBytes, nil
 }
 
-func initialChunkRows(rows int64, canonicalBytes, schemaBytes int) int64 {
+func initialChunkRows(rows int64, canonicalBytes, schemaBytes, target int) int64 {
 	batchBytes := max(canonicalBytes-schemaBytes, 1)
-	return min(rows, max(1, int64(float64(rows)*float64(TargetFlightDataBytes)/float64(batchBytes))))
+	return min(rows, max(1, int64(float64(rows)*float64(target)/float64(batchBytes))))
 }
 
 func (p *Protocol) findChunkRows(
@@ -328,7 +330,8 @@ func (p *Protocol) findChunkRows(
 }
 
 // searchChunkRows scales measured prefixes, then halves an oversized prefix
-// until it finds a fit. A single oversized row is sent alone.
+// until it finds a fit. A single row over the target is sent alone; a single
+// row over search.hard fails with ErrPayloadTooLarge.
 func searchChunkRows(
 	remaining, estimated int64,
 	measure func(int64) (int, error),
@@ -347,6 +350,9 @@ func searchChunkRows(
 		size, err := measure(candidate)
 		if err != nil {
 			return 0, err
+		}
+		if candidate == 1 && search.hard > 0 && size > search.hard {
+			return 0, fmt.Errorf("%w: %d bytes exceeds MaxPayloadBytes=%d", stream.ErrPayloadTooLarge, size, search.hard)
 		}
 		if size <= target || candidate == 1 {
 			bestFit = max(bestFit, candidate)
@@ -425,35 +431,10 @@ func (p *Protocol) flightChunk(
 	columns := make([]arrow.Array, slice.NumCols())
 	owned := make([]arrow.Array, 0, slice.NumCols())
 	for index, column := range slice.Columns() {
-		switch view := column.(type) {
-		case *array.StringView:
-			builder := array.NewStringViewBuilder(p.allocator)
-			builder.Reserve(view.Len())
-			for row := 0; row < view.Len(); row++ {
-				if view.IsNull(row) {
-					builder.AppendNull()
-				} else {
-					builder.Append(view.Value(row))
-				}
-			}
-			columns[index] = builder.NewArray()
-			builder.Release()
-			owned = append(owned, columns[index])
-		case *array.BinaryView:
-			builder := array.NewBinaryViewBuilder(p.allocator)
-			builder.Reserve(view.Len())
-			for row := 0; row < view.Len(); row++ {
-				if view.IsNull(row) {
-					builder.AppendNull()
-				} else {
-					builder.Append(view.Value(row))
-				}
-			}
-			columns[index] = builder.NewArray()
-			builder.Release()
-			owned = append(owned, columns[index])
-		default:
-			columns[index] = column
+		columns[index] = column
+		if rebuilt := p.compactView(column); rebuilt != nil {
+			columns[index] = rebuilt
+			owned = append(owned, rebuilt)
 		}
 	}
 	chunk := array.NewRecordBatch(batch.Schema(), columns, rowCount)
@@ -461,6 +442,78 @@ func (p *Protocol) flightChunk(
 		column.Release()
 	}
 	return chunk, nil
+}
+
+// compactView copies a view only when it can reduce the wire size.
+func (p *Protocol) compactView(column arrow.Array) arrow.Array {
+	var view interface {
+		arrow.Array
+		ValueLen(int) int
+	}
+	switch v := column.(type) {
+	case *array.StringView:
+		view = v
+	case *array.BinaryView:
+		view = v
+	default:
+		return nil
+	}
+	copied := 16 * int64(view.Len())
+	for row := 0; row < view.Len(); row++ {
+		if view.IsNull(row) {
+			continue
+		}
+		if n := view.ValueLen(row); n > 12 {
+			copied += int64(n)
+		}
+	}
+	if copied >= viewWireBytes(view.Data()) {
+		return nil
+	}
+	var value func(int) string
+	var builder interface {
+		array.Builder
+		AppendString(string)
+	}
+	switch v := column.(type) {
+	case *array.StringView:
+		value, builder = v.Value, array.NewStringViewBuilder(p.allocator)
+	case *array.BinaryView:
+		value, builder = v.ValueString, array.NewBinaryViewBuilder(p.allocator)
+	}
+	defer builder.Release()
+	builder.Reserve(view.Len())
+	for row := 0; row < view.Len(); row++ {
+		if view.IsNull(row) {
+			builder.AppendNull()
+		} else {
+			builder.AppendString(value(row))
+		}
+	}
+	return p.compactedView(builder.NewArray(), view.Data())
+}
+
+func (p *Protocol) compactedView(rebuilt arrow.Array, shared arrow.ArrayData) arrow.Array {
+	if viewWireBytes(rebuilt.Data()) >= viewWireBytes(shared) {
+		rebuilt.Release()
+		return nil
+	}
+	return rebuilt
+}
+
+// viewWireBytes includes row views and untrimmed data buffers with framing.
+func viewWireBytes(data arrow.ArrayData) int64 {
+	buffers := data.Buffers()
+	if len(buffers) < 2 {
+		return 0
+	}
+	total := 16 * int64(data.Len())
+	for _, buffer := range buffers[2:] {
+		if buffer != nil {
+			total += int64(buffer.Len()) + uncompressedBufferEntryBytes
+		}
+	}
+	return total
 }
 
 type flightDataSizer struct {

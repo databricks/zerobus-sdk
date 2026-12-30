@@ -112,6 +112,13 @@ func dictionaryBatchExpansion(batch arrow.RecordBatch) int64 {
 // dictionaryTypedExpansion bounds the buffers produced by take. Binary values
 // use the selected lengths, not the size of the entire dictionary per row.
 func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
+	return dictionaryTypedExpansionWithSizer(indices, dictionaryEntryBytes)
+}
+
+func dictionaryTypedExpansionWithSizer(
+	indices arrow.ArrayData,
+	sizeEntry func(arrow.ArrayData, rowWindow, map[*memory.Buffer]struct{}) int64,
+) int64 {
 	values := indices.Dictionary()
 	if absentArrayData(values) {
 		return math.MaxInt64
@@ -161,15 +168,49 @@ func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
 	}
 
 	// A null selection can still create fixed-size children. Include a virtual
-	// entry when the dictionary is empty, then charge each output buffer per row.
+	// entry when the dictionary is empty, then use it as the null-row bound.
+	cacheEntrySizes := int64(values.Len()) <= rows
+	var entrySizes []int64
+	if cacheEntrySizes {
+		entrySizes = make([]int64, values.Len())
+	}
 	var largest int64
 	seen := make(map[*memory.Buffer]struct{})
 	for i := 0; i < max(values.Len(), 1); i++ {
 		window := rowWindow{offset: int64(values.Offset()) + int64(i), length: 1}
-		largest = max(largest, dictionaryEntryBytes(values, window, seen))
+		entrySize := sizeEntry(values, window, seen)
+		largest = max(largest, entrySize)
+		if i < len(entrySizes) {
+			entrySizes[i] = entrySize
+		}
 	}
 	overhead := saturatingProduct(bufferEntryCount(values), 32)
-	return saturatingProduct(rows, saturatingSum(largest, overhead))
+	if rows == 0 {
+		return 0
+	}
+	total := overhead
+	for row := int64(0); row < rows; row++ {
+		index, valid, ok := dictionaryIndex(indices, row)
+		if !ok {
+			return math.MaxInt64
+		}
+		if !valid {
+			total = saturatingSum(total, largest)
+			continue
+		}
+		if index >= uint64(values.Len()) {
+			return -1
+		}
+		entrySize := int64(0)
+		if cacheEntrySizes {
+			entrySize = entrySizes[index]
+		} else {
+			window := rowWindow{offset: int64(values.Offset()) + int64(index), length: 1}
+			entrySize = sizeEntry(values, window, seen)
+		}
+		total = saturatingSum(total, entrySize)
+	}
+	return total
 }
 
 // dictionaryIndex reads an index without making an Arrow array or a row copy.
@@ -223,20 +264,6 @@ func dictionaryEntryBytes(data arrow.ArrayData, window rowWindow, seen map[*memo
 		typ = typ.(arrow.ExtensionType).StorageType()
 	}
 	total := ownedBufferSize(data, window, seen)
-	if data.DataType().ID() == arrow.EXTENSION {
-		// The extension node shares the storage layout and row offsets.
-		switch typ.ID() {
-		case arrow.STRUCT, arrow.FIXED_SIZE_LIST:
-			total = 0
-		case arrow.LIST, arrow.MAP:
-			total = saturatingProduct(saturatingSum(rows, 1), 4)
-		case arrow.LARGE_LIST:
-			total = saturatingProduct(saturatingSum(rows, 1), 8)
-		}
-		if len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
-			total = saturatingSum(total, validity)
-		}
-	}
 	if len(data.Buffers()) == 0 || data.Buffers()[0] == nil {
 		total = saturatingSum(total, validity)
 	}
@@ -256,34 +283,10 @@ func dictionaryEntryBytes(data arrow.ArrayData, window rowWindow, seen map[*memo
 	total = max(total, saturatingSum(minimum, validity))
 	for _, child := range data.Children() {
 		if !absentArrayData(child) {
-			childRows := childWindow(data, window, child)
-			if data.DataType().ID() == arrow.EXTENSION {
-				childRows = extensionChildWindow(data, typ, window, child)
-			}
-			total = saturatingSum(total, dictionaryEntryBytes(child, childRows, seen))
+			total = saturatingSum(total, dictionaryEntryBytes(child, childWindow(data, window, child), seen))
 		}
 	}
 	return total
-}
-
-func extensionChildWindow(data arrow.ArrayData, typ arrow.DataType, window rowWindow, child arrow.ArrayData) rowWindow {
-	base := int64(child.Offset())
-	switch storage := typ.(type) {
-	case *arrow.StructType:
-		return rowWindow{offset: base + window.offset, length: window.length}
-	case *arrow.ListType, *arrow.MapType:
-		if first, last, ok := offsetRange(data, window, false); ok {
-			return rowWindow{offset: base + first, length: last - first}
-		}
-	case *arrow.LargeListType:
-		if first, last, ok := offsetRange(data, window, true); ok {
-			return rowWindow{offset: base + first, length: last - first}
-		}
-	case *arrow.FixedSizeListType:
-		width := int64(storage.Len())
-		return rowWindow{offset: saturatingSum(base, saturatingProduct(window.offset, width)), length: saturatingProduct(window.length, width)}
-	}
-	return windowOf(child)
 }
 
 func saturatingSum(a, b int64) int64 {

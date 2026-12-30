@@ -28,4 +28,4 @@ type flightSetupError struct{ cause error }
 
 func (e *flightSetupError) Error() string   { return e.cause.Error() }
 func (e *flightSetupError) Unwrap() error   { return e.cause }
-func (*flightSetupError) IsRetryable() bool { return false }
+func (*flightSetupError) IsRetryable() bool { return true }

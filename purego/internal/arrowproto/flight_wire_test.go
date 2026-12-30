@@ -16,7 +16,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
-	"google.golang.org/protobuf/proto"
 )
 
 type testFlightRPC struct {
@@ -30,7 +29,7 @@ func (r *testFlightRPC) Send(frame *flight.FlightData) error {
 	if r.err != nil && len(r.frames) == r.failAfter {
 		return r.err
 	}
-	r.frames = append(r.frames, proto.Clone(frame).(*flight.FlightData))
+	r.frames = append(r.frames, frame)
 	return nil
 }
 func (*testFlightRPC) Recv() (*flight.PutResult, error) { return nil, io.EOF }

@@ -35,6 +35,7 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 	}
 	if cfg.MaxPayloadBytes > 0 {
 		protocol.flightTarget = min(protocol.flightTarget, cfg.MaxPayloadBytes-128)
+		protocol.maxPayloadBytes = cfg.MaxPayloadBytes
 	}
 	unsupported := func() error { return fmt.Errorf("arrow protocol: use typed Arrow ingestion") }
 	hooks := stream.EncoderHooks[*Payload]{
