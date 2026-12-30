@@ -1,6 +1,8 @@
 #if DEBUG
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
@@ -531,6 +533,9 @@ public class MultiplexedStreamTests
                 await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 sync = Task.Run(stream.Close);
             }
+            // Both callers must join the attempt before the close may finish.
+            Assert.That(SpinWait.SpinUntil(() => LifetimeOf(stream).CloseHandoffCountForTest == 2,
+                TimeSpan.FromSeconds(10)), Is.True, "both callers must join the close attempt");
             release.TrySetResult();
             try { await Task.WhenAll(sync, asyncClose).WaitAsync(TimeSpan.FromSeconds(5)); } catch (ZerobusException) { }
             Assert.That(new[] { sync, asyncClose }.Count(t => t.IsFaulted), Is.EqualTo(failure ? 1 : 0));
@@ -539,6 +544,48 @@ public class MultiplexedStreamTests
             Assert.That(frees, Is.EqualTo(1));
         }
         finally { release.TrySetResult(); stream.Dispose(); ClearMuxHooks(); }
+    }
+
+    // A CloseAsync started from a mux ack callback does not claim the close failure, so the
+    // later main-path close still reports it, once.
+    [Test]
+    public async Task CloseAsyncFromAckCallback_LeavesFailureForLaterClose()
+    {
+        var closes = 0;
+        var freed = 0;
+        NativeInterop.MultiplexedIsClosedForTest = _ => Volatile.Read(ref closes) > 0;
+        NativeInterop.MultiplexedCloseAsyncForTest = _ =>
+        {
+            Interlocked.Increment(ref closes);
+            return Task.FromException(new ZerobusException("close failed", isRetryable: false));
+        };
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freed);
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(FakeHandle);
+        var callback = new HookAckCallback();
+        var registration = MultiplexedAckCallbackRegistration.Create(callback)!;
+        var native = registration.NativeParameters;
+        Task? fromCallback = null;
+        callback.Hook = () => fromCallback = stream.CloseAsync(CancellationToken.None);
+        try
+        {
+            Marshal.GetDelegateForFunctionPointer<AckDelegate>(native.OnAck)(1, native.UserData);
+            Assert.That(fromCallback, Is.Not.Null, "the callback did not start a close");
+            Assert.That(async () => await fromCallback!.WaitAsync(TimeSpan.FromSeconds(5)),
+                Throws.InstanceOf<ZerobusException>(), "the callback's close must see its failure");
+
+            Assert.That(async () => await stream.CloseAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)),
+                Throws.InstanceOf<ZerobusException>());
+            Assert.That(closes, Is.EqualTo(1), "the failure must not start a second native close");
+            Assert.That(() => stream.Close(), Throws.Nothing);
+        }
+        finally
+        {
+            registration.Release();
+            stream.Dispose();
+            ClearMuxHooks();
+        }
+        Assert.That(freed, Is.EqualTo(1));
     }
 
     [Test]
@@ -797,11 +844,12 @@ public class MultiplexedStreamTests
     {
         var native = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var joined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var joining = 0;
         var frees = 0;
         var closed = false;
         NativeInterop.MultiplexedIsClosedForTest = _ => Volatile.Read(ref closed);
-        NativeInterop.MultiplexedCloseAsyncForTest = _ => native.Task;
+        NativeInterop.MultiplexedCloseAsyncForTest = _ => { closeEntered.TrySetResult(); return native.Task; };
         NativeInterop.MultiplexedCloseForTest = _ => { Volatile.Write(ref closed, true); return new CResult { Success = true }; };
         NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref frees);
         ZerobusMultiplexedStream.DisposeJoinedForTest = () => { if (Interlocked.Increment(ref joining) == 2) joined.TrySetResult(); };
@@ -812,6 +860,8 @@ public class MultiplexedStreamTests
             var asyncJoin = stream.DisposeAsync().AsTask();
             var syncJoin = Task.Run(stream.Dispose);
             await joined.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // The first close must reach the native export before the test changes it.
+            await closeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             NativeInterop.MultiplexedCloseAsyncForTest = _ => { Volatile.Write(ref closed, true); return Task.CompletedTask; };
             native.SetException(new ZerobusException("rejected", false, ZerobusErrorCode.BlockingInAckCallback, null));
             var error = Assert.ThrowsAsync<ZerobusException>(async () => await first.WaitAsync(TimeSpan.FromSeconds(5)));
@@ -822,6 +872,35 @@ public class MultiplexedStreamTests
             Assert.That(frees, Is.EqualTo(1));
         }
         finally { native.TrySetResult(); ZerobusMultiplexedStream.DisposeJoinedForTest = null; stream.Dispose(); ClearMuxHooks(); }
+    }
+
+    // A listener that disposes the stream with DisposeAsync while the close error is traced
+    // must not block: DisposeAsync ends the dispose before it traces.
+    [Test]
+    public async Task DisposeAsync_CloseErrorTraceListenerDisposingStream_DoesNotBlock()
+    {
+        var freed = 0;
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseAsyncForTest = _ => Task.FromException(new ZerobusException("close failed", false));
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freed);
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(FakeHandle);
+        var nestedFinished = false;
+        using var listener = new ReentrantDisposeListener(() =>
+            nestedFinished = stream.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(30)));
+        try
+        {
+            Trace.Listeners.Add(listener);
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(60));
+            Assert.That(nestedFinished, Is.True, "DisposeAsync blocked in a trace listener");
+            Assert.That(listener.NestedDisposeReturned, Is.True);
+            Assert.That(freed, Is.EqualTo(1));
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+            ClearMuxHooks();
+        }
     }
 
     // A missing async export faults the returned task, as on ordinary streams; the call does not throw.
@@ -965,6 +1044,20 @@ public class MultiplexedStreamTests
         }
     }
 
+    private static StreamLifetime LifetimeOf(ZerobusMultiplexedStream stream) =>
+        (StreamLifetime)typeof(ZerobusMultiplexedStream)
+            .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void AckDelegate(long messageId, IntPtr data);
+
+    private sealed class HookAckCallback : IMultiplexedAckCallback
+    {
+        public Action? Hook { get; set; }
+        public void OnAck(long messageId) => Hook?.Invoke();
+        public void OnError(long messageId, string message) { }
+    }
+
     private sealed class ReentrantDisposeListener(Action disposeStream) : TraceListener
     {
         private int _armed = 1;
@@ -1018,6 +1111,8 @@ public class MultiplexedStreamTests
         NativeInterop.SdkCreateMultiplexedStreamAsyncForTest = () => created.Task;
         NativeInterop.MultiplexedIsClosedForTest = _ => false;
         NativeInterop.MultiplexedCloseForTest = _ => new CResult { Success = true };
+        // The cleanup disposes the stream asynchronously, so it closes through the async export.
+        NativeInterop.MultiplexedCloseAsyncForTest = _ => Task.CompletedTask;
         NativeInterop.MultiplexedFreeForTest = _ => freed.TrySetResult();
         try
         {
