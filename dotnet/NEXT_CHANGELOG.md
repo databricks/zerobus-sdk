@@ -462,6 +462,13 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): stream creation now fails with a
+  non-retryable `ZerobusException` when `MaxInflightRequests` is 0 or
+  `ServerLackOfAckTimeout` is shorter than 1 ms (including `TimeSpan.Zero`), for
+  JSON, protobuf and Arrow streams. Before, with `MaxInflightRequests` 0 the
+  first ingest waited until the stream closed, and a zero timeout failed every
+  attempt. Migration: set `MaxInflightRequests` to at least 1 and
+  `ServerLackOfAckTimeout` to at least 1 ms.
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
   order, so offsets follow call order. `FlushAsync` covers every earlier async

@@ -163,6 +163,8 @@ pub struct CArrowStreamConfigurationOptions {
     /// Reconnect retries; also used for first open when create retries are unset
     /// and recovery is enabled. Default: 4.
     pub recovery_retries: u32,
+    /// Must be greater than 0: 0 fails with a non-retryable
+    /// `ZEROBUS_ERROR_INVALID_ARGUMENT` error before any connection is opened.
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
     pub connection_timeout_ms: u64,

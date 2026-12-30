@@ -1339,14 +1339,14 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records. A negative value from the legacy `StreamConfigurationOptions` `setMaxInflightRecords` reaches the native core as a huge value and makes stream creation fail with a non-retryable exception, and so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
+| `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records. Minimum 1. The `streamBuilder()` setters throw `IllegalArgumentException` for 0; 0 from the legacy `StreamConfigurationOptions` makes stream creation fail with a non-retryable exception. A negative value from the legacy `StreamConfigurationOptions` `setMaxInflightRecords` reaches the native core as a huge value and makes stream creation fail with a non-retryable exception, and so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
 | `recovery` | true | Enable automatic stream recovery. With `false`, a lost stream is not reconnected and `recoveryRetries` is ignored, so the first open is not retried either unless `createRetries` is set |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts. Also bounds the first open unless `createRetries` is set |
 | `createRetries` | unset | Retries for the first open of a stream, whether or not `recovery` is on. Unset uses `recoveryRetries` when `recovery` is on, and no retries when it is off. `0` fails a refused open at once, including an auth rejection. Reconnects still follow `recovery` and `recoveryRetries`. A stream opened by `recreateStream` is a first open too. See [`setCreateRetries`](#set-create-retries) for retry timing and attempt timeouts. |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
-| `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
+| `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms). Minimum 1. The `streamBuilder()` setters throw `IllegalArgumentException` for 0; 0 from the legacy `StreamConfigurationOptions` makes stream creation fail with a non-retryable exception |
 | `ackCallback` | None | Callback invoked on record acknowledgment |
 
 ### Arrow Stream Configuration Options
@@ -1361,7 +1361,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 | `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts. Also bounds the first open unless `createRetries` is set |
 | `createRetries` | unset | Retries for the first open of a stream, whether or not `recovery` is on. Unset uses `recoveryRetries` when `recovery` is on, and no retries when it is off. `0` fails a refused open at once, including an auth rejection. Reconnects still follow `recovery` and `recoveryRetries`. A stream opened by `recreateArrowStream` is a first open too. See [`setCreateRetries`](#set-create-retries) for retry timing and attempt timeouts. |
-| `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
+| `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms). Minimum 1: 0 makes stream creation fail with a non-retryable exception |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `connectionTimeoutMs` | 30000 | Timeout for establishing a gRPC connection (ms) |
 | `ipcCompression` | `IPCCompressionType.ZSTD` | Arrow IPC compression codec on the wire (`NONE`, `LZ4_FRAME`, `ZSTD`). Pass `NONE` to send uncompressed payloads |
