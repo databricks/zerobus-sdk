@@ -17,8 +17,8 @@ the SDK sends it and tracks its acknowledgment in the background.
   continuing; prefer `Flush()` for bulk durability. Avoid calling
   `WaitForOffset()` after every record in a tight loop, since that limits
   throughput to one record per round-trip.
-- There is no ack-callback API in the Go SDK; use `Flush()` / `WaitForOffset()`
-  (or the fire-and-forget `IngestRecordNowait`/`IngestRecordsNowait`).
+- `StreamConfigurationOptions.AckCallback` (Beta) receives acks in the
+  background; it does not replace the final `Flush()`.
 
 ## Structure
 
@@ -29,7 +29,8 @@ go/
 ├── arrow_ffi.go     # Arrow Flight cgo bindings
 ├── arrow_stream.go  # Arrow stream public API
 ├── pat.go           # PAT auth API and cgo binding (zerobus_pat build tag only)
-├── ack.go           # Acknowledgment types
+├── ack.go           # Acknowledgment types and the AckCallback interface
+├── ack_registry.go  # AckCallback registry keyed by ack_user_data
 ├── errors.go        # ZerobusError
 ├── types.go         # Configuration types
 ├── build.go         # Build tags and cgo link directives
@@ -79,7 +80,7 @@ This is the most memory-management-sensitive wrapper. Key considerations:
 - **Opaque pointers**: Go holds `unsafe.Pointer` to Rust-allocated `CZerobusSdk` / `CZerobusStream`. Rust owns the memory.
 - **Explicit free required**: `zerobus_sdk_free()`, `zerobus_stream_free()`, `zerobus_arrow_stream_free()`.
 - **Finalizers**: Both `ZerobusSdk` and `ZerobusStream` register `runtime.SetFinalizer` for GC-triggered cleanup, but explicit `Free()`/`Close()` is preferred for deterministic resource release.
-- **`runtime.KeepAlive`**: a method that reads `s.ptr` (or `st.ptr`) and passes it to an FFI call must call `runtime.KeepAlive` on the receiver after the call. Otherwise the receiver is unreachable during the call, and its finalizer can free the native object while Rust still uses it. Never store a native pointer apart from its owner (as `RecordAck` once did); hold the owner instead.
+- **`runtime.KeepAlive`**: a method that reads `s.ptr` (or `st.ptr`) and passes it to an FFI call must call `runtime.KeepAlive` on the receiver after the call. Otherwise the receiver is unreachable during the call, and its finalizer can free the native object while Rust still uses it. Never store a native pointer apart from its owner (as `RecordAck` once did); hold the owner instead. Every `ZerobusStream` method gets the pointer from `enter()`, returns the closed error when it fails, and defers `leave()`.
 - **Error strings**: C-allocated error messages (`CResult.error_message`) must be freed via `zerobus_free_error_message()` after converting to Go string with `C.GoString()`.
 
 ### Memory pinning (critical)
@@ -119,6 +120,20 @@ When using custom `HeadersProvider` (instead of default OAuth):
   `ffiErrorCString`.
 - Both callbacks recover panics (`callHeadersProvider`, `callIdpTokenSupplier`), so
   none unwinds into Rust.
+
+For an `AckCallback` (`ack_registry.go`):
+- `ack_user_data` is an integer key into `ackCallbacks`, not a `cgo.Handle`. The
+  ordinary-stream ack ABI has no free hook, so a callback can still arrive while
+  or after the stream is freed; a lookup miss just returns, where a deleted
+  `cgo.Handle` would panic across C.
+- The key is registered before the native create, removed on a failed create, and
+  removed in `Close()` before the native free. Each entry counts its running
+  dispatches and closes at `Close()`: no callback starts after `Close()` returns,
+  and the native free runs in the background if a callback still runs. The C
+  trampolines convert it to and from `void*`, so no Go pointer reaches C.
+- The `//export` shims `goAckOnAck`/`goAckOnError` only convert arguments; the
+  pure-Go `dispatchAck`/`dispatchError` (`ack_registry.go`, testable without cgo)
+  do the lookup and recover panics: one unwinding into Rust aborts the process.
 
 ### Arrow batch cleanup
 

@@ -200,3 +200,16 @@ func TestZeroValueRecordAckAwait(t *testing.T) {
 	}
 	assertPermanent(t, "RecordAck.Await", err, "RecordAck has no stream")
 }
+
+// A zero-value ZerobusStream has no native stream: its calls report it closed,
+// and Close returns nil without touching the FFI.
+func TestZeroValueStreamReportsClosed(t *testing.T) {
+	var st ZerobusStream
+	_, err := st.IngestRecordOffset(`{"value":1}`)
+	assertPermanent(t, "IngestRecordOffset", err, "Stream has been closed")
+	assertPermanent(t, "WaitForOffset", st.WaitForOffset(0), "Stream has been closed")
+	assertPermanent(t, "Flush", st.Flush(), "Stream has been closed")
+	if err := st.Close(); err != nil {
+		t.Errorf("Close = %v, want nil", err)
+	}
+}

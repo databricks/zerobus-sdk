@@ -147,3 +147,41 @@ func TestPersonalAccessTokenAuthRejectionIsTerminal(t *testing.T) {
 		t.Errorf("authorization metadata = %q, want %q", got, want)
 	}
 }
+
+// TestPersonalAccessTokenStreamDeliversAcks verifies that a PAT stream delivers
+// each OnAck to its AckCallback, in offset order.
+func TestPersonalAccessTokenStreamDeliversAcks(t *testing.T) {
+	const records = 3
+	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: ackResponses(records)})
+	cb := newAckChannelCallback()
+
+	options := zerobus.DefaultStreamConfigurationOptions()
+	options.AckCallback = cb
+	stream, err := sdk.CreateStreamWithPersonalAccessToken(
+		zerobus.TableProperties{TableName: testTableName, DescriptorProto: CreateTestDescriptorProto()},
+		testPersonalAccessToken,
+		options,
+	)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+
+	ingestRecords(t, stream, 0, records)
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	acks := receiveN(t, cb.acks, records, "OnAck calls")
+	if err := stream.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	acks = append(acks, drain(cb.acks)...)
+
+	if len(acks) != records {
+		t.Fatalf("OnAck calls = %v, want %d offsets", acks, records)
+	}
+	for i, offset := range acks {
+		if offset != int64(i) {
+			t.Fatalf("OnAck offsets = %v, want 0..%d in order", acks, records-1)
+		}
+	}
+}

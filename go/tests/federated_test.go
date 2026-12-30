@@ -544,6 +544,63 @@ func TestFederatedArrowStreams(t *testing.T) {
 	}
 }
 
+// A stream created with a federated token delivers its acks to the callback,
+// and Close waits for a blocked callback only up to CallbackMaxWaitTimeMs.
+func TestFederatedAckCallback(t *testing.T) {
+	env := newFedEnv(t)
+	env.grpc.InjectResponses(fedTable, ackResponses(2))
+	token := newToken(t, (&countingSupplier{tokens: []string{fakeJWT(t, "callback")}}).get)
+	cb := newAckChannelCallback()
+	entered, release := make(chan struct{}), make(chan struct{})
+	cb.onAck = func(offset int64) {
+		if offset == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	defer close(release)
+
+	opts := jsonOpts()
+	opts.AckCallback = cb
+	wait := uint64(200)
+	opts.CallbackMaxWaitTimeMs = &wait
+	stream, err := env.sdk.CreateStreamWithFederatedToken(zerobus.TableProperties{TableName: fedTable}, token, opts)
+	if err != nil {
+		t.Fatalf("create federated stream: %v", err)
+	}
+	t.Cleanup(func() { stream.Close() })
+
+	if offset, err := stream.IngestRecordOffset(`{"value":0}`); err != nil || offset != 0 {
+		t.Fatalf("first ingest = %d, %v; want 0, nil", offset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	if got := receiveN(t, cb.acks, 1, "first OnAck"); got[0] != 0 {
+		t.Fatalf("first OnAck = %v, want [0]", got)
+	}
+
+	if offset, err := stream.IngestRecordOffset(`{"value":1}`); err != nil || offset != 1 {
+		t.Fatalf("second ingest = %d, %v; want 1, nil", offset, err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second OnAck did not start")
+	}
+	// Flush may block on the callback, so close directly while it is blocked.
+	start := time.Now()
+	if err := closeWithin(t, stream, 2*time.Second); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
+		t.Fatalf("Close returned after %v; it must wait out the 200 ms budget for the blocked OnAck", elapsed)
+	}
+	if errs := drain(cb.errors); len(errs) != 0 {
+		t.Fatalf("unexpected OnError calls: %v", errs)
+	}
+}
+
 // A create that is the caller's last use of the SDK keeps the SDK alive until
 // the native call returns. Without that, the SDK's finalizer can free it while
 // the FFI still borrows it, and a federated create, which waits on the IdP and

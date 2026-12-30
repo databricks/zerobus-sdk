@@ -82,7 +82,7 @@ func TestNewProtoSchemaFromUCJSONChecksAbi(t *testing.T) {
 func TestConvertConfigToCSetsStructSize(t *testing.T) {
 	defaults := DefaultStreamConfigurationOptions()
 	for name, opts := range map[string]*StreamConfigurationOptions{"nil": nil, "custom": defaults} {
-		c := convertConfigToC(opts)
+		c := convertConfigToC(opts, 0)
 		if got, want := uintptr(c.struct_size), unsafe.Sizeof(c); got != want {
 			t.Errorf("%s: struct_size = %d, want %d", name, got, want)
 		}
