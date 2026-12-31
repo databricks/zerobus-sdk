@@ -1817,6 +1817,85 @@ func TestShortValidityBitmapAtOffset(t *testing.T) {
 	}
 }
 
+// A null count with no validity bitmap is rejected at each level of the null
+// walk, not read as all valid.
+func TestMissingValidityBitmap(t *testing.T) {
+	int32s := arrow.PrimitiveTypes.Int32
+	nonNullable := arrow.Field{Name: "a", Type: int32s}
+	// nested returns one valid slot of typ over child.
+	nested := func(typ arrow.DataType, child arrow.ArrayData, buffers ...*memory.Buffer) func() arrow.Array {
+		return func() arrow.Array {
+			defer child.Release()
+			data := array.NewData(typ, 1, append([]*memory.Buffer{nil}, buffers...),
+				[]arrow.ArrayData{child}, 0, 0)
+			defer data.Release()
+			return array.MakeFromData(data)
+		}
+	}
+	offsets32 := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1}))
+	offsets64 := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{0, 1}))
+	mapType := arrow.MapOfFields(arrow.Field{Name: "key", Type: int32s}, arrow.Field{Name: "value", Type: int32s})
+	entries := func() arrow.ArrayData {
+		key := noBitmapInt32(0)
+		defer key.Release()
+		value := noBitmapInt32(1)
+		defer value.Release()
+		return array.NewData(mapType.Elem(), 1, []*memory.Buffer{nil},
+			[]arrow.ArrayData{key, value}, 0, 0)
+	}
+	for _, tc := range []struct {
+		name     string
+		column   func() arrow.Array
+		nullable bool
+		want     string
+	}{
+		{name: "column", column: func() arrow.Array {
+			data := noBitmapInt32(1)
+			defer data.Release()
+			return array.MakeFromData(data)
+		}, want: `arrow protocol: column 0 ("v"): field "v" has a null count of 1 and no validity bitmap`},
+		{name: "struct child", column: nested(arrow.StructOf(nonNullable), noBitmapInt32(1)), nullable: true,
+			want: `arrow protocol: column 0 ("v"): field "v.a" has a null count of 1 and no validity bitmap`},
+		{name: "struct over a non-nullable child", column: func() arrow.Array {
+			child := noBitmapInt32(0)
+			defer child.Release()
+			data := array.NewData(arrow.StructOf(nonNullable), 1, []*memory.Buffer{nil},
+				[]arrow.ArrayData{child}, 1, 0)
+			defer data.Release()
+			return array.MakeFromData(data)
+		}, nullable: true,
+			want: `arrow protocol: column 0 ("v"): field "v" has a null count of 1 and no validity bitmap`},
+		{name: "list item", column: nested(arrow.ListOfNonNullable(int32s), noBitmapInt32(1), offsets32),
+			nullable: true,
+			want:     `arrow protocol: column 0 ("v"): field "v.item" has a null count of 1 and no validity bitmap`},
+		{name: "large list item", column: nested(arrow.LargeListOfNonNullable(int32s), noBitmapInt32(1), offsets64),
+			nullable: true,
+			want:     `arrow protocol: column 0 ("v"): field "v.item" has a null count of 1 and no validity bitmap`},
+		{name: "fixed-size list item", column: nested(arrow.FixedSizeListOfNonNullable(1, int32s), noBitmapInt32(1)),
+			nullable: true,
+			want:     `arrow protocol: column 0 ("v"): field "v.item" has a null count of 1 and no validity bitmap`},
+		{name: "map value", column: nested(mapType, entries(), offsets32), nullable: true,
+			want: `arrow protocol: column 0 ("v"): field "v.entries.value" has a null count of 1 and no validity bitmap`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			column := tc.column()
+			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: tc.nullable}}, nil)
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+			defer record.Release()
+			_, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record)
+			assertInvalidIPC(t, err, tc.want)
+		})
+	}
+}
+
+// noBitmapInt32 returns one int32 slot with null count nulls and no validity
+// bitmap.
+func noBitmapInt32(nulls int) arrow.ArrayData {
+	return array.NewData(arrow.PrimitiveTypes.Int32, 1,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(make([]byte, 4))}, nil, nulls, 0)
+}
+
 // A list that declares more rows than its offsets hold is rejected, not a
 // panic, also when (rows+1)*4 wraps to a small byte count.
 func TestListOffsetsShorterThanDeclaredLength(t *testing.T) {

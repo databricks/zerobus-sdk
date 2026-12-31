@@ -306,7 +306,8 @@ func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
 
 // checkColumnRows rejects a column count or length that differs from the
 // schema and batch, a null in a non-nullable field, or a validity bitmap
-// shorter than its slots in a field that nullInNonNullable checks.
+// that is shorter than its slots or missing under a null count, in a field
+// that nullInNonNullable checks.
 // NewRecordBatch only rejects a column shorter than the batch, and arrow-go
 // ignores Field.Nullable.
 func checkColumnRows(batch arrow.RecordBatch) error {
@@ -443,7 +444,8 @@ func (m nullMask) parentNull(slot int64) bool {
 // struct child is null in every slot, as arrow-rs counts its logical nulls
 // there. A Null-type column, list element or fixed-size list element has no
 // null, as arrow-rs counts its physical nulls there. It returns an error for
-// a validity bitmap shorter than its slots or list offsets that do not rise.
+// a validity bitmap shorter than its slots, a null count with no validity
+// bitmap, or list offsets that do not rise.
 // Other invalid lengths or offsets are not checked here.
 func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, mask nullMask, structChild bool, path string) (string, bool, error) {
 	if lo >= hi || !hasNonNullableField(field) {
@@ -466,6 +468,10 @@ func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, ma
 			return "", false, fmt.Errorf("field %q has a validity bitmap of %d bytes for %d slots",
 				path, len(bitmap), slots)
 		}
+	} else if data.NullN() > 0 && hasValidityBitmap(typ) {
+		// Without a bitmap the nulls cannot be found, so they would pass.
+		return "", false, fmt.Errorf("field %q has a null count of %d and no validity bitmap",
+			path, data.NullN())
 	}
 	allNull := structChild && typ.ID() == arrow.NULL
 	if !field.Nullable && (bitmap != nil || allNull) {
@@ -511,6 +517,16 @@ func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, ma
 		return nullInNonNullable(elem, children[0], childLo, childHi, childMask, false, path+"."+elem.Name)
 	}
 	return "", false, nil
+}
+
+// hasValidityBitmap reports whether arrays of typ have a validity bitmap, as
+// the IPC format defines it from version 5.
+func hasValidityBitmap(typ arrow.DataType) bool {
+	switch typ.ID() {
+	case arrow.NULL, arrow.SPARSE_UNION, arrow.DENSE_UNION, arrow.RUN_END_ENCODED:
+		return false
+	}
+	return true
 }
 
 func hasNonNullableField(field arrow.Field) bool {
