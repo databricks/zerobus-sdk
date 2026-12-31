@@ -62,9 +62,11 @@ type Options struct {
 // Payload is one eagerly materialized, non-empty Arrow RecordBatch held as a
 // canonical self-contained IPC stream: schema, dictionaries, batch, end marker.
 type Payload struct {
-	ipcBytes  []byte
-	rows      uint64
-	chunkRows []int64
+	ipcBytes     []byte
+	rows         uint64
+	chunkRows    []int64
+	maxWireBytes int
+	replayBound  int64
 }
 
 // UnitCount returns the number of row durability units in the payload.
@@ -89,6 +91,13 @@ func (p *Payload) RetainedSize() int64 {
 	return payloadOverheadBytes + ipcBytes + chunkCount*8
 }
 
+func (p *Payload) retainedSizeWithReplayBound() int64 {
+	if p == nil {
+		return 0
+	}
+	return saturatingSum(p.RetainedSize(), p.replayBound)
+}
+
 // IPCBytes returns a caller-owned copy of the self-contained IPC stream.
 func (p *Payload) IPCBytes() []byte {
 	if p == nil {
@@ -107,6 +116,8 @@ type Protocol struct {
 	schemaFrame        *flight.FlightData
 	admissionBaseBytes int64
 	maxBodyBytes       int64
+	flightTarget       int
+	maxPayloadBytes    int
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -141,6 +152,8 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		compression:       options.Compression,
 		allocator:         allocator,
 		maxBodyBytes:      maxBodyBytes,
+		flightTarget:      TargetFlightDataBytes,
+		maxPayloadBytes:   stream.DefaultMaxPayloadBytes,
 	}
 	frame, err := p.makeSchemaFrame()
 	if err != nil {
@@ -178,20 +191,20 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: serialize RecordBatch: %w", err)
 	}
-	chunkRows, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
-	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows)
+	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
 }
 
 // EncodeIPC accepts an Arrow IPC stream with the exact protocol schema,
-// including metadata, and exactly one non-empty RecordBatch. An end-of-stream
-// marker is optional; no bytes may follow it. The stream can use LZ4_FRAME or
-// ZSTD compression. Invalid inputs are non-retryable. Reserve
-// EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
-// returned payload keeps no reference to data. Top-level dictionary columns
-// are hydrated to their value types in the wire schema.
+// including metadata, or the hydrated wire schema, and exactly one non-empty
+// RecordBatch. An end-of-stream marker is optional; no bytes may follow it.
+// The stream can use LZ4_FRAME or ZSTD compression. Invalid inputs are
+// non-retryable. Reserve EstimateIPCRetainedSize(data) first, using the same
+// unmodified bytes. The returned payload keeps no reference to data. Top-level
+// dictionary columns are hydrated to their value types in the wire schema.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	expansion, err := preflightIPCExpansion(data, nil)
 	if err != nil {
@@ -203,7 +216,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	}
 	defer batch.Release()
 
-	if p.dictionaryColumns > 0 {
+	if p.dictionaryColumns > 0 && !exactSchemaEqual(batch.Schema(), p.schema) {
 		hydrated, err := p.hydrateBatch(batch)
 		if err != nil {
 			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate IPC RecordBatch: %w", err))
@@ -218,20 +231,21 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 			err,
 		))
 	}
-	chunkRows, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
-	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows)
+	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
 }
 
 // EstimateIPCRetainedSize reserves for the EncodeIPC contract: an Arrow IPC
-// stream with the exact schema and metadata, and one non-empty RecordBatch. An
-// end-of-stream marker is optional; no bytes may follow it. It supports
-// LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same unmodified bytes.
-// It bounds dictionary hydration. For compressed binary or nested dictionaries,
-// it charges the full decoded dictionary per row and may reject small batches.
-// Invalid input is non-retryable; EncodeIPC does not retain data.
+// stream with the input or hydrated schema and metadata, and one non-empty
+// RecordBatch. An end-of-stream marker is optional; no bytes may follow it.
+// It supports LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same
+// unmodified bytes. It bounds dictionary hydration. For compressed binary or
+// nested dictionaries, it charges the full decoded dictionary per row and may
+// reject small batches. Invalid input is non-retryable; EncodeIPC does not
+// retain data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	var schema *arrow.Schema
 	if p.dictionaryColumns > 0 {
@@ -365,17 +379,25 @@ func (p *Protocol) Slice(payload *Payload, acknowledgedPrefix uint64) (*Payload,
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: serialize sliced suffix: %w", err)
 	}
-	chunkRows, err := p.planCanonicalChunks(serialized, suffix.NumRows())
+	// Slicing is a replay path, so drop bytes.Buffer growth slack without copying
+	// the hot-path payloads created by EncodeRecordBatch and EncodeIPC.
+	if cap(serialized) > len(serialized) {
+		exact := make([]byte, len(serialized))
+		copy(exact, serialized)
+		serialized = exact
+	}
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, suffix.NumRows())
 	if err != nil {
 		return nil, err
 	}
-	return p.payloadFromCanonicalIPC(serialized, uint64(suffix.NumRows()), chunkRows)
+	return p.payloadFromCanonicalIPC(serialized, uint64(suffix.NumRows()), chunkRows, maxWireBytes)
 }
 
 func (p *Protocol) payloadFromCanonicalIPC(
 	data []byte,
 	rows uint64,
 	chunkRows []int64,
+	maxWireBytes int,
 ) (*Payload, error) {
 	if len(data) == 0 || rows == 0 || len(chunkRows) == 0 {
 		return nil, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
@@ -396,7 +418,9 @@ func (p *Protocol) payloadFromCanonicalIPC(
 	}
 	// data is the serializer's own buffer, which nothing else aliases, so the
 	// payload can adopt it without a second full copy.
-	return &Payload{ipcBytes: data, rows: rows, chunkRows: chunkRows}, nil
+	payload := &Payload{ipcBytes: data, rows: rows, chunkRows: chunkRows, maxWireBytes: maxWireBytes}
+	payload.replayBound = replayBound(payload)
+	return payload, nil
 }
 
 func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
@@ -554,6 +578,20 @@ func recordBatchBufferEntries(batch arrow.RecordBatch) int64 {
 		total = size
 	}
 	return total
+}
+
+// replayBound covers per-entry framing and padding, plus possible growth in
+// compressed buffers, including shifted validity bitmaps on a suffix.
+func replayBound(payload *Payload) int64 {
+	if payload == nil {
+		return 0
+	}
+	expansion, err := preflightIPCExpansion(payload.ipcBytes, nil)
+	if err != nil {
+		return math.MaxInt64
+	}
+	framing := saturatingProduct(expansion.bufferEntries, uncompressedBufferEntryBytes)
+	return saturatingSum(framing, expansion.replayGrowthBytes)
 }
 
 // bufferEntryCount walks one array node the way the writer does. Every node
@@ -922,7 +960,8 @@ func (p *Protocol) decodeIPCWithValidation(
 	if validateRecord {
 		schema = p.inputSchema
 	}
-	if !exactSchemaEqual(reader.Schema(), schema) {
+	if !exactSchemaEqual(reader.Schema(), schema) &&
+		(!validateRecord || !exactSchemaEqual(reader.Schema(), p.schema)) {
 		return nil, fmt.Errorf("arrow protocol: IPC schema does not exactly match stream schema")
 	}
 	if !reader.Next() {

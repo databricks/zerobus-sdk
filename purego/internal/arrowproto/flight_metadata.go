@@ -27,7 +27,7 @@ type FlightAckMetadata struct {
 	CloseStreamDurationMS *uint64
 }
 
-// IsStreamReady reports whether the server sent the setup-ready sentinel.
+// IsStreamReady reports whether the offset is the -1 sentinel.
 func (m FlightAckMetadata) IsStreamReady() bool {
 	return m.AckUpToOffset == FlightStreamReadyOffset
 }
@@ -119,7 +119,9 @@ func ParseFlightAckMetadata(data []byte) (FlightAckMetadata, error) {
 }
 
 // AckModelHooks parses Flight responses and resolves cumulative row counts with
-// the stream package's shared submitted-range validator.
+// the stream package's shared submitted-range validator. After setup, offset -1
+// with zero records and no duration is no progress. A positive record count
+// acknowledges rows. A duration also pauses the stream.
 func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 	var cache flightAckCache
 	return stream.AckModelHooks[*flight.PutResult]{
@@ -138,8 +140,11 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 				// ack or recovery resolves them.
 				return stream.ResponseClassification{Status: stream.ResponseIgnore}
 			}
-			if metadata.IsStreamReady() && metadata.CloseStreamDurationMS != nil {
+			if metadata.IsStreamReady() && metadata.AckUpToRecords == 0 {
 				classified.HasAck = false
+				if metadata.CloseStreamDurationMS == nil {
+					classified.Status = stream.ResponseIgnore
+				}
 			}
 			if metadata.CloseStreamDurationMS != nil {
 				classified.HasPause = true
@@ -161,11 +166,6 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 			if err != nil {
 				// Defensive: Classify ignores unparsable acks, so the core never resolves one.
 				return stream.AckResolution{}, stream.NewInvalidAcknowledgmentError(err)
-			}
-			if metadata.IsStreamReady() {
-				return stream.AckResolution{}, stream.NewInvalidAcknowledgmentError(
-					fmt.Errorf("arrow protocol: stream-ready response received after setup"),
-				)
 			}
 			resolution, err := stream.ResolveAcknowledgedUnits(metadata.AckUpToRecords, state)
 			if err != nil {

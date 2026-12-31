@@ -1,7 +1,6 @@
 package arrowproto
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -11,6 +10,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -48,24 +48,36 @@ func (p *Protocol) EncodeFlightData(
 		)
 	}
 	emitter := &flightFrameEmitter{nextOffset: startOffset, wantSchema: true}
-	options, err := p.flightWriterOptions()
-	if err != nil {
-		return nil, startOffset, err
+	emitter.sink = func(frame *flight.FlightData) error {
+		emitter.frames = append(emitter.frames, proto.Clone(frame).(*flight.FlightData))
+		return nil
 	}
-	writer := flight.NewRecordWriter(emitter, options...)
-	if err := p.emitPayload(payload, writer, emitter); err != nil {
-		_ = writer.Close()
+	if err := p.writeFlightPayload(payload, emitter); err != nil {
 		return nil, startOffset, err
-	}
-	if err := writer.Close(); err != nil {
-		return nil, startOffset, fmt.Errorf("arrow protocol: close Flight encoder: %w", err)
 	}
 	return emitter.frames, emitter.nextOffset, nil
 }
 
-// flightFrameEmitter stamps record-batch offsets and collects owned frames.
+func (p *Protocol) writeFlightPayload(payload *Payload, emitter *flightFrameEmitter) error {
+	options, err := p.flightWriterOptions()
+	if err != nil {
+		return err
+	}
+	writer := flight.NewRecordWriter(emitter, options...)
+	if err := p.emitPayload(payload, writer, emitter); err != nil {
+		_ = writer.Close()
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("arrow protocol: close Flight encoder: %w", err)
+	}
+	return nil
+}
+
+// flightFrameEmitter stamps record-batch offsets and sends each frame to its sink.
 type flightFrameEmitter struct {
 	frames     []*flight.FlightData
+	sink       func(*flight.FlightData) error
 	nextOffset int64
 	exhausted  bool
 	wantSchema bool
@@ -106,12 +118,10 @@ func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
 	if err != nil {
 		return fmt.Errorf("arrow protocol: marshal Flight frame metadata: %w", err)
 	}
-	e.frames = append(e.frames, &flight.FlightData{
-		FlightDescriptor: frame.GetFlightDescriptor(),
-		DataHeader:       bytes.Clone(frame.GetDataHeader()),
-		AppMetadata:      metadata,
-		DataBody:         bytes.Clone(frame.GetDataBody()),
-	})
+	frame.AppMetadata = metadata
+	if err := e.sink(frame); err != nil {
+		return err
+	}
 	if e.nextOffset == math.MaxInt64 {
 		e.exhausted = true
 	} else {
@@ -213,24 +223,28 @@ func (p *Protocol) emitPayload(
 
 type chunkSearch struct {
 	priorRows int64
+	maxBytes  int
+	target    int
+	hard      int
 }
 
-func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, error) {
+func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, error) {
 	if len(data) == 0 || rows <= 0 {
-		return nil, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
+		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
 	}
-	if len(data) <= TargetFlightDataBytes-1024 {
+	if len(data) <= p.flightTarget-1024 {
 		views := false
 		for _, field := range p.schema.Fields() {
 			views = views || field.Type.ID() == arrow.STRING_VIEW || field.Type.ID() == arrow.BINARY_VIEW
 		}
 		if !views {
-			return []int64{rows}, nil
+			// IPC includes the schema and framing; allow extra Flight protobuf metadata.
+			return []int64{rows}, len(data) + 128, nil
 		}
 	}
 	batch, err := p.decodeCanonicalIPC(data)
 	if err != nil {
-		return nil, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
+		return nil, 0, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
 	}
 	defer batch.Release()
 	return p.planChunks(batch, len(data))
@@ -239,26 +253,26 @@ func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, error)
 func (p *Protocol) planChunks(
 	batch arrow.RecordBatch,
 	canonicalIPCBytes int,
-) ([]int64, error) {
+) ([]int64, int, error) {
 	if batch == nil || batch.NumRows() <= 0 {
-		return nil, fmt.Errorf("arrow protocol: Flight chunk input must contain at least one row")
+		return nil, 0, fmt.Errorf("arrow protocol: Flight chunk input must contain at least one row")
 	}
-	search := chunkSearch{priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader))}
+	search := chunkSearch{target: p.flightTarget, hard: p.maxPayloadBytes, priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader), p.flightTarget)}
 	chunks := make([]int64, 0, 1)
 	for rowStart := int64(0); rowStart < batch.NumRows(); {
 		rowCount, err := p.findChunkRows(batch, rowStart, &search)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		chunks = append(chunks, rowCount)
 		rowStart += rowCount
 	}
-	return chunks, nil
+	return chunks, search.maxBytes, nil
 }
 
-func initialChunkRows(rows int64, canonicalBytes, schemaBytes int) int64 {
+func initialChunkRows(rows int64, canonicalBytes, schemaBytes, target int) int64 {
 	batchBytes := max(canonicalBytes-schemaBytes, 1)
-	return min(rows, max(1, int64(float64(rows)*float64(TargetFlightDataBytes)/float64(batchBytes))))
+	return min(rows, max(1, int64(float64(rows)*float64(target)/float64(batchBytes))))
 }
 
 func (p *Protocol) findChunkRows(
@@ -277,7 +291,8 @@ func (p *Protocol) findChunkRows(
 }
 
 // searchChunkRows scales measured prefixes, then halves an oversized prefix
-// until it finds a fit. A single oversized row is sent alone.
+// until it finds a fit. A single row over the target is sent alone; a single
+// row over search.hard fails with ErrPayloadTooLarge.
 func searchChunkRows(
 	remaining, estimated int64,
 	measure func(int64) (int, error),
@@ -286,6 +301,10 @@ func searchChunkRows(
 	if remaining <= 0 {
 		return 0, fmt.Errorf("arrow protocol: no rows remain for Flight chunk")
 	}
+	target := search.target
+	if target == 0 {
+		target = TargetFlightDataBytes
+	}
 	candidate := min(max(estimated, 1), remaining)
 	var bestFit, smallestOversized int64
 	for probe := 0; ; probe++ {
@@ -293,10 +312,14 @@ func searchChunkRows(
 		if err != nil {
 			return 0, err
 		}
-		if size <= TargetFlightDataBytes || candidate == 1 {
+		if candidate == 1 && search.hard > 0 && size > search.hard {
+			return 0, fmt.Errorf("%w: %d bytes exceeds MaxPayloadBytes=%d", stream.ErrPayloadTooLarge, size, search.hard)
+		}
+		if size <= target || candidate == 1 {
 			bestFit = max(bestFit, candidate)
+			search.maxBytes = max(search.maxBytes, size)
 			search.priorRows = bestFit
-			if candidate == remaining || size >= TargetFlightDataBytes*9/10 || probe >= 2 {
+			if candidate == remaining || size >= target*9/10 || probe >= 2 {
 				return bestFit, nil
 			}
 		} else {
@@ -312,8 +335,8 @@ func searchChunkRows(
 			}
 		}
 		scaled := int64(float64(candidate) *
-			float64(TargetFlightDataBytes*95/100) / float64(max(size, 1)))
-		if size <= TargetFlightDataBytes {
+			float64(target*95/100) / float64(max(size, 1)))
+		if size <= target {
 			scaled = max(candidate+1, scaled)
 		} else {
 			scaled = min(candidate-1, scaled)

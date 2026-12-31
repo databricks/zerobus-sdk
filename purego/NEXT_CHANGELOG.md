@@ -48,6 +48,10 @@
 
 ### Internal Changes
 
+- CI now builds, vets and tests the `zerobus_arrow` build tag, alone and with
+  `zerobus_pat`. Modules that import the SDK gain indirect Arrow compute
+  requirements after `go mod tidy`; only `zerobus_arrow` builds compile them.
+
 ### Breaking Changes
 
 - A `HeadersProvider` value for a `-bin` key is now decoded from standard base64 (padded
