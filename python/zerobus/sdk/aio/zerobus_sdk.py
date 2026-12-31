@@ -66,7 +66,22 @@ _RustPersistentStream = _core.aio.PersistentStream
 
 
 # The core's error text for a recreate that starts while another runs.
-_RECREATE_RUNNING = "the stream is already being recreated; use the stream that recreate returns"
+_RECREATE_RUNNING = (
+    "Stream is in invalid state: the stream is already being recreated; use the stream that recreate returns"
+)
+
+
+class _RecreateCall:
+    """One recreate call of a source stream, and the future it awaits now."""
+
+    __slots__ = ("waiter", "resumed")
+
+    def __init__(self):
+        # The future this call awaits, or None between awaits.
+        self.waiter = None
+        # Completes when this call resumes from ``waiter``. A concurrent.futures.Future,
+        # so a call on another event loop or thread can wait for it.
+        self.resumed = None
 
 
 class _RecreateHandoff:
@@ -81,13 +96,14 @@ class _RecreateHandoff:
       the kept stream, or calls the core again if no stream was kept.
     """
 
-    __slots__ = ("_lock", "_stream", "_awaiting", "_running")
+    __slots__ = ("_lock", "_stream", "_owner", "_running")
 
     def __init__(self):
         # finish() runs on a core thread, so every field change takes the lock.
         self._lock = threading.Lock()
         self._stream = None
-        self._awaiting = False
+        # The call that awaits the recreate, or None.
+        self._owner = None
         # Completes when the native recreate ends. A concurrent.futures.Future, not an
         # asyncio one, so a retry on another event loop or thread can wait for it.
         self._running = None
@@ -104,12 +120,40 @@ class _RecreateHandoff:
             except concurrent.futures.InvalidStateError:
                 pass
 
+    async def _claim(self, call):
+        """Makes ``call`` the awaiting call, or raises while another call awaits."""
+        while True:
+            with self._lock:
+                owner = self._owner
+                waiter = owner.waiter if owner is not None else None
+                # task.cancel() cancels the future the task awaits at once, but the
+                # task leaves recreate() only when it runs again. A call whose future
+                # is cancelled no longer awaits, so this call takes over at once.
+                if owner is None or (waiter is not None and waiter.cancelled()):
+                    self._owner = call
+                    return
+                if waiter is None or not waiter.done():
+                    raise _core.NonRetriableException(_RECREATE_RUNNING)
+                resumed = owner.resumed
+            # The owner's future is done, but the owner has not resumed yet, so a cancel
+            # may still stop it. Wait until it resumes, then look again.
+            await asyncio.shield(asyncio.wrap_future(resumed))
+
+    async def _wait(self, call, awaitable):
+        with self._lock:
+            call.waiter = asyncio.ensure_future(awaitable)
+            call.resumed = concurrent.futures.Future()
+        try:
+            return await call.waiter
+        finally:
+            with self._lock:
+                call.waiter = None
+            call.resumed.set_result(None)
+
     async def recreate(self, start):
         """Returns the kept stream, or the result of ``start(self)``."""
-        with self._lock:
-            if self._awaiting:
-                raise _core.NonRetriableException(_RECREATE_RUNNING)
-            self._awaiting = True
+        call = _RecreateCall()
+        await self._claim(call)
         try:
             while True:
                 with self._lock:
@@ -122,14 +166,14 @@ class _RecreateHandoff:
                         break
                 # A cancelled recreate still runs: wait for it to end. The shield keeps
                 # a cancel of this call from cancelling the shared future.
-                await asyncio.shield(asyncio.wrap_future(running))
+                await self._wait(call, asyncio.shield(asyncio.wrap_future(running)))
             try:
                 recreate = start(self)
             except BaseException:
                 # The native recreate did not start, so it never calls finish().
                 self.finish()
                 raise
-            stream = await recreate
+            stream = await self._wait(call, recreate)
             with self._lock:
                 # finish() kept the stream too; this call returns it instead.
                 if self._stream is stream:
@@ -137,7 +181,9 @@ class _RecreateHandoff:
             return stream
         finally:
             with self._lock:
-                self._awaiting = False
+                # A call that took over after a cancel owns the handoff now.
+                if self._owner is call:
+                    self._owner = None
 
 
 def _recreate_handoff(old_stream) -> _RecreateHandoff:

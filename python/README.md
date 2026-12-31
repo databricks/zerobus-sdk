@@ -729,7 +729,8 @@ failure does. An enqueue failure leaves the stream active, so those calls fail; 
 the original error and keep the stream. `recreate_stream()` re-queues records that were
 already accepted; it does not retry a payload that failed to enqueue. After a successful
 recreate, a second `recreate_stream()` of the same stream raises `NonRetriableException`,
-so recreate the stream it returned instead. If opening the new stream or replaying the
+so recreate the stream it returned instead. An async recreate whose task was cancelled is
+the exception, as described below. If opening the new stream or replaying the
 records fails, the old stream can be retried, but the retry can write records twice.
 `recreate_arrow_stream()` follows the same rule for batches.
 

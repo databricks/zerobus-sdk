@@ -52,6 +52,7 @@ class _FakeInner:
             if not result.done():
                 result.set_result(self.new_stream)
 
+        self.result = result
         self.task = asyncio.ensure_future(native())
         return result
 
@@ -148,6 +149,74 @@ def test_retry_after_a_failed_cancelled_recreate_calls_the_core_again(make_old, 
         new_stream = await retry
         assert new_stream._inner is fake.new_stream
         # No stream was kept, so the retry recreated again.
+        assert fake.calls == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("make_old, method, wrapper", CASES)
+def test_retry_right_after_an_early_cancel_waits_for_the_running_recreate(make_old, method, wrapper):
+    async def scenario():
+        fake = _FakeInner()
+        fake.core_done.clear()
+        sdk = _sdk(fake)
+        old = make_old()
+
+        task = asyncio.ensure_future(getattr(sdk, method)(old))
+        await fake.started.wait()
+        # The retry runs before the cancelled task resumes.
+        task.cancel()
+        asyncio.get_running_loop().call_soon(fake.core_done.set)
+        new_stream = await getattr(sdk, method)(old)
+        assert isinstance(new_stream, wrapper)
+        assert new_stream._inner is fake.new_stream
+        assert fake.calls == 1
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("make_old, method, wrapper", CASES)
+def test_retry_right_after_a_cancel_that_misses_the_result_returns_the_kept_stream(make_old, method, wrapper):
+    async def scenario():
+        fake = _FakeInner()
+        fake.deliver.clear()
+        sdk = _sdk(fake)
+        old = make_old()
+
+        task = asyncio.ensure_future(getattr(sdk, method)(old))
+        await fake.finished.wait()
+        # The result reaches the task's future, but the cancel lands before the task resumes.
+        fake.result.set_result(fake.new_stream)
+        task.cancel()
+        new_stream = await getattr(sdk, method)(old)
+        assert isinstance(new_stream, wrapper)
+        assert new_stream._inner is fake.new_stream
+        assert fake.calls == 1
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        fake.deliver.set()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("make_old, method, wrapper", CASES)
+def test_retry_before_a_finished_call_resumes_waits_for_it(make_old, method, wrapper):
+    async def scenario():
+        fake = _FakeInner()
+        fake.deliver.clear()
+        sdk = _sdk(fake)
+        old = make_old()
+
+        first = asyncio.ensure_future(getattr(sdk, method)(old))
+        await fake.finished.wait()
+        fake.result.set_result(fake.new_stream)
+        fake.deliver.set()
+        # The first call returns the stream, so the retry goes to the core, which
+        # rejects a second recreate of the same source.
+        await getattr(sdk, method)(old)
+        assert (await first)._inner is fake.new_stream
         assert fake.calls == 2
 
     asyncio.run(scenario())

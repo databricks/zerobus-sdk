@@ -17,10 +17,13 @@
   open or to take the replay can be retried; a failed replay may already have
   re-sent records, so a retry can write them twice. An async recreate whose task is
   cancelled after it finished keeps the new stream; recreate the old stream again to
-  get it ([#1662](https://github.com/databricks/zerobus-sdk/issues/1662)).
+  get it. An async recreate that starts after the running one's task was cancelled
+  waits for that recreate to end instead of raising
+  ([#1662](https://github.com/databricks/zerobus-sdk/issues/1662)).
 
   Migration: recreate the stream that `recreate_stream()` or `recreate_arrow_stream()`
-  returned instead of the original stream again.
+  returned instead of the original stream again. If the async recreate's task was
+  cancelled, recreate the original stream again to get the new stream.
 
 - Behavior change (no API change): stream creation now raises a non-retryable error
   when `StreamConfigurationOptions` sets `max_inflight_records=0` or

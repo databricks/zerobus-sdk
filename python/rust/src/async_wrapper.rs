@@ -810,3 +810,58 @@ impl Drop for RecreateHandoff {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pyo3::ffi::c_str;
+    use pyo3::types::PyDict;
+
+    use super::*;
+
+    #[test]
+    fn recreate_handoff_finishes_once_with_the_stream_or_on_drop() {
+        Python::initialize();
+        Python::attach(|py| {
+            let locals = PyDict::new(py);
+            py.run(
+                c_str!(
+                    r#"
+class Handoff:
+    def __init__(self):
+        self.calls = []
+    def finish(self, *args):
+        self.calls.append(args)
+finished = Handoff()
+dropped = Handoff()
+stream = object()
+"#
+                ),
+                Some(&locals),
+                Some(&locals),
+            )
+            .unwrap();
+            let get = |name: &str| locals.get_item(name).unwrap().unwrap().unbind();
+            let stream = get("stream");
+
+            RecreateHandoff::new(Some(get("finished"))).finish(py, &stream);
+            drop(RecreateHandoff::new(Some(get("dropped"))));
+            // Without a handoff, neither path calls anything.
+            RecreateHandoff::new(None).finish(py, &stream);
+            drop(RecreateHandoff::new(None));
+
+            let calls: (usize, bool, Vec<usize>) = py
+                .eval(
+                    c_str!(
+                        "(len(finished.calls), finished.calls[0] == (stream,), [len(c) for c in dropped.calls])"
+                    ),
+                    Some(&locals),
+                    Some(&locals),
+                )
+                .unwrap()
+                .extract()
+                .unwrap();
+            // finish(stream) once after the core recreate; finish() once on drop.
+            assert_eq!(calls, (1, true, vec![0]));
+        });
+    }
+}
