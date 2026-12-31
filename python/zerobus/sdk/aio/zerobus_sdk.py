@@ -137,7 +137,7 @@ class ZerobusStream:
 
         Checks the record at the call, as ``ingest_record_offset()`` does: a closed
         or failed stream, or a record over the payload limit, raises here. While
-        ``close()`` runs or waits to run, the call cannot check the stream: it
+        ``close()`` runs or waits to run, the call checks only the size: it
         returns, and the record can be dropped with no error. Then it spawns a
         detached task and discards enqueue errors. ``flush()`` can complete
         before the task allocates an offset, so this is not a safe durability path.

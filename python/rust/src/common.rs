@@ -835,8 +835,9 @@ impl NowaitInput {
 /// detached task, which drops its error. An empty batch does nothing, even on a
 /// closed stream. While `close()` holds or waits for the stream lock, the call
 /// cannot read the stream: it checks only the payload size, and the task checks
-/// the rest after the lock is free. Otherwise the task keeps the read lock taken at the call, so a
-/// `close()` that starts after the call waits for the enqueue.
+/// the rest after the lock is free. Otherwise the task keeps the read lock taken
+/// at the call, so a `close()` that starts after the call waits for the
+/// enqueue.
 pub(crate) fn ingest_nowait(
     runtime: &tokio::runtime::Handle,
     stream: &Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusStream>>,
