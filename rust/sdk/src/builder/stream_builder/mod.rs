@@ -391,7 +391,8 @@ impl<'a> StreamBuilder<'a> {
         self
     }
 
-    /// Set the maximum number of in-flight requests (JSON and Protocol Buffer streams only).
+    /// Set the maximum number of in-flight requests (JSON, Protocol Buffer and Avro streams
+    /// only).
     ///
     /// For a multiplexed stream, this is a mux-wide budget. Each sub-stream
     /// receives `n / stream_count` capacity; any remainder is unused. The
@@ -409,7 +410,7 @@ impl<'a> StreamBuilder<'a> {
     }
 
     /// Set the maximum total encoded record byte size allowed per ingest call
-    /// (JSON and Protocol Buffer streams only).
+    /// (JSON, Protocol Buffer and Avro streams only).
     ///
     /// This is the sum of all record bytes passed to a single ingest call.
     /// Calls exceeding this limit fail fast with
@@ -778,8 +779,8 @@ impl<'a> StreamBuilder<'a> {
 
     #[cfg(feature = "arrow-flight")]
     fn warn_arrow_ignored_options(&self) {
-        // `max_ingest_payload_bytes` only applies to JSON and Protocol Buffer streams; warn if the
-        // user changed it from the default before building an Arrow stream.
+        // `max_ingest_payload_bytes` only applies to JSON, Protocol Buffer and Avro streams; warn
+        // if the user changed it from the default before building an Arrow stream.
         if self.core.max_ingest_payload_bytes
             != crate::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES
         {

@@ -1188,7 +1188,7 @@ var options = StreamConfigurationOptions.Default with
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
-| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
+| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout; must be at least 1 ms (zero or a positive value below 1 ms fails stream creation with a non-retryable `ZerobusException`; a negative value throws `ArgumentOutOfRangeException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout; for `FlushAsync` it also covers the wait for earlier async calls |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
@@ -1543,7 +1543,7 @@ at least 1 ms: zero fails stream creation.
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast |
-| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
+| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout; must be at least 1 ms (zero or a positive value below 1 ms fails stream creation with a non-retryable `ZerobusException`; a negative value throws `ArgumentOutOfRangeException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `ConnectionTimeout` | 30 seconds | Connection timeout |
 | `StreamPausedMaxWaitTime` | `null` | Acknowledgment wait during server rotation; null uses the server grace period, zero skips the wait |

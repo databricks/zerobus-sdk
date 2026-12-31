@@ -81,9 +81,9 @@ public sealed record StreamConfigurationOptions
 
     /// <summary>
     /// Server acknowledgment timeout. <c>null</c> uses the native default of 60 seconds.
-    /// Values are truncated to whole milliseconds. Zero, a positive value below 1 ms and
-    /// negative values are rejected when creating a stream; zero and values below 1 ms fail it
-    /// with a non-retryable <see cref="ZerobusException"/>.
+    /// Values are truncated to whole milliseconds and must be at least 1 ms. Zero or a positive
+    /// value below 1 ms fails stream creation with a non-retryable <see cref="ZerobusException"/>;
+    /// a negative value throws <see cref="System.ArgumentOutOfRangeException"/> before the stream is created.
     /// </summary>
     public TimeSpan? ServerLackOfAckTimeout { get; init; }
 
