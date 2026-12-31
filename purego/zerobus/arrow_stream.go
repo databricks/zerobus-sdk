@@ -86,12 +86,15 @@ func arrowStreamConfig(opts []StreamOption) (stream.Config, arrowproto.Options, 
 // Its public API uses arrow-go v18 Schema and RecordBatch types. Queue batches
 // in a loop, then call Flush. Close releases the stream.
 type ArrowStream struct {
-	core     *arrowproto.FlightCore
-	sdk      *SDK
-	conn     io.Closer
-	connOnce sync.Once
-	connDone chan struct{} // closed when conn.Close returns
-	connErr  error
+	core *arrowproto.FlightCore
+	sdk  *SDK
+	conn io.Closer
+	// closeOnce picks the one caller of CloseContext, Abort or terminate that
+	// owns teardown. closeDone is closed when that owner has finished;
+	// closeErr is its result.
+	closeOnce sync.Once
+	closeDone chan struct{}
+	closeErr  error
 }
 
 // CreateArrowStream opens a Beta OAuth-authenticated Arrow stream. Creation
@@ -155,7 +158,7 @@ func (s *SDK) createArrowStream(ctx context.Context, op, tableName string, provi
 		}
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	st := &ArrowStream{core: core, sdk: s, conn: closer, connDone: make(chan struct{})}
+	st := &ArrowStream{core: core, sdk: s, conn: closer, closeDone: make(chan struct{})}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -234,33 +237,6 @@ func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
 	return batches, wrapErr("GetUnackedBatches", err)
 }
 
-// closeConn closes the dedicated connection once. The first caller closes it.
-// A later caller waits for that close until ctx ends; finished is false when
-// ctx ended first.
-func (s *ArrowStream) closeConn(ctx context.Context) (finished bool, err error) {
-	if s.conn == nil {
-		return true, nil
-	}
-	first := false
-	s.connOnce.Do(func() { first = true })
-	if first {
-		s.connErr = s.conn.Close()
-		close(s.connDone)
-		return true, s.connErr
-	}
-	select {
-	case <-s.connDone:
-		return true, s.connErr
-	case <-ctx.Done():
-		select {
-		case <-s.connDone:
-			return true, s.connErr
-		default:
-			return false, ctx.Err()
-		}
-	}
-}
-
 // Close flushes and closes the stream. It is idempotent.
 func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()) }
 
@@ -271,30 +247,46 @@ func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()
 // calls return the first close result. A CloseContext during another close
 // returns the ctx error if ctx ends before that close finishes.
 func (s *ArrowStream) CloseContext(ctx context.Context) error {
-	coreErr := s.core.CloseContext(ctx)
-	if !s.core.CloseFinished() {
-		return wrapErr("Close", coreErr) // the running close closes the connection
-	}
-	finished, connErr := s.closeConn(ctx)
-	if !finished {
-		return wrapErr("Close", connErr) // the running close closes the connection
-	}
-	s.sdk.forget(s)
-	return wrapErr("Close", errors.Join(coreErr, connErr))
+	return wrapErr("Close", s.shutdown(ctx, func() error { return s.core.CloseContext(ctx) }))
 }
 
 // Abort closes without waiting for durability. Retrieve remaining rows with
 // GetUnackedBatches. It is idempotent and shares its result with Close.
 func (s *ArrowStream) Abort() error {
-	err := s.terminate()
-	s.sdk.forget(s)
-	return wrapErr("Abort", err)
+	return wrapErr("Abort", s.terminate())
 }
 
 func (s *ArrowStream) terminate() error {
-	coreErr := s.core.Terminate()
-	_, connErr := s.closeConn(context.Background())
-	return errors.Join(coreErr, connErr)
+	return s.shutdown(context.Background(), s.core.Terminate)
+}
+
+// shutdown runs teardown once. The first caller owns it: it stops the core
+// with stop, then closes the dedicated connection, so a recovery cannot dial a
+// new connection after the close. Every other caller waits for the owner's
+// result or for its own ctx, and never closes the connection itself.
+func (s *ArrowStream) shutdown(ctx context.Context, stop func() error) error {
+	owner := false
+	s.closeOnce.Do(func() { owner = true })
+	if owner {
+		err := stop()
+		if s.conn != nil {
+			err = errors.Join(err, s.conn.Close())
+		}
+		s.closeErr = err
+		s.sdk.forget(s)
+		close(s.closeDone)
+		return err
+	}
+	select {
+	case <-s.closeDone:
+	case <-ctx.Done():
+		select {
+		case <-s.closeDone:
+		default:
+			return ctx.Err() // the owner is still tearing the stream down
+		}
+	}
+	return s.closeErr
 }
 
 // IsClosed reports whether the stream is closed or has failed terminally.

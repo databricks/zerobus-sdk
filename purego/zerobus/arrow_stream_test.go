@@ -909,17 +909,21 @@ func TestArrowStreamCloseContext(t *testing.T) {
 }
 
 // stallingCloser wraps the real connection closer. Close blocks until release
-// is closed, then closes the real connection and returns err.
+// is closed, then closes the real connection and returns err. coreClosed
+// records whether the stream's core had ended when Close ran.
 type stallingCloser struct {
-	inner   io.Closer
-	err     error
-	closes  atomic.Int32
-	closing chan struct{}
-	release chan struct{}
+	inner      io.Closer
+	stream     *ArrowStream
+	err        error
+	closes     atomic.Int32
+	coreClosed atomic.Bool
+	closing    chan struct{}
+	release    chan struct{}
 }
 
 func (c *stallingCloser) Close() error {
 	if c.closes.Add(1) == 1 {
+		c.coreClosed.Store(c.stream.IsClosed())
 		close(c.closing)
 	}
 	<-c.release
@@ -947,7 +951,7 @@ func TestArrowStreamConcurrentCloseContextStopsAtCtx(t *testing.T) {
 			if st.conn == nil {
 				t.Fatal("stream has no dedicated connection")
 			}
-			conn := &stallingCloser{inner: st.conn, err: tc.closeErr, closing: make(chan struct{}), release: make(chan struct{})}
+			conn := &stallingCloser{inner: st.conn, stream: st, err: tc.closeErr, closing: make(chan struct{}), release: make(chan struct{})}
 			st.conn = conn
 			var releaseOnce sync.Once
 			release := func() { releaseOnce.Do(func() { close(conn.release) }) }
@@ -996,6 +1000,9 @@ func TestArrowStreamConcurrentCloseContextStopsAtCtx(t *testing.T) {
 			if n := conn.closes.Load(); n != 1 {
 				t.Fatalf("connection closes = %d, want 1", n)
 			}
+			if !conn.coreClosed.Load() {
+				t.Fatal("connection closed before the core ended")
+			}
 			if n := sdk.OpenStreamCount(); n != 0 {
 				t.Fatalf("open streams after close = %d, want 0", n)
 			}
@@ -1003,6 +1010,69 @@ func TestArrowStreamConcurrentCloseContextStopsAtCtx(t *testing.T) {
 				t.Fatalf("close after the first close = %v, want %v", err, tc.closeErr)
 			}
 		})
+	}
+}
+
+// SDK.Close during a Close that flushes a batch leaves the stream to that
+// close and returns its result. The connection closes once, after the core
+// ended, so a recovery cannot dial a connection that nobody closes.
+func TestArrowStreamSDKCloseDuringFlushingClose(t *testing.T) {
+	sdk, fake, schema := publicArrowSetup(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, WithWaitForReady(), WithFlushTimeout(300*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &stallingCloser{inner: st.conn, stream: st, closing: make(chan struct{}), release: make(chan struct{})}
+	close(conn.release)
+	st.conn = conn
+	batch := publicArrowBatch(t, schema)
+	defer batch.Release()
+	if _, err := st.IngestBatchOffset(batch); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fake.received:
+	case <-time.After(10 * time.Second):
+		t.Fatal("batch not received")
+	}
+	first := make(chan error, 1)
+	go func() { first <- st.Close() }()
+	// Wait until the close owns the stream: a later ingest is rejected.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, err := st.IngestBatchOffset(batch); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("close did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	sdkDone := make(chan error, 1)
+	go func() { sdkDone <- sdk.Close() }()
+	for sdk.OpenStreamCount() != 0 {
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-conn.closing:
+		if !conn.coreClosed.Load() {
+			t.Fatal("SDK.Close closed the connection under the flushing close")
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("close = %v, want the flush timeout", err)
+	}
+	// SDK.Close reports the result of the close that owns the teardown.
+	if err := <-sdkDone; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("SDK.Close = %v, want the flush timeout", err)
+	}
+	if n := conn.closes.Load(); n != 1 {
+		t.Fatalf("connection closes = %d, want 1", n)
+	}
+	if !conn.coreClosed.Load() {
+		t.Fatal("connection closed before the core ended")
 	}
 }
 
