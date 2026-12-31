@@ -2683,41 +2683,44 @@ func TestCoreStreamPauseDrainFailureResendsOnlyUnacked(t *testing.T) {
 // An ack read in the drain while its Send is still active is kept until that
 // Send completes, also when the server ends the stream first.
 func TestCoreStreamPauseDrainKeepsAckForSlowSend(t *testing.T) {
-	first, second := newControlledSendRPC(), newFakeRPC()
-	fo := pauseDrainStreams(first, second)
-	cfg := testConfig()
-	cfg.DrainTimeout = 2 * time.Second
-	cfg.StreamPausedMaxWait = durationPtr(0)
-	cs := newCoreForTest(testParams(), cfg, fo, nil)
-	t.Cleanup(func() { cs.Close() })
+	synctest.Test(t, func(t *testing.T) {
+		first, second := newControlledSendRPC(), newFakeRPC()
+		fo := pauseDrainStreams(first, second)
+		cfg := testConfig()
+		cfg.DrainTimeout = 2 * time.Second
+		cfg.StreamPausedMaxWait = durationPtr(0)
+		cs := newCoreForTest(testParams(), cfg, fo, nil)
+		t.Cleanup(func() { cs.Close() })
 
-	offset, err := cs.Ingest(context.Background(), []byte(`{"n":0}`))
-	if err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
-	select {
-	case <-first.started:
-	case <-time.After(time.Second):
-		t.Fatal("Send did not start")
-	}
-	first.closeSignalWithDuration(0)
-	first.ack(offset)
-	first.endRecv()
-	select {
-	case <-first.eofRead:
-	case <-time.After(time.Second):
-		t.Fatal("EOF was not read")
-	}
-	// Let the drain take the ack and EOF before the Send completes.
-	time.Sleep(20 * time.Millisecond)
-	first.result <- nil
+		offset, err := cs.Ingest(context.Background(), []byte(`{"n":0}`))
+		if err != nil {
+			t.Fatalf("Ingest: %v", err)
+		}
+		select {
+		case <-first.started:
+		case <-time.After(time.Second):
+			t.Fatal("Send did not start")
+		}
+		first.closeSignalWithDuration(0)
+		first.ack(offset)
+		first.endRecv()
+		select {
+		case <-first.eofRead:
+		case <-time.After(time.Second):
+			t.Fatal("EOF was not read")
+		}
+		// Wait until the drain has taken the ack and EOF and blocks on the
+		// active Send, then complete the Send.
+		synctest.Wait()
+		first.result <- nil
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := cs.WaitForOffset(ctx, offset); err != nil {
-		t.Fatalf("ack held for the active Send was not applied: %v", err)
-	}
-	expectFirstAfterReopen(t, cs, fo, second, "")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := cs.WaitForOffset(ctx, offset); err != nil {
+			t.Fatalf("ack held for the active Send was not applied: %v", err)
+		}
+		expectFirstAfterReopen(t, cs, fo, second, "")
+	})
 }
 
 // StreamPausedMaxWait is an upper bound — min(cap, server duration) — so a pause
