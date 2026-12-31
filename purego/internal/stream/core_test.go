@@ -2727,6 +2727,39 @@ func TestCoreStreamPauseDrainKeepsTerminalStatus(t *testing.T) {
 	}
 }
 
+// The drain status also wins when a failed Send ends the connection first:
+// Send returns io.EOF, then the server sends its close signal and ends with a
+// definitive status. The stream fails with that status and does not reopen.
+func TestCoreStreamPauseDrainStatusAfterSendFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := newControlledSendRPC(), newFakeRPC()
+		fo := &controlledThenPlainOpener{first: first, second: second}
+		cfg := testConfig()
+		cfg.DrainTimeout = 2 * time.Second
+		cfg.StreamPausedMaxWait = durationPtr(0)
+		cs := newCoreForTest(testParams(), cfg, fo, nil)
+		t.Cleanup(func() { cs.Close() })
+
+		offset, err := cs.Ingest(context.Background(), []byte(`{"n":0}`))
+		if err != nil {
+			t.Fatalf("Ingest: %v", err)
+		}
+		<-first.started
+		first.result <- io.EOF
+		synctest.Wait()
+		first.endErr = status.Error(codes.InvalidArgument, "record rejected")
+		first.closeSignalWithDuration(0)
+		first.endRecv()
+
+		if err := cs.WaitForOffset(context.Background(), offset); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("WaitForOffset = %v, want InvalidArgument", err)
+		}
+		if n := fo.openCount(); n != 1 {
+			t.Fatalf("opens = %d, want 1", n)
+		}
+	})
+}
+
 // An ack read in the drain while its Send is still active is kept until that
 // Send completes, also when the server ends the stream first.
 func TestCoreStreamPauseDrainKeepsAckForSlowSend(t *testing.T) {

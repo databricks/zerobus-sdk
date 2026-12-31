@@ -1057,8 +1057,9 @@ waitLoop:
 
 	cancelSender()
 	var ps pauseSignal
+	closing := lifecycleCtx.Err() != nil
 	switch {
-	case lifecycleCtx.Err() != nil:
+	case closing:
 		cs.gracefulTeardown(
 			stream, senderExited, senderExitCh, receiverDone,
 		)
@@ -1082,14 +1083,6 @@ waitLoop:
 		cs.gracefulTeardown(
 			stream, senderExited, senderExitCh, receiverDone,
 		)
-		// A definitive rejection the server sent after the close signal ends
-		// the stream instead of the rotation, so recovery does not resend
-		// records the server rejects every time.
-		select {
-		case drainErr := <-drainErrCh:
-			cause = drainErr
-		default:
-		}
 	default:
 		// A multi-frame Send can fail after earlier frames were accepted. Keep
 		// Recv alive briefly so a server ACK that follows the Send error can
@@ -1170,6 +1163,18 @@ waitLoop:
 			default:
 			}
 		}
+	}
+	// Every branch above has joined the receiver. A definitive status the
+	// pause drain read after the close signal ends the stream instead of a
+	// rotation or a retry, so recovery does not resend records the server
+	// rejects every time. During Close, only an auth rejection wins, so the
+	// supervisor still invalidates credentials.
+	select {
+	case drainErr := <-drainErrCh:
+		if !closing || transport.IsAuthRejection(drainErr) {
+			cause = drainErr
+		}
+	default:
 	}
 	resetRecoveryBudget = cs.wm.current() > startAck ||
 		cs.durableProgress.Load() > startDurableProgress ||

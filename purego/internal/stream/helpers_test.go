@@ -30,6 +30,9 @@ type fakeRPC struct {
 	recvs     chan *zerobuspb.EphemeralStreamResponse
 	closeOnce sync.Once
 	closed    atomic.Bool
+	// endErr, when set before recvs closes, is what Recv returns instead of
+	// io.EOF.
+	endErr error
 }
 
 func newFakeRPC() *fakeRPC {
@@ -55,6 +58,9 @@ func (f *fakeRPC) Send(req *zerobuspb.EphemeralStreamRequest) error {
 func (f *fakeRPC) Recv() (*zerobuspb.EphemeralStreamResponse, error) {
 	resp, ok := <-f.recvs
 	if !ok {
+		if f.endErr != nil {
+			return nil, f.endErr
+		}
 		return nil, io.EOF
 	}
 	return resp, nil
