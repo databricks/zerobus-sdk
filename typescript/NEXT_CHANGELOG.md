@@ -54,8 +54,8 @@
   the moment `close()` is called. Before, it was `false` while `close()` or any other
   call on the stream ran. From that moment, `ingestBatch()`, `flush()` and
   `waitForOffset()` reject with "Arrow stream has been closed". `recreateArrowStream()`
-  now rejects the same way once `close()` was called; before, a recreate that ran
-  before `close()` released the stream could replay its batches into a new stream.
+  now rejects the same way once `close()` was called; before, a recreate called after
+  `close()` could take the stream before `close()` did and replay its batches.
   `isClosed` is now also `true`
   for a stream that failed for good, when no other call on the stream runs
   ([#1635](https://github.com/databricks/zerobus-sdk/issues/1635)).
