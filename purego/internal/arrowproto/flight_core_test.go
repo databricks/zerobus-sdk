@@ -459,6 +459,110 @@ func TestFlightCoreFailureRecoveryAndTerminalStatus(t *testing.T) {
 	}
 }
 
+// TestFlightCoreSparseUnionSnapshotCanBeReingested sends a sparse union in
+// several Flight chunks, acknowledges the first one and fails the stream. The
+// snapshot is the Slice suffix; it must re-ingest and replay those rows.
+func TestFlightCoreSparseUnionSnapshotCanBeReingested(t *testing.T) {
+	const rows = 600
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	for row := range rows {
+		builder.Append(int32(row * 10))
+	}
+	child := builder.NewArray()
+	builder.Release()
+	defer child.Release()
+	unionType := arrow.SparseUnionOf(
+		[]arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}},
+		[]arrow.UnionTypeCode{0},
+	)
+	// Spare capacity keeps this test off the arrow-go type-codes overread
+	// that the separate sparse-union padding fix covers.
+	typeIDs := memory.NewBufferBytes(make([]byte, rows, rows+64))
+	defer typeIDs.Release()
+	column := array.NewSparseUnion(unionType, rows, []arrow.Array{child}, typeIDs, 0)
+	defer column.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "union", Type: unionType}}, nil)
+	batch := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+	defer batch.Release()
+
+	ctx, first, fake := coreFlightSetupSchema(t, coreConfig(), false, schema)
+	first.protocol.flightTarget = 1024
+	connection := coreConnection(t, ctx, fake)
+	if _, err := first.IngestRecordBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	initial := coreEvent(t, ctx, connection)
+	if initial.err != nil {
+		t.Fatal(initial.err)
+	}
+	firstReader := readFlightFrames(t, first.protocol, []*flight.FlightData{initial.frame})
+	if !firstReader.Next() {
+		t.Fatalf("read first frame: %v", firstReader.Err())
+	}
+	acked := firstReader.RecordBatch().NumRows()
+	firstReader.Release()
+	if acked == 0 || acked >= rows {
+		t.Fatalf("first frame rows = %d, want a prefix shorter than %d", acked, rows)
+	}
+	// The fake drops the ack of a command that also carries an error, so the
+	// ack goes first. The stream reads it before the status.
+	coreAck(connection, 0, int(acked))
+	connection.commands <- coreFlightCommand{err: status.Error(codes.PermissionDenied, "stop after first frame")}
+	if err := first.Flush(ctx); err == nil {
+		t.Fatal("Flush succeeded after a terminal failure")
+	}
+	_ = first.Terminate()
+	snapshot, err := first.GetUnackedBatches()
+	if err != nil || len(snapshot) != 1 {
+		t.Fatalf("snapshot count = %d, error = %v", len(snapshot), err)
+	}
+	again, err := first.GetUnackedBatches()
+	if err != nil || len(again) != 1 {
+		t.Fatalf("second snapshot count = %d, error = %v", len(again), err)
+	}
+	snapshot[0][0] ^= 0xff
+	if bytes.Equal(snapshot[0], again[0]) {
+		t.Fatal("snapshots share their bytes")
+	}
+
+	want := array.NewSlice(column, acked, rows)
+	defer want.Release()
+	replayCtx, replay, replayFake := coreFlightSetupSchema(t, coreConfig(), false, schema)
+	replay.protocol.flightTarget = 1024
+	replayConnection := coreConnection(t, replayCtx, replayFake)
+	if _, err := replay.IngestIPC(replayCtx, again[0]); err != nil {
+		t.Fatal(err)
+	}
+	var replayed int64
+	for offset := 0; replayed < int64(want.Len()); offset++ {
+		event := coreEvent(t, replayCtx, replayConnection)
+		if event.err != nil {
+			t.Fatal(event.err)
+		}
+		reader := readFlightFrames(t, replay.protocol, []*flight.FlightData{event.frame})
+		if !reader.Next() {
+			t.Fatalf("read replayed frame %d: %v", offset, reader.Err())
+		}
+		got := reader.RecordBatch().Column(0)
+		end := replayed + int64(got.Len())
+		if end > int64(want.Len()) {
+			t.Fatalf("replayed %d rows, want %d", end, want.Len())
+		}
+		part := array.NewSlice(want, replayed, end)
+		equal := array.Equal(part, got)
+		part.Release()
+		reader.Release()
+		if !equal {
+			t.Fatalf("replayed rows %d:%d differ from the unacknowledged suffix", replayed, end)
+		}
+		replayed = end
+		coreAck(replayConnection, offset, int(replayed))
+	}
+	if err := replay.Flush(replayCtx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFlightCoreReplaysUnackedRowsAfterMidPayloadFailure(t *testing.T) {
 	cfg := coreConfig()
 	cfg.MaxPayloadBytes = 1 << 20

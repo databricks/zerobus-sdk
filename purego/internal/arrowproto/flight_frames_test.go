@@ -3,8 +3,10 @@ package arrowproto
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -93,6 +95,208 @@ func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
 	}, &chunkSearch{})
 	if err == nil || err.Error() != "arrow protocol: no rows remain for Flight chunk" {
 		t.Fatalf("empty chunk error = %v", err)
+	}
+}
+
+func TestFlightPlanningUsesInputBatch(t *testing.T) {
+	values := make([]int32, 3002)
+	for i := range values {
+		values[i] = int32(i*97 + 3)
+	}
+	parent := idBatch(t, memory.DefaultAllocator, idSchema(nil), values)
+	defer parent.Release()
+	batch := parent.NewSlice(1, 3001)
+	defer batch.Release()
+
+	for _, compression := range []Compression{CompressionNone, CompressionLZ4, CompressionZstd} {
+		t.Run(fmt.Sprint(compression), func(t *testing.T) {
+			p, err := New(batch.Schema(), Options{Compression: compression})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.flightTarget = 1024
+			p.maxPayloadBytes = 4096
+			serialized, err := p.serialize(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantMax, err := p.planChunks(batch, len(serialized))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Planning needs the IPC length, not a second decode of its contents.
+			chunks, maxBytes, err := p.planCanonicalChunks(make([]byte, len(serialized)), batch)
+			if err != nil || !reflect.DeepEqual(chunks, want) || maxBytes != wantMax {
+				t.Fatalf("plan = %v, %d, %v; want %v, %d", chunks, maxBytes, err, want, wantMax)
+			}
+			payload, err := p.EncodeRecordBatch(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames, _, err := p.EncodeFlightData(payload, 0)
+			if err != nil || len(frames) != len(want) || len(frames) < 2 {
+				t.Fatalf("frames = %d, want %d; err = %v", len(frames), len(want), err)
+			}
+			for _, frame := range frames {
+				if size := proto.Size(frame); size > payload.maxWireBytes || size > p.maxPayloadBytes {
+					t.Fatalf("frame size %d exceeds bound %d or limit %d", size, payload.maxWireBytes, p.maxPayloadBytes)
+				}
+			}
+			reader := readFlightFrames(t, p, frames)
+			row := 1
+			for reader.Next() {
+				column := reader.RecordBatch().Column(0).(*array.Int32)
+				for i := 0; i < column.Len(); i++ {
+					if column.Value(i) != values[row] {
+						t.Fatalf("row %d = %d, want %d", row, column.Value(i), values[row])
+					}
+					row++
+				}
+			}
+			if err := reader.Err(); err != nil || row != 3001 {
+				t.Fatalf("decoded %d rows, err = %v", row-1, err)
+			}
+		})
+	}
+}
+
+// TestFlightPlanMatchesSentFrames plans on a batch with a non-zero offset,
+// while the send path slices a fresh decode at offset 0. The offsets are not
+// multiples of 8, so the bitmaps are shifted. Each sent record frame must hold
+// its planned rows and fit the planned wire size.
+func TestFlightPlanMatchesSentFrames(t *testing.T) {
+	const rows = 2000
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "text", Type: arrow.BinaryTypes.String, Nullable: true},
+	}, nil)
+	ids := array.NewInt32Builder(memory.DefaultAllocator)
+	defer ids.Release()
+	texts := array.NewStringBuilder(memory.DefaultAllocator)
+	defer texts.Release()
+	random := rand.New(rand.NewPCG(1, 2))
+	for row := range rows {
+		if random.IntN(3) == 0 {
+			ids.AppendNull()
+		} else {
+			ids.Append(int32(row))
+		}
+		if random.IntN(4) == 0 {
+			texts.AppendNull()
+		} else {
+			texts.Append(strings.Repeat("x", random.IntN(40)))
+		}
+	}
+	idColumn := ids.NewArray()
+	defer idColumn.Release()
+	textColumn := texts.NewArray()
+	defer textColumn.Release()
+	whole := array.NewRecordBatch(schema, []arrow.Array{idColumn, textColumn}, rows)
+	defer whole.Release()
+	sliced := whole.NewSlice(3, rows)
+	defer sliced.Release()
+
+	for _, compression := range []Compression{CompressionNone, CompressionLZ4, CompressionZstd} {
+		t.Run(fmt.Sprintf("compression %d", compression), func(t *testing.T) {
+			protocol := newProtocol(t, schema, Options{Compression: compression})
+			protocol.flightTarget = 2048
+			payload, err := protocol.EncodeRecordBatch(sliced)
+			if err != nil {
+				t.Fatalf("EncodeRecordBatch: %v", err)
+			}
+			suffix, err := protocol.Slice(payload, 5)
+			if err != nil {
+				t.Fatalf("Slice: %v", err)
+			}
+			for name, sent := range map[string]*Payload{"sliced batch": payload, "Slice suffix": suffix} {
+				if len(sent.chunkRows) < 2 {
+					t.Fatalf("%s: chunks = %d, want at least 2", name, len(sent.chunkRows))
+				}
+				frames, _, err := protocol.EncodeFlightData(sent, 0)
+				if err != nil {
+					t.Fatalf("%s: EncodeFlightData: %v", name, err)
+				}
+				if len(frames) != len(sent.chunkRows) {
+					t.Fatalf("%s: frames = %d, want %d", name, len(frames), len(sent.chunkRows))
+				}
+				readerFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
+				reader, err := flight.NewRecordReader(&flightFrameReader{frames: readerFrames})
+				if err != nil {
+					t.Fatalf("%s: NewRecordReader: %v", name, err)
+				}
+				for index, frame := range frames {
+					if size := proto.Size(frame); size > sent.maxWireBytes {
+						t.Fatalf("%s: frame %d size = %d, above planned %d", name, index, size, sent.maxWireBytes)
+					}
+					if !reader.Next() {
+						t.Fatalf("%s: frame %d did not decode: %v", name, index, reader.Err())
+					}
+					if got := reader.RecordBatch().NumRows(); got != sent.chunkRows[index] {
+						t.Fatalf("%s: frame %d rows = %d, want %d", name, index, got, sent.chunkRows[index])
+					}
+				}
+				reader.Release()
+			}
+		})
+	}
+}
+
+// TestFlightListViewPlansOnDecodedBatch passes a batch that differs from the
+// IPC bytes: a list view plan must come from the decoded bytes, the batch that
+// is sent. At offset 0 the IPC writer sends a list view's whole child, so a
+// plan from a sliced input could understate the sent frames. arrow-go v18.7.0
+// cannot write a list view at a non-zero offset, so the sent frames cannot
+// be compared here.
+func TestFlightListViewPlansOnDecodedBatch(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "bytes", Type: arrow.ListViewOf(arrow.PrimitiveTypes.Uint8), Nullable: true},
+	}, nil)
+	listView := func(rows int) arrow.RecordBatch {
+		builder := array.NewListViewBuilder(memory.DefaultAllocator, arrow.PrimitiveTypes.Uint8)
+		defer builder.Release()
+		values := builder.ValueBuilder().(*array.Uint8Builder)
+		for row := range rows {
+			builder.AppendWithSize(true, 1)
+			values.Append(uint8(row))
+		}
+		column := builder.NewArray()
+		defer column.Release()
+		batch := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
+		t.Cleanup(batch.Release)
+		return batch
+	}
+	protocol := newProtocol(t, schema, Options{})
+	sent := listView(3)
+	data, err := protocol.serialize(sent)
+	if err != nil {
+		t.Fatalf("serialize: %v", err)
+	}
+	// Skip the one-chunk shortcut; the whole batch still fits one chunk.
+	protocol.flightTarget = len(data) + 1023
+	chunkRows, _, err := protocol.planCanonicalChunks(data, listView(5))
+	if err != nil {
+		t.Fatalf("planCanonicalChunks: %v", err)
+	}
+	if !reflect.DeepEqual(chunkRows, []int64{3}) {
+		t.Fatalf("chunk rows = %v, want [3] from the decoded batch", chunkRows)
+	}
+}
+
+// TestFlightPlanningChecksReaderWhenMetadataMayExceedLimit proves that the
+// decode branch runs: the zeroed input is not valid IPC, so only a decode can
+// return the error. The plan alone measures the batch and would succeed.
+func TestFlightPlanningChecksReaderWhenMetadataMayExceedLimit(t *testing.T) {
+	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1})
+	defer batch.Release()
+	p, err := New(batch.Schema(), Options{MaxBufferedPayloadBytes: 2 * canonicalMetadataLimitBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.flightTarget = 1024
+	// The metadata limit can apply even when the configured body limit does not.
+	_, _, err = p.planCanonicalChunks(make([]byte, canonicalMetadataLimitBytes+1), batch)
+	if err == nil {
+		t.Fatal("planning skipped the IPC reader limit check")
 	}
 }
 

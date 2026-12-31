@@ -3,6 +3,7 @@ package arrowproto
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -16,6 +17,11 @@ import (
 
 // TargetFlightDataBytes is the Arrow Flight encoder's approximate split target.
 const TargetFlightDataBytes = 2 * 1024 * 1024
+
+// canonicalMetadataLimitBytes bounds the metadata of each IPC message that
+// decodeCanonicalIPC reads. Flight planning decodes a payload only when it is
+// larger than this or the body limit, because a smaller one cannot exceed them.
+const canonicalMetadataLimitBytes = 64 * 1024 * 1024
 
 // FlightBatchMetadata rides on record-batch FlightData frames. The server assigns
 // physical offsets only to record-batch frames, not to dictionary frames.
@@ -272,22 +278,56 @@ type chunkSearch struct {
 	hard      int
 }
 
-func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, error) {
-	if len(data) == 0 || rows <= 0 {
+// planCanonicalChunks splits batch into Flight chunks. batch must be the batch
+// that data encodes, after dictionary hydration. data is decoded to check the
+// IPC reader limits, and for a list view schema the plan is measured on it.
+func (p *Protocol) planCanonicalChunks(data []byte, batch arrow.RecordBatch) ([]int64, int, error) {
+	if len(data) == 0 || batch == nil || batch.NumRows() <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
 	}
-	if len(data) <= p.flightTarget-1024 {
-		if !p.hasViewColumns {
-			// IPC includes the schema and framing; allow extra Flight protobuf metadata.
-			return []int64{rows}, len(data) + 128, nil
+	if len(data) <= p.flightTarget-1024 && !p.hasViewColumns {
+		// IPC includes the schema and framing; allow extra Flight protobuf metadata.
+		return []int64{batch.NumRows()}, len(data) + 128, nil
+	}
+	// Stream length alone cannot prove whether a message exceeds a reader limit.
+	// A list view must be planned on the batch that is sent: at offset 0 the IPC
+	// writer sends a list view's whole child, so the first chunk of the offset-0
+	// decode can be much larger than the same rows of a sliced input.
+	if int64(len(data)) > p.maxBodyBytes || len(data) > canonicalMetadataLimitBytes ||
+		p.hasListView {
+		decoded, err := p.decodeCanonicalIPC(data)
+		if err != nil {
+			return nil, 0, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
+		}
+		defer decoded.Release()
+		if p.hasListView {
+			batch = decoded
 		}
 	}
-	batch, err := p.decodeCanonicalIPC(data)
-	if err != nil {
-		return nil, 0, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
-	}
-	defer batch.Release()
 	return p.planChunks(batch, len(data))
+}
+
+// schemaHasListView reports whether any field, at any depth, is a list view.
+func schemaHasListView(schema *arrow.Schema) bool {
+	return slices.ContainsFunc(schema.Fields(), func(field arrow.Field) bool {
+		return typeHasListView(field.Type)
+	})
+}
+
+func typeHasListView(typ arrow.DataType) bool {
+	switch typ := typ.(type) {
+	case *arrow.ListViewType, *arrow.LargeListViewType:
+		return true
+	case *arrow.DictionaryType:
+		return typeHasListView(typ.ValueType)
+	case arrow.ExtensionType:
+		return typeHasListView(typ.StorageType())
+	case arrow.NestedType:
+		return slices.ContainsFunc(typ.Fields(), func(field arrow.Field) bool {
+			return typeHasListView(field.Type)
+		})
+	}
+	return false
 }
 
 func (p *Protocol) planChunks(

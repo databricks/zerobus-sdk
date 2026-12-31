@@ -131,6 +131,8 @@ type Protocol struct {
 	maxPayloadBytes    int
 	// hasViewColumns is set once from the wire schema in New.
 	hasViewColumns bool
+	// hasListView is set once from the wire schema in New.
+	hasListView bool
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -168,6 +170,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		flightTarget:      TargetFlightDataBytes,
 		maxPayloadBytes:   stream.DefaultMaxPayloadBytes,
 		hasViewColumns:    schemaHasViewColumns(wireSchema),
+		hasListView:       schemaHasListView(wireSchema),
 	}
 	frame, err := p.makeSchemaFrame()
 	if err != nil {
@@ -210,7 +213,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: serialize RecordBatch: %w", err)
 	}
-	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, batch)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -253,7 +256,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 			err,
 		))
 	}
-	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, batch)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -408,7 +411,7 @@ func (p *Protocol) Slice(payload *Payload, acknowledgedPrefix uint64) (*Payload,
 		copy(exact, serialized)
 		serialized = exact
 	}
-	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, suffix.NumRows())
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, suffix)
 	if err != nil {
 		return nil, err
 	}
@@ -966,9 +969,12 @@ func (p *Protocol) decodeIPCWithValidation(
 
 	source := bytes.NewReader(data)
 	// In arrow-go v18.7.0, NewReader does not pass size limits to its message
-	// reader. Construct it separately so the configured body limit is enforced.
+	// reader. Construct it separately so the configured body limit and the
+	// metadata limit that Flight planning relies on are enforced.
 	messages := ipc.NewMessageReader(source,
-		ipc.WithAllocator(p.allocator), ipc.WithBodySizeLimit(p.maxBodyBytes))
+		ipc.WithAllocator(p.allocator),
+		ipc.WithBodySizeLimit(p.maxBodyBytes),
+		ipc.WithMetadataSizeLimit(canonicalMetadataLimitBytes))
 	reader, err := ipc.NewReaderFromMessageReader(messages, ipc.WithAllocator(p.allocator))
 	if err != nil {
 		messages.Release()
