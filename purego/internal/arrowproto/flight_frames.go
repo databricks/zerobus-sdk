@@ -17,6 +17,9 @@ import (
 // TargetFlightDataBytes is the Arrow Flight encoder's approximate split target.
 const TargetFlightDataBytes = 2 * 1024 * 1024
 
+// The IPC reader's default metadata limit in arrow-go v18.7.0.
+const canonicalMetadataLimitBytes = 64 * 1024 * 1024
+
 // FlightBatchMetadata rides on record-batch FlightData frames. The server assigns
 // physical offsets only to record-batch frames, not to dictionary frames.
 type FlightBatchMetadata struct {
@@ -280,8 +283,8 @@ func (p *Protocol) planCanonicalChunks(data []byte, batch arrow.RecordBatch) ([]
 		// IPC includes the schema and framing; allow extra Flight protobuf metadata.
 		return []int64{batch.NumRows()}, len(data) + 128, nil
 	}
-	// The stream length includes framing, so it cannot prove a body is oversized.
-	if int64(len(data)) > p.maxBodyBytes {
+	// Stream length alone cannot prove whether a message exceeds a reader limit.
+	if int64(len(data)) > p.maxBodyBytes || len(data) > canonicalMetadataLimitBytes {
 		decoded, err := p.decodeCanonicalIPC(data)
 		if err != nil {
 			return nil, 0, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)

@@ -160,6 +160,21 @@ func TestFlightPlanningUsesInputBatch(t *testing.T) {
 	}
 }
 
+func TestFlightPlanningChecksLargeCanonicalMetadata(t *testing.T) {
+	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1})
+	defer batch.Release()
+	p, err := New(batch.Schema(), Options{MaxBufferedPayloadBytes: 2 * canonicalMetadataLimitBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.flightTarget = 1024
+	// The metadata limit can apply even when the configured body limit does not.
+	_, _, err = p.planCanonicalChunks(make([]byte, canonicalMetadataLimitBytes+1), batch)
+	if err == nil {
+		t.Fatal("planning skipped the IPC reader limit check")
+	}
+}
+
 func TestFlightInitialChunkUsesCanonicalBatchSize(t *testing.T) {
 	for _, tc := range []struct{ batch, schema, want int }{
 		{64 << 20, 1 << 20, 1_562}, {1 << 20, 3 << 20, 50_000},
