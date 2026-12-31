@@ -30,6 +30,9 @@ type fakeRPC struct {
 	recvs     chan *zerobuspb.EphemeralStreamResponse
 	closeOnce sync.Once
 	closed    atomic.Bool
+	// endErr, when set before recvs closes, is what Recv returns instead of
+	// io.EOF.
+	endErr error
 }
 
 func newFakeRPC() *fakeRPC {
@@ -55,6 +58,9 @@ func (f *fakeRPC) Send(req *zerobuspb.EphemeralStreamRequest) error {
 func (f *fakeRPC) Recv() (*zerobuspb.EphemeralStreamResponse, error) {
 	resp, ok := <-f.recvs
 	if !ok {
+		if f.endErr != nil {
+			return nil, f.endErr
+		}
 		return nil, io.EOF
 	}
 	return resp, nil
@@ -65,6 +71,12 @@ func (f *fakeRPC) Recv() (*zerobuspb.EphemeralStreamResponse, error) {
 func (f *fakeRPC) CloseSend() error {
 	f.close()
 	return nil
+}
+
+// endRecv makes Recv return io.EOF while Send still succeeds, as when the
+// server ends its responses before the client's last Send returns.
+func (f *fakeRPC) endRecv() {
+	f.closeOnce.Do(func() { close(f.recvs) })
 }
 
 // close closes the recvs channel, causing any blocking Recv call to return
@@ -94,7 +106,9 @@ type controlledSendRPC struct {
 	aborted       chan struct{}
 	pauseRead     chan struct{}
 	closeSent     chan struct{}
+	eofRead       chan struct{} // closed when Recv returns io.EOF
 	startOnce     sync.Once
+	eofOnce       sync.Once
 	abortOnce     sync.Once
 	closeSendOnce sync.Once
 }
@@ -107,6 +121,7 @@ func newControlledSendRPC() *controlledSendRPC {
 		aborted:   make(chan struct{}),
 		pauseRead: make(chan struct{}, 1),
 		closeSent: make(chan struct{}),
+		eofRead:   make(chan struct{}),
 	}
 }
 
@@ -131,6 +146,9 @@ func (f *controlledSendRPC) Send(req *zerobuspb.EphemeralStreamRequest) error {
 
 func (f *controlledSendRPC) Recv() (*zerobuspb.EphemeralStreamResponse, error) {
 	resp, err := f.fakeRPC.Recv()
+	if err == io.EOF {
+		f.eofOnce.Do(func() { close(f.eofRead) })
+	}
 	if resp != nil && resp.GetCloseStreamSignal() != nil {
 		select {
 		case f.pauseRead <- struct{}{}:
@@ -396,6 +414,8 @@ type gracefulFakeRPC struct {
 	abortOnce sync.Once
 	endOnce   sync.Once
 	ended     atomic.Bool
+	// endErr, when set before serverEnd, is what Recv returns instead of io.EOF.
+	endErr error
 }
 
 func newGracefulFakeRPC() *gracefulFakeRPC {
@@ -416,6 +436,9 @@ func (f *gracefulFakeRPC) Recv() (*zerobuspb.EphemeralStreamResponse, error) {
 	select {
 	case resp, ok := <-f.recvs:
 		if !ok {
+			if f.endErr != nil {
+				return nil, f.endErr
+			}
 			return nil, io.EOF
 		}
 		return resp, nil
@@ -456,6 +479,72 @@ func (f *gracefulFakeRPC) ack(offset int64) {
 				DurabilityAckUpToOffset: proto.Int64(offset),
 			},
 		},
+	}
+}
+
+// closeSignalWithDuration sends a CloseStreamSignal with the given pause.
+func (f *gracefulFakeRPC) closeSignalWithDuration(d time.Duration) {
+	f.recvs <- &zerobuspb.EphemeralStreamResponse{
+		Payload: &zerobuspb.EphemeralStreamResponse_CloseStreamSignal{
+			CloseStreamSignal: &zerobuspb.CloseStreamSignal{
+				Duration: durationpb.New(d),
+			},
+		},
+	}
+}
+
+// ackWithoutOffset sends an ack response with no offset, which the ack model
+// classifies as malformed.
+func (f *gracefulFakeRPC) ackWithoutOffset() {
+	f.recvs <- &zerobuspb.EphemeralStreamResponse{
+		Payload: &zerobuspb.EphemeralStreamResponse_IngestRecordResponse{
+			IngestRecordResponse: &zerobuspb.IngestRecordResponse{},
+		},
+	}
+}
+
+// pauseDrainStreams opens first, then second, for a rotation test.
+func pauseDrainStreams(first, second transport.FakeStreamRPC) *streamSequenceOpener {
+	return &streamSequenceOpener{streams: []wireStream[encodedMsg, ephemeralResp]{
+		transport.NewFakeStreamForTesting(first),
+		transport.NewFakeStreamForTesting(second),
+	}}
+}
+
+// ingestSent queues one JSON record and waits until sends has it.
+func ingestSent(t *testing.T, cs *testStream, sends chan *zerobuspb.EphemeralStreamRequest, record string) int64 {
+	t.Helper()
+	offset, err := cs.Ingest(context.Background(), []byte(record))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	select {
+	case <-sends:
+	case <-time.After(time.Second):
+		t.Fatalf("record %s was not sent", record)
+	}
+	return offset
+}
+
+// expectFirstAfterReopen ingests a sentinel once the stream has reopened, and
+// checks that want is the first record the second stream gets: records before
+// it were not sent again.
+func expectFirstAfterReopen(t *testing.T, cs *testStream, fo *streamSequenceOpener, second *fakeRPC, want string) {
+	t.Helper()
+	waitCondition(t, func() bool { return fo.openCount() == 2 }, 2*time.Second)
+	if _, err := cs.Ingest(context.Background(), []byte(`{"sentinel":true}`)); err != nil {
+		t.Fatalf("Ingest sentinel: %v", err)
+	}
+	if want == "" {
+		want = `{"sentinel":true}`
+	}
+	select {
+	case msg := <-second.sends:
+		if got := msg.GetIngestRecord().GetJsonRecord(); got != want {
+			t.Fatalf("first record after rotation = %s, want %s", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the reopened stream got no record")
 	}
 }
 
