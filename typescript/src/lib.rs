@@ -26,7 +26,6 @@ use databricks_zerobus_ingest_sdk::{
     ZerobusResult as RustZerobusResult, ZerobusSdk as RustZerobusSdk,
     ZerobusStream as RustZerobusStream,
 };
-use prost_types;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::Mutex;
@@ -332,6 +331,40 @@ mod create_retries_tests {
     }
 }
 
+/// Returns the protobuf message class of a record object and its `encode` function:
+/// the record's `constructor`, when that is a function whose `encode` property is a
+/// function. A `constructor` that is a data field (any other value) or missing (a
+/// null-prototype object) means a plain object, which both record converters send
+/// as JSON. Each lookup runs once per record, so callers use the returned `encode`.
+fn protobuf_constructor(obj: &JsObject) -> Result<Option<(JsObject, JsFunction)>> {
+    let constructor: JsUnknown = obj.get_named_property("constructor")?;
+    if constructor.get_type()? != ValueType::Function {
+        return Ok(None);
+    }
+    let constructor_obj = JsObject::from_unknown(constructor)?;
+    let encode: JsUnknown = constructor_obj.get_named_property("encode")?;
+    if encode.get_type()? != ValueType::Function {
+        return Ok(None);
+    }
+    Ok(Some((constructor_obj, JsFunction::from_unknown(encode)?)))
+}
+
+/// Calls the global `JSON.stringify` on `value` and returns its result.
+fn json_stringify(env: &Env, value: JsUnknown) -> Result<JsUnknown> {
+    let global: JsGlobal = env.get_global()?;
+    let json_obj: JsObject = global.get_named_property("JSON")?;
+    let stringify: JsFunction = json_obj.get_named_property("stringify")?;
+    stringify.call::<JsUnknown>(Some(&json_obj), &[value])
+}
+
+/// Copies a JavaScript string into a Rust `String`, once: from_napi_value moves
+/// the UTF-8 buffer straight into the `String`; into_utf8 + to_string would copy
+/// it twice.
+fn js_string_to_string(env: &Env, js_string: JsString) -> Result<String> {
+    // SAFETY: js_string is a live JS string value from this env.
+    unsafe { String::from_napi_value(env.raw(), js_string.raw()) }
+}
+
 /// Converts a JavaScript value to a RustRecordPayload per the stream's `record_type`.
 /// Avro streams take a Buffer (objects are encoded to bytes by the JS wrapper first);
 /// Proto/JSON take a Buffer, string, protobuf message, or plain object.
@@ -363,19 +396,14 @@ fn convert_js_to_record_payload(
 
     match value_type {
         ValueType::Object => {
-            let js_value: JsUnknown = payload.try_into()?;
-            if js_value.is_buffer()? {
-                let buffer: Buffer = Buffer::from_unknown(js_value)?;
+            if payload.is_buffer()? {
+                let buffer: Buffer = Buffer::from_unknown(payload)?;
                 return Ok(RustRecordPayload::Proto(buffer.to_vec()));
             }
 
-            let obj: JsObject = JsObject::from_unknown(js_value)?;
+            let obj: JsObject = JsObject::from_unknown(payload)?;
 
-            let constructor: JsFunction = obj.get_named_property("constructor")?;
-            let constructor_obj = JsObject::from_unknown(constructor.into_unknown())?;
-
-            if constructor_obj.has_named_property("encode")? {
-                let encode_fn: JsFunction = constructor_obj.get_named_property("encode")?;
+            if let Some((constructor_obj, encode_fn)) = protobuf_constructor(&obj)? {
                 let obj_as_unknown = obj.into_unknown();
                 let encode_result: JsUnknown =
                     encode_fn.call::<JsUnknown>(Some(&constructor_obj), &[obj_as_unknown])?;
@@ -393,23 +421,18 @@ fn convert_js_to_record_payload(
                     ))
                 }
             } else {
-                let global: JsGlobal = env.get_global()?;
-                let json_obj: JsObject = global.get_named_property("JSON")?;
-                let stringify: JsFunction = json_obj.get_named_property("stringify")?;
-                let obj_as_unknown = obj.into_unknown();
-                let str_result: JsUnknown =
-                    stringify.call::<JsUnknown>(Some(&json_obj), &[obj_as_unknown])?;
+                let str_result = json_stringify(env, obj.into_unknown())?;
                 let js_string = JsString::from_unknown(str_result)?;
-                let json_string = js_string.into_utf8()?.as_str()?.to_string();
-
-                Ok(RustRecordPayload::Json(json_string))
+                Ok(RustRecordPayload::Json(js_string_to_string(
+                    env, js_string,
+                )?))
             }
         }
         ValueType::String => {
-            let js_value: JsUnknown = payload.try_into()?;
-            let js_string = JsString::from_unknown(js_value)?;
-            let json_string = js_string.into_utf8()?.as_str()?.to_string();
-            Ok(RustRecordPayload::Json(json_string))
+            let js_string = JsString::from_unknown(payload)?;
+            Ok(RustRecordPayload::Json(js_string_to_string(
+                env, js_string,
+            )?))
         }
         _ => Err(Error::from_reason(
             "Payload must be a Buffer, string, protobuf message object, or plain JavaScript object",
@@ -427,13 +450,7 @@ fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<Stri
     let value_type = record.get_type()?;
 
     match value_type {
-        ValueType::String => {
-            let js_string = JsString::from_unknown(record)?;
-            // One copy: from_napi_value moves the UTF-8 buffer straight into a
-            // Rust String; into_utf8 + to_string would copy it twice.
-            // SAFETY: js_string is a live JS string value from this env.
-            Ok(unsafe { String::from_napi_value(env.raw(), js_string.raw()) }?)
-        }
+        ValueType::String => js_string_to_string(env, JsString::from_unknown(record)?),
         ValueType::Object => {
             if record.is_buffer()? {
                 return Err(Error::from_reason(format!(
@@ -442,44 +459,29 @@ fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<Stri
             }
 
             let obj: JsObject = JsObject::from_unknown(record)?;
-            // `constructor` can be any value (a field named "constructor") or
-            // missing (a null-prototype object): check the type before using it.
-            let constructor: JsUnknown = obj.get_named_property("constructor")?;
-            if constructor.get_type()? == ValueType::Function {
-                let constructor_obj = JsObject::from_unknown(constructor)?;
-                if constructor_obj.has_named_property("encode")? {
-                    return Err(Error::from_reason(format!(
-                        "{method} accepts only JSON records: a protobuf message is not supported; pass a JSON string or a plain object"
-                    )));
-                }
+            if protobuf_constructor(&obj)?.is_some() {
+                return Err(Error::from_reason(format!(
+                    "{method} accepts only JSON records: a protobuf message is not supported; pass a JSON string or a plain object"
+                )));
             }
 
-            let global: JsGlobal = env.get_global()?;
-            let json_obj: JsObject = global.get_named_property("JSON")?;
-            let stringify: JsFunction = json_obj.get_named_property("stringify")?;
-            let obj_as_unknown = obj.into_unknown();
-            let str_result: JsUnknown =
-                match stringify.call::<JsUnknown>(Some(&json_obj), &[obj_as_unknown]) {
-                    Ok(result) => result,
-                    // JSON.stringify runs user code (toJSON); napi has already
-                    // cleared the thrown JS exception, so name it ourselves.
-                    Err(e) => {
-                        return Err(Error::from_reason(format!(
-                            "{method} could not JSON.stringify the record: {}",
-                            e.reason
-                        )));
-                    }
-                };
+            let str_result: JsUnknown = match json_stringify(env, obj.into_unknown()) {
+                Ok(result) => result,
+                // JSON.stringify runs user code (toJSON); napi has already
+                // cleared the thrown JS exception, so name it ourselves.
+                Err(e) => {
+                    return Err(Error::from_reason(format!(
+                        "{method} could not JSON.stringify the record: {}",
+                        e.reason
+                    )));
+                }
+            };
             if str_result.get_type()? != ValueType::String {
                 return Err(Error::from_reason(format!(
                     "{method} accepts only JSON records: JSON.stringify returned undefined"
                 )));
             }
-            let js_string = JsString::from_unknown(str_result)?;
-            // One copy: from_napi_value moves the UTF-8 buffer straight into a
-            // Rust String; into_utf8 + to_string would copy it twice.
-            // SAFETY: js_string is a live JS string value from this env.
-            Ok(unsafe { String::from_napi_value(env.raw(), js_string.raw()) }?)
+            js_string_to_string(env, JsString::from_unknown(str_result)?)
         }
         _ => Err(Error::from_reason(format!(
             "{method} accepts only JSON records: pass a JSON string or a plain object"
@@ -1167,14 +1169,7 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
         // built; checking it here too keeps the rejection before any async work and
         // names the TS property. Like the core, only this check trims: the token is
         // sent as given.
-        // The stream helper's "token must be a string" text does not name the
-        // TS property, so a non-string token gets the same text as an empty one.
-        let token = personal_access_token_from_js(token).map_err(|e| {
-            Error::new(
-                e.status,
-                "auth.personalAccessToken must be a non-empty string".to_string(),
-            )
-        })?;
+        let token = secret_string_from_js(token, "auth.personalAccessToken")?;
         if token.trim().is_empty() {
             return Err(Error::from_reason(
                 "auth.personalAccessToken must be a non-empty string",
@@ -1193,19 +1188,15 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
     unreachable!("exactly one auth variant was set")
 }
 
-/// Reads one unary OAuth credential. napi's own `String` conversion echoes a
-/// non-string value in its error, so the type is checked here; a non-string
-/// value gets the same fixed text as an empty one, which names only the field.
+/// Reads one unary OAuth credential without echoing a non-string value.
 // napi::Error is large; the napi entry points return it as is.
 #[allow(clippy::result_large_err)]
 fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
-    let invalid = || Error::from_reason(format!("{field} must be a non-empty string"));
-    if value.get_type()? != ValueType::String {
-        return Err(invalid());
-    }
-    let value = JsString::from_unknown(value)?.into_utf8()?.into_owned()?;
+    let value = secret_string_from_js(value, field)?;
     if value.is_empty() {
-        return Err(invalid());
+        return Err(Error::from_reason(format!(
+            "{field} must be a non-empty string"
+        )));
     }
     Ok(value)
 }
@@ -1658,8 +1649,10 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `table_properties` - Properties of the target table including name and optional schema
-    /// * `client_id` - OAuth 2.0 client ID (ignored if headers_provider is provided)
-    /// * `client_secret` - OAuth 2.0 client secret (ignored if headers_provider is provided)
+    /// * `client_id` - OAuth client ID (ignored if headers_provider is provided).
+    ///   Must be a string even with a headers provider, or rejects with `clientId must be a string` without the value.
+    /// * `client_secret` - OAuth client secret (ignored if headers_provider is provided).
+    ///   Must be a string even with a headers provider, or rejects with `clientSecret must be a string` without the value.
     /// * `options` - Optional stream configuration (timeouts, recovery settings, etc.)
     /// * `headers_provider` - Optional custom headers provider for authentication.
     ///   If not provided, uses OAuth with client_id and client_secret.
@@ -1705,11 +1698,13 @@ impl ZerobusSdk {
         &self,
         env: Env,
         table_properties: TableProperties,
-        client_id: String,
-        client_secret: String,
+        #[napi(ts_arg_type = "string")] client_id: Unknown,
+        #[napi(ts_arg_type = "string")] client_secret: Unknown,
         options: Option<StreamConfigurationOptions>,
         headers_provider: Option<JsHeadersProvider>,
     ) -> Result<JsObject> {
+        let client_id = secret_string_from_js(client_id, "clientId")?;
+        let client_secret = secret_string_from_js(client_secret, "clientSecret")?;
         let request = StreamRequest::new(table_properties, options)?;
 
         let headers_tsfn = match headers_provider {
@@ -2021,7 +2016,7 @@ impl ZerobusSdk {
         #[napi(ts_arg_type = "string")] token: Unknown,
         options: Option<StreamConfigurationOptions>,
     ) -> Result<JsObject> {
-        let token = personal_access_token_from_js(token)?;
+        let token = secret_string_from_js(token, "token")?;
         let request = StreamRequest::new(table_properties, options)?;
         let sdk = self.inner.clone();
 
@@ -2218,18 +2213,17 @@ impl StreamRequest {
     }
 }
 
-/// Reads the token argument of `createStreamWithPersonalAccessToken`. napi's own `String`
-/// conversion echoes a non-string value in its error, so the type is checked here to keep a
-/// mistyped token out of the message.
-#[cfg(feature = "pat-auth")]
-fn personal_access_token_from_js(token: Unknown) -> Result<String> {
-    if token.get_type()? != ValueType::String {
+/// Reads a string argument that can hold a secret. napi's own `String` conversion echoes a
+/// non-string value in its error, so the type is checked here to keep a mistyped secret (for
+/// example one wrapped in a config object) out of the message, which names only `name`.
+fn secret_string_from_js(value: Unknown, name: &str) -> Result<String> {
+    if value.get_type()? != ValueType::String {
         return Err(Error::new(
             Status::StringExpected,
-            "token must be a string".to_string(),
+            format!("{name} must be a string"),
         ));
     }
-    JsString::from_unknown(token)?.into_utf8()?.into_owned()
+    JsString::from_unknown(value)?.into_utf8()?.into_owned()
 }
 
 /// Helper function to decode base64 strings.
@@ -2756,8 +2750,8 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `table_properties` - Properties of the target table including name and Arrow schema
-    /// * `client_id` - OAuth 2.0 client ID
-    /// * `client_secret` - OAuth 2.0 client secret
+    /// * `client_id` - OAuth client ID. Must be a string, or rejects with `clientId must be a string` without the value.
+    /// * `client_secret` - OAuth client secret. Must be a string, or rejects with `clientSecret must be a string` without the value.
     /// * `options` - Optional stream configuration
     ///
     /// # Returns
@@ -2788,10 +2782,12 @@ impl ZerobusSdk {
         &self,
         env: Env,
         table_properties: ArrowTableProperties,
-        client_id: String,
-        client_secret: String,
+        #[napi(ts_arg_type = "string")] client_id: Unknown,
+        #[napi(ts_arg_type = "string")] client_secret: Unknown,
         options: Option<ArrowStreamConfigurationOptions>,
     ) -> Result<JsObject> {
+        let client_id = secret_string_from_js(client_id, "clientId")?;
+        let client_secret = secret_string_from_js(client_secret, "clientSecret")?;
         let schema = build_arrow_schema(
             table_properties.schema_fields.as_deref(),
             table_properties.schema_ipc.as_deref(),

@@ -61,6 +61,8 @@ abstract class BaseZerobusStream implements AutoCloseable {
   protected volatile List<byte[]> cachedUnackedRecords;
   protected volatile List<EncodedBatch> cachedUnackedBatches;
 
+  private final RecreateGuard recreateGuard = new RecreateGuard();
+
   /**
    * Creates a new BaseZerobusStream.
    *
@@ -264,6 +266,10 @@ abstract class BaseZerobusStream implements AutoCloseable {
     return getCachedUnackedRecords();
   }
 
+  final RecreateGuard.ClaimResult tryClaimRecreation() {
+    return recreateGuard.tryClaim();
+  }
+
   /** Destroys a replacement stream whose recovery replay failed, without flushing it again. */
   final void discardFailedRecreation() {
     long handle = nativeHandle;
@@ -355,7 +361,7 @@ abstract class BaseZerobusStream implements AutoCloseable {
 
   // ==================== Native methods implemented in Rust ====================
 
-  private static native void nativeDestroy(long handle);
+  static native void nativeDestroy(long handle);
 
   protected native CompletableFuture<Void> nativeIngestRecord(long handle, byte[] payload);
 

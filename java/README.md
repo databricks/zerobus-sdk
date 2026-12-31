@@ -1489,6 +1489,10 @@ At the **INFO** level, the SDK logs:
 
 At the **WARN** level, the SDK logs:
 - Deprecation warnings
+- A recreate that failed after the caller stopped waiting for its future (for example after
+  `cancel`), with the table name
+- A recreated stream that the SDK could not close after the caller stopped waiting for its
+  future, with the table name
 
 At the **ERROR** level, the SDK logs:
 - Native library loading failures
@@ -1502,7 +1506,7 @@ The SDK throws two types of exceptions:
 - `ZerobusException`: Retriable errors (e.g., network issues, temporary server errors)
 - `NonRetriableException`: Non-retriable errors (e.g., invalid credentials, missing table, closed stream)
 
-A call on a stream the user closed throws `NonRetriableException`. A call on a stream that failed on its own throws that failure — `NonRetriableException` for a terminal cause, a retryable `ZerobusException` for a transient one — and the stream stays closed, so recover with `recreateStream(...)` (Arrow: `recreateArrowStream(...)`) rather than retrying the call. `flush()` and `waitForOffset()` throw that failure only while the records they wait for are still unacknowledged; once those are acknowledged they return normally, and the next ingest call throws it. The failure also goes to `AckCallback.onError()` (not Arrow). For a persistent stream, follow [Recovering after a failure](#recovering-after-a-failure). (Persistent streams still report a closed stream as a generic `NonRetriableException("Stream is closed")`.)
+A call on a stream the user closed throws `NonRetriableException`. A call on a stream that failed on its own throws that failure — `NonRetriableException` for a terminal cause, a retryable `ZerobusException` for a transient one — and the stream stays closed, so recover with `recreateStream(...)` (Arrow: `recreateArrowStream(...)`) rather than retrying the call. Each stream can be recreated once; a second recreate of it fails with `NonRetriableException`, so recreate the stream that the successful recreate returned. A recreate whose new stream fails to open or to take the replay, or whose returned future you complete (for example with `cancel` or `orTimeout`) before the new stream opens, can be retried. A failed replay may already have re-sent records, so a retry can write them twice. Completing the returned future after replay starts does not stop replay. Recreate the source again to learn the outcome. If `get(timeout, unit)` times out, cancel the future; if `cancel` returns false, join it and close the stream. If the error says "the stream is already being recreated", try again later. If it says "the stream was already recreated", replay and flush succeeded, and the SDK closed the new stream, so create a new stream for later records. Otherwise, the call can replay the records; some may be written twice if the first replay sent them before failing. `flush()` and `waitForOffset()` throw that failure only while the records they wait for are still unacknowledged; once those are acknowledged they return normally, and the next ingest call throws it. The failure also goes to `AckCallback.onError()` (not Arrow). For a persistent stream, follow [Recovering after a failure](#recovering-after-a-failure). (Persistent streams still report a closed stream as a generic `NonRetriableException("Stream is closed")`.)
 
 ```java
 try {
@@ -1614,11 +1618,33 @@ Creates a new JSON ingestion stream with custom configuration. No Protocol Buffe
 CompletableFuture<ZerobusProtoStream> recreateStream(ZerobusProtoStream closedStream)
 ```
 Recreates a Proto stream from a closed stream, re-ingesting unacknowledged records and flushing.
+Each stream can be recreated once, so its records are not replayed twice. A second
+recreate of the same stream, or one that starts while another runs, completes
+exceptionally with a `NonRetriableException`; recreate the returned stream instead.
+A recreate whose new stream fails to open or to take the replay, or whose returned future is completed (for example with `cancel` or `orTimeout`)
+before the new stream opens, can be retried. A failed replay may already
+have re-sent records, so a retry can write them twice. Completing the returned future
+after replay starts does not stop replay. Recreate the source again to learn the outcome. If `get(timeout, unit)` times out, cancel the future; if `cancel` returns false, join it and close the stream. If the error says "the stream is already being recreated",
+try again later. If it says "the stream was already recreated", replay and flush succeeded,
+and the SDK closed the new stream, so create a new stream for later records.
+Otherwise, the call can replay the records; some may be written twice if the first replay
+sent them before failing.
 
 ```java
 CompletableFuture<ZerobusJsonStream> recreateStream(ZerobusJsonStream closedStream)
 ```
 Recreates a JSON stream from a closed stream, re-ingesting unacknowledged records and flushing.
+Each stream can be recreated once, so its records are not replayed twice. A second
+recreate of the same stream, or one that starts while another runs, completes
+exceptionally with a `NonRetriableException`; recreate the returned stream instead.
+A recreate whose new stream fails to open or to take the replay, or whose returned future is completed (for example with `cancel` or `orTimeout`)
+before the new stream opens, can be retried. A failed replay may already
+have re-sent records, so a retry can write them twice. Completing the returned future
+after replay starts does not stop replay. Recreate the source again to learn the outcome. If `get(timeout, unit)` times out, cancel the future; if `cancel` returns false, join it and close the stream. If the error says "the stream is already being recreated",
+try again later. If it says "the stream was already recreated", replay and flush succeeded,
+and the SDK closed the new stream, so create a new stream for later records.
+Otherwise, the call can replay the records; some may be written twice if the first replay
+sent them before failing.
 
 ```java
 CompletableFuture<ZerobusArrowStream> createArrowStream(
@@ -1645,6 +1671,17 @@ Same as above with custom configuration. _Deprecated — use [`streamBuilder()`]
 CompletableFuture<ZerobusArrowStream> recreateArrowStream(ZerobusArrowStream closedStream)
 ```
 Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing.
+Each stream can be recreated once, so its batches are not replayed twice. A second
+recreate of the same stream, or one that starts while another runs, completes
+exceptionally with a `NonRetriableException`; recreate the returned stream instead.
+A recreate whose new stream fails to open or to take the replay, or whose returned future is completed (for example with `cancel` or `orTimeout`)
+before the new stream opens, can be retried. A failed replay may already
+have re-sent batches, so a retry can write them twice. Completing the returned future
+after replay starts does not stop replay. Recreate the source again to learn the outcome. If `get(timeout, unit)` times out, cancel the future; if `cancel` returns false, join it and close the stream. If the error says "the stream is already being recreated",
+try again later. If it says "the stream was already recreated", replay and flush succeeded,
+and the SDK closed the new stream, so create a new stream for later records.
+Otherwise, the call can replay the batches; some may be written twice if the first replay
+sent them before failing.
 
 ```java
 static OAuthToken getToken(
@@ -2319,7 +2356,7 @@ without waiting and returns `true` while the stream is closing. It can return `t
     - `ingestRecordOffset()` + `waitForOffset()` per record → When a specific record must be confirmed before continuing
     - `ingestRecord().join()` → Deprecated; prefer the offset-based API
 11. **Thread safety**: `ZerobusSdk` and streams are not thread-safe. Synchronize externally if more than one thread uses the same instance. `isClosed()` is safe to call concurrently with another stream operation.
-12. **Recovery**: Use `recreateStream()` on a closed stream to re-ingest unacknowledged records. Inspect `getUnackedBatches()` after close when you need the payloads yourself.
+12. **Recovery**: Use `recreateStream()` on a closed stream to re-ingest unacknowledged records. Each stream can be recreated once; recreate the returned stream after that. A recreate that failed to open or to replay can be retried, but a failed replay may already have re-sent records, so the retry can write them twice. Inspect `getUnackedBatches()` after close when you need the payloads yourself.
 
 ## Community and Contributing
 
