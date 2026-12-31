@@ -101,8 +101,9 @@ type tlsSources struct {
 }
 
 // managedTLS builds TLS settings for each new connection. CA PEM bytes are
-// parsed once in New. File sources are read again for each handshake, so later
-// connections use the current files.
+// parsed once in New. A gRPC connection uses the file bytes read before its
+// dial, also when grpc-go reconnects it; SDK-managed HTTP reads the files for
+// each connection.
 type managedTLS struct {
 	roots    *x509.CertPool // system roots plus PEM-byte CAs; nil without CA sources
 	caFiles  []pemSource
@@ -270,6 +271,9 @@ type tlsWatch struct {
 	// next is the usable change that changed found, for the dial it causes.
 	next    tlsFileState
 	hasNext bool
+	// reads numbers the reads of changed; nextRead is the read that set next
+	// last. A read that ends after a newer one does not replace its files.
+	reads, nextRead uint64
 }
 
 // dialer wraps dial so each dial records the files it used. dial builds the
@@ -305,6 +309,10 @@ func (w *tlsWatch) dialer(dial func(*tlsFileState) (*transport.Conn, error)) fun
 // changed reports whether the files differ from the latest dial and a
 // handshake can use them. It parses the files only when their bytes changed.
 func (w *tlsWatch) changed() bool {
+	w.mu.Lock()
+	w.reads++
+	read := w.reads
+	w.mu.Unlock()
 	st, err := w.tls.readFiles()
 	if err != nil {
 		return false
@@ -315,10 +323,19 @@ func (w *tlsWatch) changed() bool {
 	if same || w.tls.check(st) != nil {
 		return false
 	}
-	w.mu.Lock()
-	w.next, w.hasNext = st, true
-	w.mu.Unlock()
+	w.setNext(read, st)
 	return true
+}
+
+// setNext keeps st for the next dial unless a newer read already set next,
+// also when a dial has used it since.
+func (w *tlsWatch) setNext(read uint64, st tlsFileState) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if read <= w.nextRead {
+		return
+	}
+	w.next, w.hasNext, w.nextRead = st, true, read
 }
 
 // proxyConfig returns the settings for the handshake with an https:// proxy:

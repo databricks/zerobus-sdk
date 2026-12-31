@@ -570,3 +570,25 @@ func TestClientCertificateChecksOnlySignatureSchemes(t *testing.T) {
 		}
 	}
 }
+
+// A check whose read ends after a newer read does not replace the newer
+// files, also after a dial used them.
+func TestTLSWatchKeepsNewestRead(t *testing.T) {
+	w := &tlsWatch{}
+	older := tlsFileState{sum: [32]byte{1}}
+	newer := tlsFileState{sum: [32]byte{2}}
+	w.setNext(2, newer)
+	w.setNext(1, older)
+	if !w.hasNext || w.next.sum != newer.sum {
+		t.Fatalf("next = %x, want the newer read", w.next.sum[:1])
+	}
+	w.next, w.hasNext = tlsFileState{}, false // a dial used it
+	w.setNext(1, older)
+	if w.hasNext {
+		t.Fatal("an older read set next after a dial used the newer one")
+	}
+	w.setNext(3, older)
+	if !w.hasNext || w.next.sum != older.sum {
+		t.Fatal("a newer read did not set next")
+	}
+}

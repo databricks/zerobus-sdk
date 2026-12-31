@@ -98,9 +98,11 @@ returns a non-retryable error from `New`. A file may hold several certificates
 and other PEM blocks, such as a curl `cacert.pem` bundle or a certificate and
 key in one file.
 
-After `New`, the SDK reads file options again for each new TLS connection. Later
-connections use the latest contents, for gRPC and for SDK-managed HTTP. A
-missing or bad file then fails each new connection until it is fixed. Through
+After `New`, SDK-managed HTTP reads file options again for each connection. A
+gRPC connection uses the file contents read before its dial, also when grpc-go
+reconnects it; the SDK dials a new gRPC connection when the files change, as
+described below. A missing or bad file then fails each new connection until it
+is fixed. Through
 an HTTP proxy, an OAuth or Unity Catalog request reads the client identity
 files only when the server asks for a client certificate, so a bad identity
 file fails only then. An `https://` proxy never gets the client identity. For gRPC,
