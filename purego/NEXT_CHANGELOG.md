@@ -20,9 +20,14 @@
   recovery failed after all retries. An attempt that times out while still fetching
   headers, or on a connection that is still being dialed or only came up during the
   attempt, keeps the connection, so the retry reuses it or continues the dial.
-- `Stream.Close` after `SDK.Close` no longer returns nil while records are
-  unacknowledged. `SDK.Close` does not wait for acks, so `Close` now returns a
-  non-retryable error. Get the records with `GetUnackedRecords`.
+- Every `Stream.Close` after teardown follows one rule, whether `Close` or
+  `SDK.Close` ran teardown: nil when every record was acknowledged, also when
+  the last acknowledgments arrive during teardown or the stream failed later;
+  else the stream's own failure, instead of a timeout error; else a
+  non-retryable error that the records were not flushed. Before, `Close` after
+  `SDK.Close` returned nil while records were unacknowledged, or the stream's
+  failure when every record was acknowledged. Get the unacknowledged records
+  with `GetUnackedRecords`.
 - `ErrPayloadTooLarge` errors are now non-retryable, because the same payload fails
   again. `Retryable` returned true for them before. A payload that does not fit only
   because the buffer is full at that moment stays retryable.
@@ -45,5 +50,7 @@
   `ArrowStream` API behind the `zerobus_arrow` build tag. It uses arrow-go v18
   `*arrow.Schema` and `arrow.RecordBatch` types and supports replay with
   `GetUnackedBatches`. `ArrowStream.CloseContext` bounds the final flush wait.
+  `ArrowStream.Close` follows the same result rule as `Stream.Close`, whether
+  `Close` or `Abort` ran teardown. `Abort` returns the stream's failure, or nil.
   Configure streams with `StreamOption` values, including `WithArrowCompression`
   and `ArrowCompression`.

@@ -344,9 +344,9 @@ type CoreStream[Req, Resp any] struct {
 	// closeDone is closed when the first Close, CloseContext or Terminate ends.
 	closeStarted atomic.Bool
 	closeDone    chan struct{}
-	closeErr     error
-	// aborted is set by Terminate's teardown, before closeDone closes.
-	aborted bool
+	// flushErr is the final flush wait's error of a Close that ran teardown.
+	// It is set before closeDone closes.
+	flushErr error
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
 }
@@ -787,8 +787,9 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 
 // Close stops admission, flushes every record admitted before the close
 // boundary, then terminates the stream and releases its transport and buffer
-// resources. It is idempotent, blocks until lifecycle teardown completes, and
-// returns the same durability result to every caller.
+// resources. It is idempotent and blocks until lifecycle teardown completes.
+// Every caller gets the result closeResult describes, whichever of Close and
+// Terminate ran teardown.
 // AckCallback delivery is asynchronous and may finish after Close returns.
 //
 // If flush cannot complete within FlushTimeout, Close proceeds with teardown and
@@ -836,16 +837,10 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context) error {
 		target := cs.lastEnqueued.Load()
 		cs.offsetMu.Unlock()
 
-		cs.closeErr = cs.flushThrough(ctx, target)
-		callerErr := ctx.Err()
+		cs.flushErr = cs.flushThrough(ctx, target)
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
-		if target >= 0 && callerErr != nil &&
-			cs.closeErr == callerErr && cs.terminalErr() == nil &&
-			cs.wm.current() >= target {
-			cs.closeErr = nil
-		}
 	}) {
 		select {
 		case <-cs.closeDone:
@@ -854,15 +849,28 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context) error {
 				return ctx.Err()
 			}
 		}
-		// Terminate does not wait for acks, so its nil result does not mean the
-		// records are durable. Do not report a clean Close after it.
-		if cs.aborted && cs.closeErr == nil {
-			if acked, last := cs.wm.current(), cs.lastEnqueued.Load(); acked < last {
-				return errAbortedUnacked(acked, last)
-			}
-		}
 	}
-	return cs.closeErr
+	return cs.closeResult()
+}
+
+// closeResult is the Close result once teardown has ended: nil when every
+// record was acknowledged, even if the stream failed later; else the stream's
+// own failure, with its own classification; else a non-retryable
+// notFlushedError. A stream with no records returns its failure, or nil.
+// Callers ask again each time, so a Close after Terminate reports the same
+// result as a Close that ran teardown.
+func (cs *CoreStream[Req, Resp]) closeResult() error {
+	acked, last := cs.wm.current(), cs.lastEnqueued.Load()
+	if last >= 0 && acked >= last {
+		return nil
+	}
+	if term := cs.terminalErr(); term != nil {
+		return term
+	}
+	if last < 0 {
+		return nil
+	}
+	return &notFlushedError{acked: acked, last: last, cause: cs.flushErr}
 }
 
 // Terminate stops admission and tears the stream down immediately, without the
@@ -872,10 +880,8 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context) error {
 // connection is going away and waiting for acknowledgements cannot succeed.
 //
 // It is idempotent, blocks until lifecycle teardown completes, and shares its
-// once-guard with Close, so whichever call runs first decides the result both
-// report. It returns any terminal stream failure, nil otherwise. A Close after
-// Terminate does not report nil while records are unacknowledged: it returns an
-// error that wraps errClosed.
+// guard with Close. It returns any terminal stream failure, nil otherwise. A
+// Close after Terminate returns the result closeResult describes.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.runClose(func() {
 		cs.offsetMu.Lock()
@@ -885,11 +891,9 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
-		cs.closeErr = cs.terminalErr()
-		cs.aborted = true
 	})
 	<-cs.closeDone
-	return cs.closeErr
+	return cs.terminalErr()
 }
 
 // ClosedError returns the admission error after the stream terminates.
