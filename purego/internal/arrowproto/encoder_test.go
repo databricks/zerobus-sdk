@@ -1453,6 +1453,83 @@ func TestSliceReserializesUnacknowledgedSuffix(t *testing.T) {
 	}
 }
 
+// TestSliceSparseUnionNearItsEnd resends the last row of a sparse-union batch
+// after the server acknowledges every row before it. Each compression decodes
+// the payload into its own buffers, so the slice ends close to a buffer end.
+func TestSliceSparseUnionNearItsEnd(t *testing.T) {
+	const rows = 3000
+	union := arrow.SparseUnionOf(
+		[]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32, Nullable: true}},
+		[]arrow.UnionTypeCode{0},
+	)
+	schema := arrow.NewSchema([]arrow.Field{{Name: "u", Type: union, Nullable: true}}, nil)
+	tests := []struct {
+		name        string
+		compression Compression
+	}{
+		{"none", CompressionNone},
+		{"lz4", CompressionLZ4},
+		{"zstd", CompressionZstd},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			protocol := newProtocol(t, schema, Options{Compression: test.compression})
+			payload, err := protocol.EncodeRecordBatch(sparseUnionBatch(t, schema, rows))
+			if err != nil {
+				t.Fatalf("EncodeRecordBatch: %v", err)
+			}
+
+			suffix, err := protocol.Slice(payload, rows-1)
+			if err != nil {
+				t.Fatalf("Slice: %v", err)
+			}
+			if suffix.UnitCount() != 1 {
+				t.Fatalf("suffix units = %d, want 1", suffix.UnitCount())
+			}
+			reader, err := ipc.NewReader(bytes.NewReader(suffix.IPCBytes()))
+			if err != nil {
+				t.Fatalf("ipc.NewReader: %v", err)
+			}
+			defer reader.Release()
+			if !reader.Next() {
+				t.Fatalf("suffix has no batch: %v", reader.Err())
+			}
+			got := reader.RecordBatch().Column(0).(*array.SparseUnion)
+			if value := got.Field(0).(*array.Int32).Value(got.ChildID(0)); value != rows-1 {
+				t.Fatalf("suffix value = %d, want %d", value, rows-1)
+			}
+		})
+	}
+}
+
+// sparseUnionBatch returns rows of a one-child sparse union holding 0..rows-1.
+func sparseUnionBatch(t *testing.T, schema *arrow.Schema, rows int) arrow.RecordBatch {
+	t.Helper()
+	mem := memory.DefaultAllocator
+	codesBuilder := array.NewInt8Builder(mem)
+	defer codesBuilder.Release()
+	valuesBuilder := array.NewInt32Builder(mem)
+	defer valuesBuilder.Release()
+	for i := range rows {
+		codesBuilder.Append(0)
+		valuesBuilder.Append(int32(i))
+	}
+	codes := codesBuilder.NewInt8Array()
+	defer codes.Release()
+	values := valuesBuilder.NewInt32Array()
+	defer values.Release()
+	column, err := array.NewSparseUnionFromArraysWithFieldCodes(
+		codes, []arrow.Array{values}, []string{"v"}, []arrow.UnionTypeCode{0},
+	)
+	if err != nil {
+		t.Fatalf("NewSparseUnionFromArraysWithFieldCodes: %v", err)
+	}
+	defer column.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
+	t.Cleanup(record.Release)
+	return record
+}
+
 // TestSliceRejectsPayloadWhoseRowCountDrifted keeps a corrupted invariant on the
 // error path. Slicing against a bound past the decoded batch panics, and that
 // panic would escape through recovery into the caller's goroutine.
