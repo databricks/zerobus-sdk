@@ -160,7 +160,7 @@ func TestFlightPlanningUsesInputBatch(t *testing.T) {
 	}
 }
 
-func TestFlightPlanningChecksLargeCanonicalMetadata(t *testing.T) {
+func TestFlightPlanningChecksReaderWhenMetadataMayExceedLimit(t *testing.T) {
 	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1})
 	defer batch.Release()
 	p, err := New(batch.Schema(), Options{MaxBufferedPayloadBytes: 2 * canonicalMetadataLimitBytes})
