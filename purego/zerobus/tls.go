@@ -182,7 +182,8 @@ func (m managedTLS) proxyConfig() (*tls.Config, error) {
 // loads the client identity before the handshake, so a missing or invalid file
 // fails even when the server does not request a client certificate. It sends
 // that identity whenever the server asks for one, also when the server's CA
-// list does not name the issuer of the leaf. It has no server name: the caller
+// list does not name the issuer of the leaf, unless the server accepts none of
+// the key's signature schemes. It has no server name: the caller
 // sets it, so crypto/tls checks the name it dialed.
 func (m managedTLS) clientConfig() (*tls.Config, error) {
 	roots, err := m.currentRoots()
@@ -195,19 +196,30 @@ func (m managedTLS) clientConfig() (*tls.Config, error) {
 		if err != nil {
 			return nil, err
 		}
-		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			return &cert, nil
+		cfg.GetClientCertificate = func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return sendable(cri, &cert), nil
 		}
 	}
 	return cfg, nil
 }
 
-func (m managedTLS) clientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+func (m managedTLS) clientCertificate(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 	cert, err := m.identity.load()
 	if err != nil {
 		return nil, err
 	}
-	return &cert, nil
+	return sendable(cri, &cert), nil
+}
+
+// sendable ignores the server's CA list, as rustls does, but sends no
+// certificate when the server accepts none of the key's signature schemes.
+func sendable(cri *tls.CertificateRequestInfo, cert *tls.Certificate) *tls.Certificate {
+	schemesOnly := *cri
+	schemesOnly.AcceptableCAs = nil
+	if schemesOnly.SupportsCertificate(cert) != nil {
+		return new(tls.Certificate)
+	}
+	return cert
 }
 
 // verifyChain checks the server chain against the current roots for name.

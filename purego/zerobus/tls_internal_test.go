@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -198,11 +199,13 @@ func TestHTTPClientVerifiesTLSThroughProxy(t *testing.T) {
 
 // TestHTTPClientSendsNoClientIdentityToHTTPSProxy pins that the handshake
 // with an https:// proxy offers no client certificate, also when the proxy asks
-// for one: the client identity is only for the server.
+// for one, while the server behind it gets the client identity.
 func TestHTTPClientSendsNoClientIdentityToHTTPSProxy(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "ok")
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "%d", len(r.TLS.PeerCertificates))
 	}))
+	server.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	server.StartTLS()
 	defer server.Close()
 	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
 	if err != nil {
@@ -235,25 +238,60 @@ func TestHTTPClientSendsNoClientIdentityToHTTPSProxy(t *testing.T) {
 	http.DefaultTransport = proxied
 	t.Cleanup(func() { http.DefaultTransport = original })
 
-	keyDER, err := x509.MarshalPKCS8PrivateKey(serverCert.PrivateKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Certificate[0]})
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	roots := server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
-	client := newHTTPClient(managedTLS{roots: roots, identity: &clientIdentitySource{
-		option: "WithClientIdentityPEM",
-		cert:   pemBytes("WithClientIdentityPEM", certPEM),
-		key:    pemBytes("WithClientIdentityPEM", keyPEM),
-	}})
+	client := newHTTPClient(managedTLS{roots: roots, identity: identityOf(t, serverCert)})
 	t.Cleanup(client.CloseIdleConnections)
 	resp, err := client.Get("https://" + net.JoinHostPort("example.com", port))
 	if err != nil {
 		t.Fatalf("GET through the https proxy: %v", err)
 	}
+	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+	if string(body) != "1" {
+		t.Errorf("server got %q client certificates, want 1", body)
+	}
 	if got := <-proxyCerts; got != 0 {
 		t.Fatalf("proxy handshake got %d client certificates, want 0", got)
+	}
+}
+
+// identityOf returns an in-memory client identity that holds cert.
+func identityOf(t *testing.T, cert tls.Certificate) *clientIdentitySource {
+	t.Helper()
+	keyDER, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &clientIdentitySource{
+		option: "WithClientIdentityPEM",
+		cert:   pemBytes("WithClientIdentityPEM", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]})),
+		key:    pemBytes("WithClientIdentityPEM", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+	}
+}
+
+// TestClientCertificateChecksOnlySignatureSchemes pins that the client
+// identity is sent when the server's CA list does not name its issuer, but not
+// when the server accepts none of the key's signature schemes.
+func TestClientCertificateChecksOnlySignatureSchemes(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	server.Close()
+	m := managedTLS{identity: identityOf(t, server.TLS.Certificates[0])}
+	cfg, err := m.clientConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, get := range []func(*tls.CertificateRequestInfo) (*tls.Certificate, error){cfg.GetClientCertificate, m.clientCertificate} {
+		cri := &tls.CertificateRequestInfo{
+			AcceptableCAs:    [][]byte{[]byte("other CA")},
+			SignatureSchemes: []tls.SignatureScheme{tls.PSSWithSHA256, tls.ECDSAWithP256AndSHA256},
+			Version:          tls.VersionTLS13,
+		}
+		if cert, err := get(cri); err != nil || len(cert.Certificate) == 0 {
+			t.Errorf("CA list without the issuer: certificate = %v, %v; want it sent", cert, err)
+		}
+		cri.SignatureSchemes = []tls.SignatureScheme{tls.Ed25519}
+		if cert, err := get(cri); err != nil || len(cert.Certificate) != 0 {
+			t.Errorf("no accepted signature scheme: sent %d certificates, %v; want none", len(cert.Certificate), err)
+		}
 	}
 }

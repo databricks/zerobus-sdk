@@ -42,19 +42,6 @@ type testCredential struct {
 
 func newTestCA(t *testing.T, name string) testCA {
 	t.Helper()
-	return signTestCA(t, name, nil)
-}
-
-// issueCA returns an intermediate CA signed by ca.
-func (ca testCA) issueCA(t *testing.T, name string) testCA {
-	t.Helper()
-	return signTestCA(t, name, &ca)
-}
-
-// signTestCA returns a CA signed by parent, or a self-signed CA if parent is
-// nil.
-func signTestCA(t *testing.T, name string, parent *testCA) testCA {
-	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -72,11 +59,7 @@ func signTestCA(t *testing.T, name string, parent *testCA) testCA {
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 	}
-	signer, signerKey := template, key
-	if parent != nil {
-		signer, signerKey = parent.cert, parent.key
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, signer, &key.PublicKey, signerKey)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,50 +633,6 @@ func TestTLSClientIdentityFileIsLoadedBeforeHTTPHandshake(t *testing.T) {
 	_, err = sdk.FetchProtoDescriptorFromUC(context.Background(), "catalog.schema.table", "client-id", "client-secret")
 	if err == nil || !strings.Contains(err.Error(), "WithClientIdentityFiles: invalid PEM certificate") {
 		t.Fatalf("FetchProtoDescriptorFromUC error = %v, want invalid client identity file", err)
-	}
-}
-
-// TestTLSClientIdentityIsSentWhenServerCAListOmitsItsIssuer pins that the
-// identity is sent on a direct connection even when the server's CA list names
-// only the root and the leaf is issued by an intermediate that the identity
-// does not include.
-func TestTLSClientIdentityIsSentWhenServerCAListOmitsItsIssuer(t *testing.T) {
-	root := newTestCA(t, "root-ca")
-	serverCert := root.issue(t, "workspace", true)
-	clientCert := root.issueCA(t, "intermediate-ca").issue(t, "client", false)
-	seenClient := make(chan string, 2)
-	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seenClient <- r.TLS.PeerCertificates[0].Subject.CommonName
-		switch r.URL.Path {
-		case "/oidc/v1/token":
-			_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
-		case "/api/2.1/unity-catalog/tables/catalog.schema.table":
-			_, _ = w.Write([]byte(`{"name":"table","catalog_name":"catalog","schema_name":"schema","columns":[{"name":"id","type_name":"LONG","position":0}]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	httpServer.TLS = &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{serverCert.cert},
-		ClientAuth:   tls.RequireAnyClientCert,
-		ClientCAs:    rootsFor(t, root),
-	}
-	httpServer.StartTLS()
-	defer httpServer.Close()
-
-	sdk, err := zerobus.New("https://localhost:443", httpServer.URL,
-		zerobus.WithCACertificatePEM(root.certPEM),
-		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sdk.Close()
-	if _, err := sdk.FetchProtoDescriptorFromUC(context.Background(), "catalog.schema.table", "client-id", "client-secret"); err != nil {
-		t.Fatalf("FetchProtoDescriptorFromUC: %v", err)
-	}
-	if got := receiveWithin(t, seenClient); got != "client" {
-		t.Fatalf("client certificate = %q, want client", got)
 	}
 }
 
