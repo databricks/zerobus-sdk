@@ -1,0 +1,313 @@
+package arrowproto
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+)
+
+// supportsDictionaryTake follows arrow-go's array_take kernel registrations.
+// Null values are left out: arrow-go cannot read back their IPC dictionary.
+func supportsDictionaryTake(typ arrow.DataType) bool {
+	id := typ.ID()
+	if arrow.IsPrimitive(id) {
+		return typ.(arrow.FixedWidthDataType).BitWidth() <= 64
+	}
+	if arrow.IsBinaryLike(id) || arrow.IsLargeBinaryLike(id) {
+		return true
+	}
+	switch id {
+	case arrow.DECIMAL128, arrow.DECIMAL256, arrow.FIXED_SIZE_BINARY:
+		return true
+	case arrow.EXTENSION:
+		return supportsDictionaryTake(typ.(arrow.ExtensionType).StorageType())
+	case arrow.LIST, arrow.LARGE_LIST, arrow.FIXED_SIZE_LIST, arrow.MAP, arrow.STRUCT:
+		for _, field := range typ.(arrow.NestedType).Fields() {
+			if !supportsDictionaryTake(field.Type) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func hydratedSchema(schema *arrow.Schema) (*arrow.Schema, int64) {
+	fields := schema.Fields()
+	var count int64
+	for i := range fields {
+		if dict, ok := fields[i].Type.(*arrow.DictionaryType); ok {
+			fields[i].Type = dict.ValueType
+			count++
+		}
+	}
+	if count == 0 {
+		return schema, 0
+	}
+	metadata := schema.Metadata()
+	return arrow.NewSchemaWithEndian(fields, &metadata, schema.Endianness()), count
+}
+
+func (p *Protocol) hydrateBatch(batch arrow.RecordBatch) (arrow.RecordBatch, error) {
+	if p.dictionaryColumns == 0 {
+		batch.Retain()
+		return batch, nil
+	}
+	columns := make([]arrow.Array, 0, batch.NumCols())
+	defer func() {
+		for _, column := range columns {
+			column.Release()
+		}
+	}()
+	for _, column := range batch.Columns() {
+		if column.DataType().ID() == arrow.DICTIONARY {
+			dict, ok := column.(*array.Dictionary)
+			if !ok {
+				dict = array.MakeFromData(column.Data()).(*array.Dictionary)
+			}
+			hydrated, err := takeDictionary(dict, p.allocator)
+			if !ok {
+				dict.Release()
+			}
+			if err != nil {
+				return nil, err
+			}
+			columns = append(columns, hydrated)
+		} else {
+			column.Retain()
+			columns = append(columns, column)
+		}
+	}
+	var metadata arrow.Metadata
+	if annotated, ok := batch.(interface{ Metadata() arrow.Metadata }); ok {
+		metadata = annotated.Metadata()
+	}
+	return array.NewRecordBatchWithMetadata(p.schema, columns, batch.NumRows(), metadata), nil
+}
+
+func dictionaryBatchExpansion(batch arrow.RecordBatch) int64 {
+	var total int64
+	for _, col := range batch.Columns() {
+		if col.DataType().ID() != arrow.DICTIONARY {
+			continue
+		}
+		bound := dictionaryTypedExpansion(col.Data())
+		if bound < 0 {
+			return bound
+		}
+		var err error
+		total, err = addInt64Saturating(total, bound)
+		if err != nil {
+			return math.MaxInt64
+		}
+	}
+	return total
+}
+
+// dictionaryTypedExpansion bounds the buffers produced by take. Binary values
+// use the selected lengths, not the size of the entire dictionary per row.
+func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
+	return dictionaryTypedExpansionWithSizer(indices, dictionaryEntryBytes)
+}
+
+func dictionaryTypedExpansionWithSizer(
+	indices arrow.ArrayData,
+	sizeEntry func(arrow.ArrayData, rowWindow, map[*memory.Buffer]struct{}) int64,
+) int64 {
+	values := indices.Dictionary()
+	if absentArrayData(values) {
+		return math.MaxInt64
+	}
+	rows := int64(indices.Len())
+	typ := values.DataType()
+	validity := rows / 8
+	if rows%8 != 0 {
+		validity++
+	}
+	if fixed, ok := typ.(arrow.FixedWidthDataType); ok {
+		valueBytes := validity
+		if fixed.BitWidth() >= 8 {
+			valueBytes = saturatingProduct(rows, int64(fixed.BitWidth()/8))
+		}
+		return saturatingSum(validity, valueBytes)
+	}
+	large := arrow.IsLargeBinaryLike(typ.ID())
+	if arrow.IsBinaryLike(typ.ID()) || large {
+		width := int64(4)
+		if large {
+			width = 8
+		}
+		total := saturatingSum(validity, saturatingProduct(saturatingSum(rows, 1), width))
+		for row := int64(0); row < rows; row++ {
+			index, valid, ok := dictionaryIndex(indices, row)
+			if !ok {
+				return math.MaxInt64
+			}
+			if !valid {
+				continue
+			}
+			if index >= uint64(values.Len()) {
+				return -1
+			}
+			window := rowWindow{offset: int64(values.Offset()) + int64(index), length: 1}
+			first, last, ok := offsetRange(values, window, large)
+			buffers := values.Buffers()
+			if !ok || len(buffers) < 3 ||
+				(buffers[2] == nil && last != 0) ||
+				(buffers[2] != nil && last > int64(buffers[2].Len())) {
+				return math.MaxInt64
+			}
+			total = saturatingSum(total, last-first)
+		}
+		return total
+	}
+
+	// A null selection can still create fixed-size children. Include a virtual
+	// entry when the dictionary is empty, then use it as the null-row bound.
+	cacheEntrySizes := int64(values.Len()) <= rows
+	var entrySizes []int64
+	if cacheEntrySizes {
+		entrySizes = make([]int64, values.Len())
+	}
+	var largest int64
+	seen := make(map[*memory.Buffer]struct{})
+	for i := 0; i < max(values.Len(), 1); i++ {
+		window := rowWindow{offset: int64(values.Offset()) + int64(i), length: 1}
+		entrySize := sizeEntry(values, window, seen)
+		largest = max(largest, entrySize)
+		if i < len(entrySizes) {
+			entrySizes[i] = entrySize
+		}
+	}
+	overhead := saturatingProduct(bufferEntryCount(values), 32)
+	if rows == 0 {
+		return 0
+	}
+	total := overhead
+	for row := int64(0); row < rows; row++ {
+		index, valid, ok := dictionaryIndex(indices, row)
+		if !ok {
+			return math.MaxInt64
+		}
+		if !valid {
+			total = saturatingSum(total, largest)
+			continue
+		}
+		if index >= uint64(values.Len()) {
+			return -1
+		}
+		entrySize := int64(0)
+		if cacheEntrySizes {
+			entrySize = entrySizes[index]
+		} else {
+			window := rowWindow{offset: int64(values.Offset()) + int64(index), length: 1}
+			entrySize = sizeEntry(values, window, seen)
+		}
+		total = saturatingSum(total, entrySize)
+	}
+	return total
+}
+
+// dictionaryIndex reads an index without making an Arrow array or a row copy.
+func dictionaryIndex(data arrow.ArrayData, row int64) (uint64, bool, bool) {
+	position := int64(data.Offset()) + row
+	buffers := data.Buffers()
+	if position < 0 || len(buffers) == 0 {
+		return 0, false, false
+	}
+	if buffers[0] != nil {
+		bitmap := buffers[0].Bytes()
+		if position/8 >= int64(len(bitmap)) {
+			return 0, false, false
+		}
+		if bitmap[position/8]&(1<<uint(position%8)) == 0 {
+			return 0, false, true
+		}
+	}
+	if len(buffers) < 2 || buffers[1] == nil {
+		return 0, false, false
+	}
+	indexType := data.DataType().(*arrow.DictionaryType).IndexType.(arrow.FixedWidthDataType)
+	width := int64(indexType.Bytes())
+	bytes := buffers[1].Bytes()
+	if width <= 0 || position > (int64(len(bytes))-width)/width || int64(len(bytes)) < width {
+		return 0, false, false
+	}
+	start := position * width
+	switch width {
+	case 1:
+		return uint64(bytes[start]), true, true
+	case 2:
+		return uint64(binary.NativeEndian.Uint16(bytes[start:])), true, true
+	case 4:
+		return uint64(binary.NativeEndian.Uint32(bytes[start:])), true, true
+	case 8:
+		return binary.NativeEndian.Uint64(bytes[start:]), true, true
+	default:
+		return 0, false, false
+	}
+}
+
+// A take can copy the same input buffer into separate child buffers. It can
+// also create validity buffers and fixed-size children for null selections.
+func dictionaryEntryBytes(data arrow.ArrayData, window rowWindow, seen map[*memory.Buffer]struct{}) int64 {
+	clear(seen)
+	rows := window.length
+	validity := rows/8 + min(rows%8, 1)
+	typ := data.DataType()
+	for typ.ID() == arrow.EXTENSION {
+		typ = typ.(arrow.ExtensionType).StorageType()
+	}
+	total := ownedBufferSize(data, window, seen)
+	if len(data.Buffers()) == 0 || data.Buffers()[0] == nil {
+		total = saturatingSum(total, validity)
+	}
+	var minimum int64
+	switch {
+	case arrow.IsBinaryLike(typ.ID()) || typ.ID() == arrow.LIST || typ.ID() == arrow.MAP:
+		minimum = saturatingProduct(saturatingSum(rows, 1), 4)
+	case arrow.IsLargeBinaryLike(typ.ID()) || typ.ID() == arrow.LARGE_LIST:
+		minimum = saturatingProduct(saturatingSum(rows, 1), 8)
+	case typ.ID() == arrow.BOOL:
+		minimum = validity
+	default:
+		if fixed, ok := typ.(arrow.FixedWidthDataType); ok {
+			minimum = saturatingProduct(rows, int64(fixed.BitWidth()/8))
+		}
+	}
+	total = max(total, saturatingSum(minimum, validity))
+	for _, child := range data.Children() {
+		if !absentArrayData(child) {
+			total = saturatingSum(total, dictionaryEntryBytes(child, childWindow(data, window, child), seen))
+		}
+	}
+	return total
+}
+
+func saturatingSum(a, b int64) int64 {
+	total, err := addInt64Saturating(a, b)
+	if err != nil {
+		return math.MaxInt64
+	}
+	return total
+}
+
+func saturatingProduct(a, b int64) int64 {
+	if a < 0 || b < 0 || (b != 0 && a > math.MaxInt64/b) {
+		return math.MaxInt64
+	}
+	return a * b
+}
+
+func dictionaryNotAvailable() error {
+	return fmt.Errorf("arrow protocol: dictionary fields require -tags zerobus_arrow")
+}
+
+func nestedDictionaryNotSupported() error {
+	return fmt.Errorf("arrow protocol: only top-level dictionary fields are supported by Flight encoding")
+}

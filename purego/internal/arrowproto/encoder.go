@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
+
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/flight"
@@ -51,6 +53,10 @@ type Options struct {
 
 	// Allocator is mainly a test seam. Nil uses Arrow's default.
 	Allocator memory.Allocator
+
+	// MaxBufferedPayloadBytes bounds each IPC message body. Zero or less uses
+	// the stream default.
+	MaxBufferedPayloadBytes int64
 }
 
 // Payload is one eagerly materialized, non-empty Arrow RecordBatch held as a
@@ -94,10 +100,13 @@ func (p *Payload) IPCBytes() []byte {
 // Protocol owns one exact Arrow schema and the IPC encoding policy.
 type Protocol struct {
 	schema             *arrow.Schema
+	inputSchema        *arrow.Schema
+	dictionaryColumns  int64
 	compression        Compression
 	allocator          memory.Allocator
 	schemaFrame        *flight.FlightData
 	admissionBaseBytes int64
+	maxBodyBytes       int64
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -120,10 +129,18 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 	if err != nil {
 		return nil, err
 	}
+	wireSchema, dictionaryColumns := hydratedSchema(ownedSchema)
+	maxBodyBytes := options.MaxBufferedPayloadBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = stream.DefaultMaxBufferedPayloadBytes
+	}
 	p := &Protocol{
-		schema:      ownedSchema,
-		compression: options.Compression,
-		allocator:   allocator,
+		schema:            wireSchema,
+		inputSchema:       ownedSchema,
+		dictionaryColumns: dictionaryColumns,
+		compression:       options.Compression,
+		allocator:         allocator,
+		maxBodyBytes:      maxBodyBytes,
 	}
 	frame, err := p.makeSchemaFrame()
 	if err != nil {
@@ -136,8 +153,9 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 	return p, nil
 }
 
-// EncodeRecordBatch serializes batch immediately. The returned payload owns no
-// references to batch, its columns, or their buffers.
+// EncodeRecordBatch serializes batch immediately. It hydrates top-level
+// dictionary columns to their value types in the wire schema. The returned
+// payload owns no references to batch, its columns, or their buffers.
 func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) {
 	if batch == nil {
 		return nil, fmt.Errorf("arrow protocol: RecordBatch is required")
@@ -147,6 +165,14 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	}
 	if err := array.ValidateRecordFull(batch); err != nil {
 		return nil, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
+	}
+	if p.dictionaryColumns > 0 {
+		hydrated, err := p.hydrateBatch(batch)
+		if err != nil {
+			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate RecordBatch: %w", err))
+		}
+		defer hydrated.Release()
+		batch = hydrated
 	}
 	serialized, err := p.serialize(batch)
 	if err != nil {
@@ -164,9 +190,10 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 // marker is optional; no bytes may follow it. The stream can use LZ4_FRAME or
 // ZSTD compression. Invalid inputs are non-retryable. Reserve
 // EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
-// returned payload keeps no reference to data.
+// returned payload keeps no reference to data. Top-level dictionary columns
+// are hydrated to their value types in the wire schema.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
-	expansion, err := preflightIPCExpansion(data)
+	expansion, err := preflightIPCExpansion(data, nil)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -176,6 +203,14 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	}
 	defer batch.Release()
 
+	if p.dictionaryColumns > 0 {
+		hydrated, err := p.hydrateBatch(batch)
+		if err != nil {
+			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate IPC RecordBatch: %w", err))
+		}
+		defer hydrated.Release()
+		batch = hydrated
+	}
 	serialized, err := p.serializeIPC(batch, len(data), expansion)
 	if err != nil {
 		return nil, invalidIPC(fmt.Errorf(
@@ -194,16 +229,30 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 // stream with the exact schema and metadata, and one non-empty RecordBatch. An
 // end-of-stream marker is optional; no bytes may follow it. It supports
 // LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same unmodified bytes.
-// Invalid input is non-retryable, and EncodeIPC does not retain a reference to
-// data.
+// It bounds dictionary hydration. For compressed binary or nested dictionaries,
+// it charges the full decoded dictionary per row and may reject small batches.
+// Invalid input is non-retryable; EncodeIPC does not retain data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
-	expansion, err := preflightIPCExpansion(data)
+	var schema *arrow.Schema
+	if p.dictionaryColumns > 0 {
+		schema = p.inputSchema
+	}
+	expansion, err := preflightIPCExpansion(data, schema)
 	if err != nil {
 		return 0, err
 	}
 	inputBytes := int64(len(data))
 	if err := addDeclaredBufferBytes(&inputBytes, expansion.extraBytes); err != nil {
 		return 0, invalidIPC(err)
+	}
+	if p.dictionaryColumns > 0 {
+		bound := saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
+		bound = saturatingSum(bound, saturatingProduct(expansion.rows/8+min(expansion.rows%8, 1), expansion.dictionaryBitmaps))
+		bound = saturatingSum(bound, expansion.dictionaryOverhead)
+		inputBytes, err = addInt64Saturating(inputBytes, bound)
+		if err != nil {
+			return math.MaxInt64, nil
+		}
 	}
 	if p.compression != CompressionNone {
 		if err := addDeclaredBufferBytes(&inputBytes, expansion.bufferEntries*compressedBufferEntryBytes); err != nil {
@@ -214,10 +263,10 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 }
 
 // EstimateRecordBatchRetainedSize returns a conservative pre-materialization
-// reservation. It charges the covered rows, custom metadata, and per-buffer
-// framing, then doubles that amount and adds the per-payload schema base. The
-// core admits on this value before encoding, so an over-estimate rejects a
-// batch that would have fit.
+// reservation. It charges the covered rows, dictionary hydration, custom
+// metadata, and per-buffer framing. It then doubles that amount and adds the
+// per-payload schema base. The core admits on this value before encoding, so
+// an over-estimate rejects a batch that would have fit.
 func (p *Protocol) EstimateRecordBatchRetainedSize(
 	batch arrow.RecordBatch,
 ) (int64, error) {
@@ -228,11 +277,24 @@ func (p *Protocol) EstimateRecordBatchRetainedSize(
 		return 0, err
 	}
 	inputBytes, err := addInt64Saturating(
-		totalRecordBufferSize(batch),
+		totalRecordBufferSize(batch, p.dictionaryColumns > 0),
 		recordBatchMetadataSize(batch),
 	)
 	if err != nil {
 		return math.MaxInt64, nil
+	}
+	if p.dictionaryColumns > 0 {
+		bound := dictionaryBatchExpansion(batch)
+		if bound < 0 {
+			if err := array.ValidateRecordFull(batch); err != nil {
+				return 0, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
+			}
+			return 0, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch has an invalid dictionary index"))
+		}
+		inputBytes, err = addInt64Saturating(inputBytes, bound)
+		if err != nil {
+			return math.MaxInt64, nil
+		}
 	}
 	// Each buffer entry the writer emits carries framing the buffer sum leaves
 	// out: padding to eight bytes plus a 16-byte metadata slot. A compressed
@@ -338,7 +400,7 @@ func (p *Protocol) payloadFromCanonicalIPC(
 }
 
 func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
-	if !exactSchemaEqual(batch.Schema(), p.schema) {
+	if !exactSchemaEqual(batch.Schema(), p.inputSchema) {
 		return fmt.Errorf(
 			"arrow protocol: RecordBatch schema does not exactly match stream schema",
 		)
@@ -391,7 +453,22 @@ func validateFlightDataType(dataType arrow.DataType, topLevel bool) error {
 	}
 	switch dataType.ID() {
 	case arrow.DICTIONARY:
-		return fmt.Errorf("arrow protocol: dictionary fields are not supported by Flight encoding")
+		if !topLevel {
+			return nestedDictionaryNotSupported()
+		}
+		if !dictionaryHydrationEnabled {
+			return dictionaryNotAvailable()
+		}
+		valueType := dataType.(*arrow.DictionaryType).ValueType
+		if valueType.ID() == arrow.EXTENSION {
+			return fmt.Errorf("arrow protocol: dictionary extension values are not supported by Flight hydration")
+		}
+		if err := validateFlightDataType(valueType, false); err != nil {
+			return err
+		}
+		if !supportsDictionaryTake(valueType) {
+			return fmt.Errorf("arrow protocol: dictionary value type %s is not supported by Flight hydration", valueType)
+		}
 	case arrow.DENSE_UNION:
 		return fmt.Errorf("arrow protocol: dense union fields are not supported by Flight encoding")
 	case arrow.STRING_VIEW, arrow.BINARY_VIEW:
@@ -436,18 +513,21 @@ func absentArrayData(data arrow.ArrayData) bool {
 	return ok && concrete == nil
 }
 
-// totalRecordBufferSize sums the bytes a batch's columns hold. A slice shares
-// its parent's buffers, so a buffer's own length reports the parent's whole
+// totalRecordBufferSize sums the bytes a batch's columns hold, except skipped
+// dictionaries. A slice shares its parent's buffers, so their length reports the
 // extent: charging that would reject a ten-row slice of a million-row batch.
 // Every node — nested children included — is therefore charged from the row
 // window the batch covers rather than from buffer lengths. Layouts with no
 // per-row rule (list-view, union, run-end-encoded) still fall back to whole
 // buffers, an over-estimate that reconciliation corrects once the payload
 // exists.
-func totalRecordBufferSize(batch arrow.RecordBatch) int64 {
+func totalRecordBufferSize(batch arrow.RecordBatch, skipDictionaries bool) int64 {
 	seen := make(map[*memory.Buffer]struct{})
 	var total int64
 	for _, column := range batch.Columns() {
+		if skipDictionaries && column.DataType().ID() == arrow.DICTIONARY {
+			continue
+		}
 		data := column.Data()
 		size, err := addInt64Saturating(
 			total,
@@ -558,7 +638,11 @@ func childWindow(
 	child arrow.ArrayData,
 ) rowWindow {
 	base := int64(child.Offset())
-	switch dataType := parent.DataType().(type) {
+	parentType := parent.DataType()
+	for parentType.ID() == arrow.EXTENSION {
+		parentType = parentType.(arrow.ExtensionType).StorageType()
+	}
+	switch dataType := parentType.(type) {
 	case *arrow.StructType:
 		return rowWindow{offset: base + window.offset, length: window.length}
 	case *arrow.ListType, *arrow.MapType:
@@ -597,7 +681,11 @@ func ownedBufferSize(
 	if len(buffers) > 0 && buffers[0] != nil {
 		validityBytes = bitmapBytes(rows)
 	}
-	switch dataType := data.DataType().(type) {
+	dataType := data.DataType()
+	for dataType.ID() == arrow.EXTENSION {
+		dataType = dataType.(arrow.ExtensionType).StorageType()
+	}
+	switch dataType := dataType.(type) {
 	case *arrow.StringType, *arrow.BinaryType:
 		if valueBytes, ok := variableWidthValueBytes(data, window, false); ok {
 			return validityBytes + (rows+1)*4 + valueBytes
@@ -820,12 +908,21 @@ func (p *Protocol) decodeIPCWithValidation(
 	}
 
 	source := bytes.NewReader(data)
-	reader, err := ipc.NewReader(source, ipc.WithAllocator(p.allocator))
+	// In arrow-go v18.7.0, NewReader does not pass size limits to its message
+	// reader. Construct it separately so the configured body limit is enforced.
+	messages := ipc.NewMessageReader(source,
+		ipc.WithAllocator(p.allocator), ipc.WithBodySizeLimit(p.maxBodyBytes))
+	reader, err := ipc.NewReaderFromMessageReader(messages, ipc.WithAllocator(p.allocator))
 	if err != nil {
+		messages.Release()
 		return nil, fmt.Errorf("arrow protocol: IPC: invalid Arrow IPC stream: %w", err)
 	}
 	defer reader.Release()
-	if !exactSchemaEqual(reader.Schema(), p.schema) {
+	schema := p.schema
+	if validateRecord {
+		schema = p.inputSchema
+	}
+	if !exactSchemaEqual(reader.Schema(), schema) {
 		return nil, fmt.Errorf("arrow protocol: IPC schema does not exactly match stream schema")
 	}
 	if !reader.Next() {
@@ -882,7 +979,7 @@ func (p *Protocol) serializeIPC(
 	// Pre-size only uncompressed output. The payload keeps the whole backing
 	// array, so a compressed output that was sized to the decoded bytes would be
 	// charged at its uncompressed size.
-	if p.compression == CompressionNone {
+	if p.compression == CompressionNone && p.dictionaryColumns == 0 {
 		// The body is the decoded buffers plus per-entry framing. The wire input
 		// bounds the same bytes, so the larger of the two sizes it.
 		bodyBytes, err := addInt64Saturating(

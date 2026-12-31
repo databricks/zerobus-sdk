@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	flatbuffers "github.com/google/flatbuffers/go"
 )
 
@@ -61,6 +62,11 @@ type ipcExpansion struct {
 	decodedBodyBytes int64
 	// bufferEntries counts buffer vector entries, variadic included.
 	bufferEntries int64
+	// Dictionary entries and batch rows bound hydration before admission.
+	dictionaryPerRow   int64
+	dictionaryBitmaps  int64
+	dictionaryOverhead int64
+	rows               int64
 }
 
 func (e *ipcExpansion) add(other ipcExpansion) error {
@@ -75,7 +81,7 @@ func (e *ipcExpansion) add(other ipcExpansion) error {
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
 // materializing Arrow arrays.
-func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
+func preflightIPCExpansion(data []byte, schema *arrow.Schema) (expansion ipcExpansion, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("arrow protocol: invalid IPC metadata: %v", recovered)
@@ -92,6 +98,7 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 	position := int64(0)
 	sawSchema := false
 	sawRecordBatch := false
+	var dictionaryTypes map[int64]ipcDictionaryType
 	for position < int64(len(data)) {
 		first, next, takeErr := takeIPCBytes(data, position, 4)
 		if takeErr != nil {
@@ -182,6 +189,12 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 				)
 			}
 			sawSchema = true
+			if schema != nil && schema.IsNativeEndian() {
+				dictionaryTypes, err = ipcDictionaryTypes(message, schema)
+				if err != nil {
+					return ipcExpansion{}, err
+				}
+			}
 		case ipcHeaderDictionaryBatch:
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC dictionary message is out of order")
@@ -202,6 +215,32 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 			if err != nil {
 				return ipcExpansion{}, err
 			}
+			perRow, bitmaps, overhead, ok := ipcDictionaryPerRow(header, recordBatch, body, dictionaryTypes)
+			if !ok {
+				uses := int64(1)
+				if schema != nil {
+					uses = max(int64(schema.NumFields()), 1)
+					if id, valid := ipcInt64Field(header, 4); valid && dictionaryTypes[id].uses > 0 {
+						uses = dictionaryTypes[id].uses
+					}
+				}
+				perRow = saturatingProduct(uses, saturatingSum(batchExpansion.decodedBodyBytes, saturatingProduct(batchExpansion.bufferEntries, 32)))
+				if id, valid := ipcInt64Field(header, 4); valid && dictionaryTypes[id].value != nil {
+					typ := dictionaryTypes[id].value
+					if arrow.IsBinaryLike(typ.ID()) || arrow.IsLargeBinaryLike(typ.ID()) {
+						width := int64(4)
+						if arrow.IsLargeBinaryLike(typ.ID()) {
+							width = 8
+						}
+						perRow = saturatingProduct(uses, saturatingSum(batchExpansion.decodedBodyBytes, width))
+						bitmaps = uses
+						overhead = saturatingProduct(uses, saturatingSum(width, saturatingProduct(batchExpansion.bufferEntries, 32)))
+					}
+				}
+			}
+			expansion.dictionaryPerRow = saturatingSum(expansion.dictionaryPerRow, perRow)
+			expansion.dictionaryBitmaps = saturatingSum(expansion.dictionaryBitmaps, bitmaps)
+			expansion.dictionaryOverhead = saturatingSum(expansion.dictionaryOverhead, overhead)
 		case ipcHeaderRecordBatch:
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf(
@@ -217,6 +256,16 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 			recordBatch, headerErr := ipcMessageHeader(message)
 			if headerErr != nil {
 				return ipcExpansion{}, headerErr
+			}
+			rowPosition, hasRows, rowErr := ipcTableField(recordBatch, recordBatchLengthSlot, 8)
+			if rowErr != nil {
+				return ipcExpansion{}, rowErr
+			}
+			if hasRows {
+				expansion.rows = int64(binary.LittleEndian.Uint64(recordBatch.Bytes[rowPosition : rowPosition+8]))
+				if expansion.rows < 0 {
+					return ipcExpansion{}, fmt.Errorf("arrow protocol: invalid IPC RecordBatch row count %d", expansion.rows)
+				}
 			}
 			batchExpansion, expansionErr := ipcBatchBufferBytes(recordBatch, body)
 			if expansionErr != nil {

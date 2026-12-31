@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -390,6 +392,14 @@ func assertInvalidIPC(t *testing.T, err error, want string) {
 	}
 }
 
+func assertInvalidIPCContains(t *testing.T, err error, prefix, part string) {
+	t.Helper()
+	assertInvalidIPCPrefix(t, err, prefix)
+	if !strings.Contains(err.Error(), part) {
+		t.Fatalf("error = %q, want %q", err, part)
+	}
+}
+
 func assertInvalidIPCPrefix(t *testing.T, err error, wantPrefix string) {
 	t.Helper()
 	if err == nil {
@@ -521,6 +531,53 @@ func TestEncodeIPCCanonicalizesOneBatch(t *testing.T) {
 	if got := readIDs(t, payload.IPCBytes()); !equalInt32(got, want) {
 		t.Fatalf("canonical ids = %v, want %v", got, want)
 	}
+}
+
+func TestIPCBodyLimitAppliesToInputAndCanonicalReads(t *testing.T) {
+	schema := idSchema(nil)
+	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1, 2, 3, 4, 5})
+	defer record.Release()
+	input := serializeRecords(t, schema, record)
+	limited, err := New(schema, Options{MaxBufferedPayloadBytes: 8})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = limited.EncodeIPC(input)
+	assertInvalidIPCContains(t, err, "arrow protocol: IPC: record batch read failed:", "24 exceeds limit 8")
+	_, err = limited.decodeCanonicalIPC(input)
+	if err == nil || !strings.HasPrefix(err.Error(), "arrow protocol: IPC: record batch read failed:") || !strings.Contains(err.Error(), "24 exceeds limit 8") {
+		t.Fatalf("decodeCanonicalIPC error = %v", err)
+	}
+	allowed, err := New(schema, Options{MaxBufferedPayloadBytes: 24})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	payload, err := allowed.EncodeIPC(input)
+	if err != nil {
+		t.Fatalf("EncodeIPC at limit: %v", err)
+	}
+	decoded, err := allowed.decodeCanonicalIPC(payload.IPCBytes())
+	if err != nil {
+		t.Fatalf("decodeCanonicalIPC at limit: %v", err)
+	}
+	decoded.Release()
+}
+
+func TestEncodeRecordBatchClassifiesBodyLimit(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.StringView}}, nil)
+	builder := array.NewStringViewBuilder(memory.DefaultAllocator)
+	builder.Append("value")
+	column := builder.NewArray()
+	builder.Release()
+	defer column.Release()
+	batch := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+	defer batch.Release()
+	p, err := New(schema, Options{MaxBufferedPayloadBytes: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.EncodeRecordBatch(batch)
+	assertInvalidIPCContains(t, err, "arrow protocol: decode canonical IPC for Flight planning: arrow protocol: IPC: record batch read failed:", "16 exceeds limit 8")
 }
 
 func TestEncodeIPCInputValidation(t *testing.T) {
@@ -1142,13 +1199,41 @@ func TestCompressedIPCOutputBoundsRetainedSize(t *testing.T) {
 	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
-func TestDictionarySchemaIsRejected(t *testing.T) {
-	schema, record := dictionaryBatch(t, memory.DefaultAllocator, 32, 4, 8)
-	defer record.Release()
-	_, err := New(schema, Options{})
-	want := "arrow protocol: dictionary fields are not supported by Flight encoding"
-	if err == nil || err.Error() != want {
-		t.Fatalf("New error = %v, want %q", err, want)
+type dictionaryExtension struct{ arrow.ExtensionBase }
+
+func (*dictionaryExtension) ArrayType() reflect.Type                  { return nil }
+func (*dictionaryExtension) ExtensionName() string                    { return "test.dictionary" }
+func (*dictionaryExtension) ExtensionEquals(arrow.ExtensionType) bool { return false }
+func (*dictionaryExtension) Serialize() string                        { return "" }
+func (*dictionaryExtension) Deserialize(arrow.DataType, string) (arrow.ExtensionType, error) {
+	return nil, nil
+}
+func (*dictionaryExtension) String() string { return "test.dictionary" }
+
+func TestUnsupportedSchemaTypesAreRejected(t *testing.T) {
+	dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+	viewMessage := "arrow protocol: nested view fields are not supported by Flight encoding"
+	dictMessage := "arrow protocol: only top-level dictionary fields are supported by Flight encoding"
+	tests := []struct {
+		name string
+		typ  arrow.DataType
+		want string
+	}{
+		{"list string view", arrow.ListOf(arrow.BinaryTypes.StringView), viewMessage},
+		{"struct dictionary", arrow.StructOf(arrow.Field{Name: "d", Type: dict}), dictMessage},
+		{"extension dictionary", &dictionaryExtension{arrow.ExtensionBase{Storage: dict}}, dictMessage},
+		{"dense union", arrow.DenseUnionOf([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32}}, []arrow.UnionTypeCode{0}), "arrow protocol: dense union fields are not supported by Flight encoding"},
+		{"struct binary view", arrow.StructOf(arrow.Field{Name: "v", Type: arrow.BinaryTypes.BinaryView}), viewMessage},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: test.typ}}, nil)
+			_, err := New(schema, Options{})
+			var classified interface{ IsRetryable() bool }
+			if err == nil || err.Error() != test.want || !errors.As(err, &classified) || classified.IsRetryable() {
+				t.Fatalf("New error = %v, want %q and non-retryable", err, test.want)
+			}
+		})
 	}
 }
 
@@ -1547,6 +1632,25 @@ func TestNestedSliceAdmissionCoversHeavyTailRows(t *testing.T) {
 			estimate,
 			payload.RetainedSize(),
 		)
+	}
+}
+
+func TestExtensionListWindowChargesOnlyItsRows(t *testing.T) {
+	lists := array.NewListBuilder(memory.DefaultAllocator, arrow.BinaryTypes.String)
+	defer lists.Release()
+	items := lists.ValueBuilder().(*array.StringBuilder)
+	lists.Append(true)
+	items.Append("x")
+	lists.Append(true)
+	items.Append(strings.Repeat("y", 1<<20))
+	storage := lists.NewArray()
+	defer storage.Release()
+	extType := extensions.NewOpaqueType(storage.DataType(), "list", "test")
+	column := array.NewExtensionArrayWithStorage(extType, storage)
+	defer column.Release()
+	window := rowWindow{offset: 0, length: 1}
+	if got := arrayDataSize(column.Data(), window, make(map[*memory.Buffer]struct{})); got >= 1<<10 {
+		t.Fatalf("one-row extension list size = %d, want only the first entry", got)
 	}
 }
 
