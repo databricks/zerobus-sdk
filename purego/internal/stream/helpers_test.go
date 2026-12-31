@@ -374,6 +374,8 @@ type gracefulFakeRPC struct {
 	abortOnce sync.Once
 	endOnce   sync.Once
 	ended     atomic.Bool
+	// endErr, when set before serverEnd, is what Recv returns instead of io.EOF.
+	endErr error
 }
 
 func newGracefulFakeRPC() *gracefulFakeRPC {
@@ -394,6 +396,9 @@ func (f *gracefulFakeRPC) Recv() (*zerobuspb.EphemeralStreamResponse, error) {
 	select {
 	case resp, ok := <-f.recvs:
 		if !ok {
+			if f.endErr != nil {
+				return nil, f.endErr
+			}
 			return nil, io.EOF
 		}
 		return resp, nil

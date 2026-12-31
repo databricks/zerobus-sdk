@@ -529,6 +529,33 @@ func TestCoreStreamCloseDrainsGracefully(t *testing.T) {
 	waitCondition(t, func() bool { return cb.ackCount() == 1 }, time.Second)
 }
 
+// TestCoreStreamCloseRecordsDrainStatus pins that a server status that ends
+// Close's drain reaches Stats, as in Rust.
+func TestCoreStreamCloseRecordsDrainStatus(t *testing.T) {
+	rpc := newGracefulFakeRPC()
+	rpc.endErr = status.Error(codes.Unavailable, "server closing")
+	cs := newCoreForTest(testParams(), testConfig(), &gracefulOpener{rpc: rpc}, &recordingCallback{})
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cs.Close() }()
+	select {
+	case <-rpc.closeSent:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not half-close the send side")
+	}
+	rpc.serverEnd()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after the server ended the stream")
+	}
+	if got := cs.Counters().LastError; status.Code(got) != codes.Unavailable {
+		t.Fatalf("LastError = %v, want the Unavailable drain status", got)
+	}
+}
+
 func TestCoreStreamCloseAbortsBlockedGracefulRecv(t *testing.T) {
 	rpc := newGracefulFakeRPC()
 	cfg := testConfig()

@@ -16,6 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
@@ -1190,10 +1193,16 @@ waitLoop:
 		// gracefulTeardown may have unblocked a Recv that was already
 		// returning a definitive rejection as Close cancelled the lifecycle.
 		// Preserve that result so the supervisor still invalidates credentials.
+		// A server status that ends the drain is recorded for Stats, as in Rust;
+		// Canceled is the SDK's own abort. Close keeps its own result.
 		select {
 		case receiverErr := <-receiverExitCh:
 			if transport.IsAuthRejection(receiverErr) {
 				cause = receiverErr
+			}
+			if st, ok := status.FromError(receiverErr); ok && receiverErr != nil &&
+				st.Code() != codes.Canceled {
+				cs.recordError(receiverErr)
 			}
 		default:
 		}
