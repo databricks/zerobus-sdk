@@ -199,7 +199,7 @@ func WithMaxInflight(n int) StreamOption {
 // WithMaxBufferedPayloadBytes caps the estimated encoded memory retained by
 // queued and in-flight payloads. Whichever of this and WithMaxInflight binds
 // first applies backpressure. For Arrow streams, it also limits individual
-// decoded IPC bodies and a positive value must be at least 65,600 bytes. A
+// decoded IPC bodies and a positive value must be at least 65,632 bytes. A
 // non-positive value keeps the default.
 func WithMaxBufferedPayloadBytes(n int64) StreamOption {
 	return func(c *streamConfig) { c.cfg.MaxBufferedPayloadBytes = n }
