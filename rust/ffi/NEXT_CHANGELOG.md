@@ -176,6 +176,13 @@
 
 ### Bug Fixes
 
+- The released `libzerobus_ffi.a` static archives (Linux glibc and musl, macOS, and
+  MinGW Windows) no longer carry LLVM bitcode sections (`.llvmbc`, `.llvmcmd`, or
+  `__LLVM,__bitcode` and `__LLVM,__cmdline` on macOS). Go 1.27.4 refuses to link an
+  archive with them (`disallowed LTO section ".llvmbc"`). The MSVC `zerobus_ffi.lib`
+  is unchanged
+  ([#1108](https://github.com/databricks/zerobus-sdk/issues/1108)).
+
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
   ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The
@@ -328,6 +335,20 @@
   reaches this path today. No ABI change; `zerobus.h` is unchanged.
 
 ### Behavior Changes
+
+- Behavior change (no API change): `zerobus_sdk_recreate_stream`,
+  `zerobus_sdk_recreate_arrow_stream`, their `_async` forms and the Arrow
+  `_with_copy` forms now allow one recreate per source stream
+  ([#1506](https://github.com/databricks/zerobus-sdk/issues/1506)). A second
+  recreate of the same source, or one that starts while another runs, fails with a
+  non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. Before, each recreate replayed
+  the same unacknowledged records again, so they were written twice. A recreate
+  whose new stream fails to open or to take the replay leaves the source
+  recreatable; a failed replay may already have re-sent records, so a retry can
+  write them twice.
+
+  Migration: recreate the stream that the recreate returned instead of the source
+  again.
 
 - A stream create with `max_inflight_requests` or `server_lack_of_ack_timeout_ms`
   set to 0 now fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT` error

@@ -6,6 +6,8 @@ import java.nio.channels.Channels;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.VectorSchemaRoot;
@@ -50,8 +52,8 @@ import org.slf4j.LoggerFactory;
  *
  * <h3>Thread Safety</h3>
  *
- * <p>This class is <b>not thread-safe</b>. Each stream instance should be used from a single
- * thread.
+ * <p>This class is <b>not thread-safe</b>. Except for {@link #isClosed()}, do not call its methods
+ * concurrently from multiple threads.
  *
  * <h3>Dependencies</h3>
  *
@@ -73,6 +75,9 @@ public class ZerobusArrowStream implements AutoCloseable {
 
   // Native handle to the Rust Arrow stream object.
   private volatile long nativeHandle;
+  // Protect isClosed() from a concurrent native handle destruction.
+  private final ReentrantReadWriteLock handleLock = new ReentrantReadWriteLock();
+  private final AtomicBoolean closing = new AtomicBoolean();
 
   // Stream properties.
   private final String tableName;
@@ -86,6 +91,8 @@ public class ZerobusArrowStream implements AutoCloseable {
 
   // Cached unacked batches (populated on close for use in recreateArrowStream).
   private volatile List<byte[]> cachedUnackedBatches;
+
+  private final RecreateGuard recreateGuard = new RecreateGuard();
 
   /** Package-private constructor. Use {@link ZerobusSdk#streamBuilder()} to create instances. */
   ZerobusArrowStream(
@@ -192,48 +199,91 @@ public class ZerobusArrowStream implements AutoCloseable {
   public void close() throws ZerobusException {
     long handle = nativeHandle;
     if (handle != 0) {
-      ZerobusException closeFailure = null;
+      boolean ownsClosing = closing.compareAndSet(false, true);
       try {
-        // Close the stream first (flushes pending batches).
-        nativeClose(handle);
-      } catch (ZerobusException e) {
-        // Preserve any unacknowledged batches even when close reports a flush failure.
-        closeFailure = e;
-      }
+        ZerobusException closeFailure = null;
+        try {
+          // Close the stream first (flushes pending batches).
+          nativeClose(handle);
+        } catch (ZerobusException e) {
+          // Preserve any unacknowledged batches even when close reports a flush failure.
+          closeFailure = e;
+        }
 
-      // Cache unacked batches before destroying the handle (for recreateArrowStream)
-      List<byte[]> unackedBatches;
-      try {
-        unackedBatches = nativeGetUnackedBatches(handle);
-      } catch (ZerobusException cacheFailure) {
-        // Retain the native handle so callers can retry recovery instead of reporting an empty
-        // result and silently losing data.
+        // Cache unacked batches before destroying the handle (for recreateArrowStream)
+        List<byte[]> unackedBatches;
+        try {
+          unackedBatches = nativeGetUnackedBatches(handle);
+        } catch (ZerobusException cacheFailure) {
+          // Retain the native handle so callers can retry recovery instead of reporting an empty
+          // result and silently losing data.
+          if (closeFailure != null) {
+            closeFailure.addSuppressed(cacheFailure);
+            throw closeFailure;
+          }
+          throw cacheFailure;
+        }
+        cachedUnackedBatches = unackedBatches;
+
+        // Recovery data is safely owned by Java; the native stream can now be destroyed.
+        destroyHandle(handle);
+        logger.info("Arrow stream closed");
+
         if (closeFailure != null) {
-          closeFailure.addSuppressed(cacheFailure);
           throw closeFailure;
         }
-        throw cacheFailure;
-      }
-      cachedUnackedBatches = unackedBatches;
-
-      // Recovery data is safely owned by Java; the native stream can now be destroyed.
-      nativeHandle = 0;
-      nativeDestroy(handle);
-      logger.info("Arrow stream closed");
-
-      if (closeFailure != null) {
-        throw closeFailure;
+      } finally {
+        if (ownsClosing) {
+          closing.set(false);
+        }
       }
     }
   }
 
   /**
-   * Returns whether the stream is closed.
+   * Returns whether the stream is closed or closing, without waiting for stream operations. This
+   * method may be called concurrently with another stream operation. It may return true before
+   * {@link #close()} returns. Wait for close to return before calling {@link #getUnackedBatches()}
+   * or {@link ZerobusSdk#recreateArrowStream(ZerobusArrowStream)}.
    *
-   * @return true if the stream is closed
+   * @return true if the stream is closed or closing
    */
   public boolean isClosed() {
-    return nativeHandle == 0 || nativeIsClosed(nativeHandle);
+    if (closing.get() || !handleLock.readLock().tryLock()) {
+      return true;
+    }
+    try {
+      long handle = nativeHandle;
+      return closing.get() || handle == 0 || nativeIsClosed(handle);
+    } finally {
+      handleLock.readLock().unlock();
+    }
+  }
+
+  // Recreation must not release the handle until close has finished using it.
+  final boolean isClosedForRecreation() {
+    if (closing.get() || !handleLock.readLock().tryLock()) {
+      return false;
+    }
+    try {
+      long handle = nativeHandle;
+      // Check again: a close can start while the native check runs.
+      return (handle == 0 || nativeIsClosed(handle)) && !closing.get();
+    } finally {
+      handleLock.readLock().unlock();
+    }
+  }
+
+  private void destroyHandle(long handle) {
+    handleLock.writeLock().lock();
+    try {
+      if (nativeHandle == handle) {
+        nativeHandle = 0;
+        nativeDestroy(handle);
+      }
+    } finally {
+      handleLock.writeLock().unlock();
+    }
   }
 
   // ==================== Accessors ====================
@@ -298,6 +348,10 @@ public class ZerobusArrowStream implements AutoCloseable {
     return headersProvider;
   }
 
+  RecreateGuard.ClaimResult tryClaimRecreation() {
+    return recreateGuard.tryClaim();
+  }
+
   /** Ensures recovery batches are owned by Java and releases any retained native source stream. */
   List<byte[]> cacheAndReleaseUnackedBatches() throws ZerobusException {
     long handle = nativeHandle;
@@ -307,8 +361,7 @@ public class ZerobusArrowStream implements AutoCloseable {
 
     List<byte[]> batches = nativeGetUnackedBatches(handle);
     cachedUnackedBatches = batches;
-    nativeHandle = 0;
-    nativeDestroy(handle);
+    destroyHandle(handle);
     return batches;
   }
 
@@ -320,8 +373,7 @@ public class ZerobusArrowStream implements AutoCloseable {
   void discardFailedRecreation() {
     long handle = nativeHandle;
     if (handle != 0) {
-      nativeHandle = 0;
-      nativeDestroy(handle);
+      destroyHandle(handle);
     }
   }
 
@@ -392,15 +444,7 @@ public class ZerobusArrowStream implements AutoCloseable {
 
   // ==================== Native methods implemented in Rust ====================
 
-  /**
-   * Destroys a native handle that no stream object owns, for a create whose stream constructor
-   * threw.
-   */
-  static void destroyUnownedHandle(long handle) {
-    nativeDestroy(handle);
-  }
-
-  private static native void nativeDestroy(long handle);
+  static native void nativeDestroy(long handle);
 
   private native long nativeIngestBatch(long handle, byte[] batchData);
 

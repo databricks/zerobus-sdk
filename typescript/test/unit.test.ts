@@ -1825,7 +1825,7 @@ describe('Personal access token authentication (Private Preview)', () => {
         }
     });
 
-    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError & { code?: string }> {
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError> {
         try {
             await call();
         } catch (err) {
@@ -1939,6 +1939,92 @@ describe('Personal access token authentication (Private Preview)', () => {
     }
 });
 
+describe('OAuth client credential type validation', () => {
+    const SECRET = 'credential-type-test-secret-value';
+    const badValues = [
+        ['number', 987654321, '987654321'],
+        ['object', { value: SECRET }, SECRET],
+        ['undefined', undefined, SECRET],
+        ['null', null, SECRET],
+        ['Buffer', Buffer.from(SECRET), SECRET],
+        ['String object', new String(SECRET), SECRET],
+    ] as const;
+    const REFUSED_ENDPOINT = 'http://127.0.0.1:1';
+    const tableProperties: TableProperties = { tableName: 'main.default.credential_type_test' };
+    const options: StreamConfigurationOptions = { recordType: RecordType.Json, recovery: false };
+
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError> {
+        try {
+            await call();
+        } catch (err) {
+            assert.ok(err instanceof Error, 'expected an Error');
+            return err;
+        }
+        assert.fail('expected the call to reject');
+    }
+
+    function assertInvalidCredential(err: ZerobusSdkError, name: 'clientId' | 'clientSecret', secret: string) {
+        assert.strictEqual(err.message, `${name} must be a string`);
+        assert.strictEqual(err.code, 'StringExpected');
+        assert.ok(!err.message.includes(secret), 'error message must not contain the secret');
+        assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the secret');
+    }
+
+    for (const [entry, Sdk] of [
+        ['native binding', ZerobusSdk],
+        ['wrapper', WrappedZerobusSdk],
+    ] as const) {
+        const newSdk = () => new Sdk(REFUSED_ENDPOINT, REFUSED_ENDPOINT);
+
+        for (const name of ['clientId', 'clientSecret'] as const) {
+            for (const [kind, value, secret] of badValues) {
+                it(`${entry} createStream rejects ${kind} ${name} without echoing its value`, async () => {
+                    const err = await rejectionOf(() => name === 'clientId'
+                        ? newSdk().createStream(tableProperties, value as any, 'unused-secret', options)
+                        : newSdk().createStream(tableProperties, 'unused-id', value as any, options));
+                    assertInvalidCredential(err, name, secret);
+                });
+
+                if (typeof (ZerobusSdk.prototype as any).createArrowStream === 'function') {
+                    it(`${entry} createArrowStream rejects ${kind} ${name} without echoing its value`, async () => {
+                        const create = (sdk: any) => name === 'clientId'
+                            ? sdk.createArrowStream(
+                                { tableName: 'main.default.credential_type_test', schemaFields: [{ name: 'x', dataType: ArrowDataType.Int32 }] },
+                                value, 'unused-secret', { recovery: false },
+                            )
+                            : sdk.createArrowStream(
+                                { tableName: 'main.default.credential_type_test', schemaFields: [{ name: 'x', dataType: ArrowDataType.Int32 }] },
+                                'unused-id', value, { recovery: false },
+                            );
+                        const err = await rejectionOf(() => create(newSdk()));
+                        assertInvalidCredential(err, name, secret);
+                    });
+                }
+            }
+
+            it(`${entry} createStream validates ${name} with a headers provider`, async () => {
+                const value = { value: SECRET };
+                const provider = { getHeadersCallback: () => [] as Array<[string, string]> };
+                const err = await rejectionOf(() => name === 'clientId'
+                    ? newSdk().createStream(tableProperties, value as any, 'unused-secret', options, provider)
+                    : newSdk().createStream(tableProperties, 'unused-id', value as any, options, provider));
+                assertInvalidCredential(err, name, SECRET);
+            });
+        }
+    }
+
+    for (const name of ['clientId', 'clientSecret'] as const) {
+        for (const [kind, value, secret] of badValues) {
+            it(`getToken rejects ${kind} ${name} without echoing its value`, async () => {
+                const err = await rejectionOf(() => name === 'clientId'
+                    ? getToken(REFUSED_ENDPOINT, 'main.default.credential_type_test', value as any, 'unused-secret', 'test-workspace')
+                    : getToken(REFUSED_ENDPOINT, 'main.default.credential_type_test', 'unused-id', value as any, 'test-workspace'));
+                assertInvalidCredential(err, name, secret);
+            });
+        }
+    }
+});
+
 describe('Unary client', () => {
     // Connections target a refused loopback port, so a call that gets past argument
     // validation fails fast on the connection. The client is created without network
@@ -1970,7 +2056,7 @@ describe('Unary client', () => {
         }
     });
 
-    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError & { code?: string }> {
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError> {
         try {
             await call();
         } catch (err) {
@@ -2124,7 +2210,9 @@ describe('Unary client', () => {
                 const err = await rejectionOf(() =>
                     newSdk().createUnaryClient(TABLE, { oauth: credentials } as unknown as UnaryClientAuth, undefined)
                 );
-                assert.strictEqual(err.message, `auth.oauth.${field} must be a non-empty string`);
+                assert.strictEqual(err.message, `auth.oauth.${field} must be a string`);
+                assert.strictEqual(err.code, 'StringExpected');
+                assert.ok(!err.message.includes(SECRET), 'error message must not contain the value');
                 assert.ok(!String(err.stack).includes(SECRET), 'error stack must not contain the value');
             });
         }
@@ -2155,7 +2243,7 @@ describe('Unary client', () => {
                     newSdk().createUnaryClient(TABLE, { personalAccessToken: value as unknown as string }, undefined)
                 );
                 assert.strictEqual(err.code, 'StringExpected');
-                assert.match(err.message, /^auth\.personalAccessToken must be a non-empty string$/);
+                assert.match(err.message, /^auth\.personalAccessToken must be a string$/);
                 assert.ok(!err.message.includes(secret), 'error message must not contain the value');
                 assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the value');
             });
@@ -2483,6 +2571,19 @@ describe('Unary client', () => {
         it('ingestRecord accepts an object with a non-function constructor field', async () => {
             // "constructor" is a plain data field here, not the protobuf marker.
             const err = await rejectionOf(() => client.ingestRecord({ constructor: 'event', id: 1 }));
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /type mismatch/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+            assert.match(err.message, /Token fetch failed/);
+        });
+
+        it('ingestRecord accepts an object whose class has a non-function encode', async () => {
+            // `encode` is a plain static field here, so this is not a protobuf message.
+            class Row {
+                static encode = 'utf8';
+                id = 1;
+            }
+            const err = await rejectionOf(() => client.ingestRecord(new Row()));
             assert.doesNotMatch(err.message, /accepts only JSON records/);
             assert.doesNotMatch(err.message, /type mismatch/);
             assert.doesNotMatch(err.message, /not a single JSON object/);

@@ -168,14 +168,15 @@ internal static class NativeArrowInterop
         return ptr;
     }
 
+    // After any C Data ingest, copies every unacknowledged batch into SDK-owned buffers first.
     internal static IntPtr RecreateStream(IntPtr sdk, IntPtr source)
     {
         var result = CResult.Create();
         IntPtr ptr;
-        try { ptr = NativeMethods.SdkRecreateArrowStream(sdk, source, ref result); }
+        try { ptr = NativeMethods.SdkRecreateArrowStreamWithCopy(sdk, source, ref result); }
         catch (EntryPointNotFoundException ex)
         {
-            throw RequiresNewerFfi("zerobus_sdk_recreate_arrow_stream", "RecreateStream", ex);
+            throw RequiresNewerFfi("zerobus_sdk_recreate_arrow_stream_with_copy", "RecreateStream", ex);
         }
         if (ptr == IntPtr.Zero)
             throw NativeInterop.ToException(ref result)
@@ -220,11 +221,11 @@ internal static class NativeArrowInterop
 #if DEBUG
             BeforeAsyncScheduleForTest?.Invoke();
 #endif
-            scheduled = NativeMethods.SdkRecreateArrowStreamAsync(sdk, source, callback, IntPtr.Zero, ref result);
+            scheduled = NativeMethods.SdkRecreateArrowStreamWithCopyAsync(sdk, source, callback, IntPtr.Zero, ref result);
         }
         catch (Exception ex)
         {
-            NativeInterop.ScheduleThrew(handle, "zerobus_sdk_recreate_arrow_stream_async", "RecreateStreamAsync", ex);
+            NativeInterop.ScheduleThrew(handle, "zerobus_sdk_recreate_arrow_stream_with_copy_async", "RecreateStreamAsync", ex);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async Arrow stream recreation");
