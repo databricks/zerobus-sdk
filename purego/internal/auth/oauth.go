@@ -576,6 +576,10 @@ type TokenError struct {
 func (e *TokenError) Error() string     { return "auth: oauth: " + e.msg }
 func (e *TokenError) IsRetryable() bool { return e.retryable }
 
+// HTTPStatus returns the token endpoint's HTTP status, or 0 when the failure
+// was not an HTTP error response. Logs use it as the failure class.
+func (e *TokenError) HTTPStatus() int { return e.httpStatus }
+
 // Unwrap exposes the cause so [errors.Is]/[errors.As] can inspect it.
 func (e *TokenError) Unwrap() error { return e.cause }
 

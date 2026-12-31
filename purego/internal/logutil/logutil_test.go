@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"testing"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
@@ -16,13 +17,8 @@ import (
 func TestFailureReason(t *testing.T) {
 	timeoutErr := &net.OpError{Op: "dial", Err: &timeoutError{}}
 	plainNetErr := &net.OpError{Op: "dial", Err: errors.New("connection refused")}
-	// A net.Error whose Timeout() reports false and no OpError must stay
-	// generic, so a wrapped timeout interface error alone is not enough.
-	type netTimeout interface {
-		error
-		Timeout() bool
-	}
-	var _ netTimeout = timeoutErr
+	// A net.Error whose Timeout() reports false and no OpError stays generic.
+	urlErr := &url.Error{Op: "Get", URL: "https://example.com", Err: errors.New("refused")}
 
 	for _, tc := range []struct {
 		name       string
@@ -38,6 +34,8 @@ func TestFailureReason(t *testing.T) {
 		{"header budget", fmt.Errorf("mint: %w", authctx.ErrHeadersBudgetExceeded), 0, "timeout"},
 		{"net timeout", timeoutErr, 0, "timeout"},
 		{"network", plainNetErr, 0, "network"},
+		{"net.Error without timeout", urlErr, 0, "error"},
+		{"status in the chain", fmt.Errorf("open: %w", statusError(503)), 0, "http_503"},
 		{"plain error", errors.New("boom"), 0, "error"},
 		{"nil error", nil, 0, "error"},
 	} {
@@ -54,3 +52,8 @@ type timeoutError struct{}
 
 func (*timeoutError) Error() string { return "i/o timeout" }
 func (*timeoutError) Timeout() bool { return true }
+
+type statusError int
+
+func (e statusError) Error() string   { return "http error" }
+func (e statusError) HTTPStatus() int { return int(e) }

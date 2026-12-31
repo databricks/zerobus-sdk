@@ -98,7 +98,12 @@ superviseLoop:
 				switch {
 				case !allowed:
 					// Recovery disabled allows one attempt and no reconnects.
-					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream recovery is disabled",
+					// A stream that opened and then failed is an Error, as below.
+					level := slog.LevelWarn
+					if openedOnce {
+						level = slog.LevelError
+					}
+					cs.cfg.Logger.Log(lifecycleCtx, level, "stream recovery is disabled",
 						"table", cs.params.TableName, "stream_id", cs.clientID,
 						"attempt", failedAttempts, "max_attempts", 1,
 						"reason", logReason(err), "retryable", isRetryable(err))
@@ -277,7 +282,16 @@ superviseLoop:
 			break
 		}
 		if !isOpenFailure {
-			// An established stream was lost. Failed opens before it don't count
+			// An established stream was lost. Like the Rust core, log the loss
+			// once at Error when recovery follows; a clean server close is not
+			// a failure. With recovery disabled, the disabled event is the
+			// Error.
+			if cs.cfg.Recovery.enabled() && !errors.Is(runErr, errServerClosedStream) {
+				cs.cfg.Logger.ErrorContext(lifecycleCtx, "stream lost",
+					"table", cs.params.TableName, "stream_id", cs.clientID,
+					"reason", logReason(runErr), "retryable", true)
+			}
+			// Failed opens before it don't count
 			// against its budget, once per run; a stream that keeps dying right
 			// after opening still uses up the budget, as before.
 			if !afterLostStream && failedAttempts > 0 {

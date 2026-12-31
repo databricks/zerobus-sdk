@@ -54,6 +54,10 @@ func (e *FetchError) Error() string {
 func (e *FetchError) Unwrap() error     { return e.cause }
 func (e *FetchError) IsRetryable() bool { return e.retryable }
 
+// HTTPStatus returns the HTTP status, or 0 when the failure was not an HTTP
+// error response. Logs use it as the failure class.
+func (e *FetchError) HTTPStatus() int { return e.httpStatus }
+
 // Config configures a schema fetcher.
 type Config struct {
 	Logger            *slog.Logger

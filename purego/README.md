@@ -68,7 +68,9 @@ events use the same class names. A token mint failure event also names a
 trigger, the reason the mint ran (for example a cold cache or a schema fetch).
 Retry events log at Warn with `attempt` (failed attempts so far) and
 `max_attempts`. A stream that opened and then fails, or exhausts its recovery
-budget, logs at Error; a failed first open logs at Warn. A nil logger disables
+budget, logs at Error; a failed first open logs at Warn. The loss of an open
+stream logs once at Error before its reconnects; a clean server close does
+not. A nil logger disables
 SDK logging. Callback panic values appear in the log.
 
 ```go

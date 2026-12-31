@@ -3404,6 +3404,8 @@ func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
 			if _, ok := event["backoff"]; ok {
 				t.Fatalf("retry event logs the delay twice: %v", event)
 			}
+		case "stream lost":
+			t.Fatalf("a clean server close logged a loss: %v", event)
 		case "stream recovery exhausted":
 			exhausted++
 			// After a lost stream: 2 reconnects made, 2 allowed. The event
@@ -3419,6 +3421,37 @@ func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
 	}
 	if retries != 2 || exhausted != 1 {
 		t.Fatalf("retries = %d, exhausted = %d", retries, exhausted)
+	}
+}
+
+// The loss of an established stream logs one Error, as in the Rust core,
+// before the recovery logs.
+func TestCoreStreamLogsLostStreamOnceAtError(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.RecoveryBackoff = 10 * time.Millisecond
+	opener := &terminalRecvCountingOpener{rpc: newTerminalRecvRPC()}
+	opener.rpc.recvErr <- status.Error(codes.Unavailable, "server restarting")
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	waitCondition(t, func() bool { return opener.attempts.Load() == 2 }, time.Second)
+	_ = cs.Close()
+	decoder := json.NewDecoder(&logs)
+	var lost int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] == "stream lost" {
+			lost++
+			if event["level"] != "ERROR" || event["reason"] != "Unavailable" || event["stream_id"] != cs.ID() {
+				t.Fatalf("lost event = %v", event)
+			}
+		}
+	}
+	if lost != 1 {
+		t.Fatalf("lost events = %d, want 1", lost)
 	}
 }
 
@@ -3613,8 +3646,9 @@ func TestCoreStreamLogsDisabledRecovery(t *testing.T) {
 		}
 		if event["msg"] == "stream recovery is disabled" {
 			disabled++
+			// The stream opened before it failed, so the event is an Error.
 			if event["attempt"] != float64(1) || event["max_attempts"] != float64(1) ||
-				event["level"] != "WARN" {
+				event["level"] != "ERROR" {
 				t.Fatalf("disabled event = %v", event)
 			}
 			// The failure was a clean server EOF on the one attempt.
