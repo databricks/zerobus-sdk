@@ -81,6 +81,7 @@ if err := stream.Flush(); err != nil {
 ```
 
 `IngestIPCOffset` accepts IPC bytes. Both methods return a logical batch offset.
+Batch-level custom metadata is not sent; schema metadata is, as in the Rust SDK.
 `WaitForOffset` waits for one offset. `Close` flushes and releases the stream.
 `CloseContext` bounds the final flush wait and still closes the stream if the
 context ends. `Abort` stops without flushing and returns the stream's failure,

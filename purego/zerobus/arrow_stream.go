@@ -179,7 +179,8 @@ func (s *SDK) createArrowStream(ctx context.Context, op, tableName string, provi
 
 // IngestBatchOffset queues a non-empty batch and returns its logical offset.
 // An empty batch returns an error. Queue batches in a loop, then call Flush.
-// The caller retains the batch.
+// The caller retains the batch. Batch-level custom metadata is not sent;
+// schema metadata is, as in the Rust SDK.
 func (s *ArrowStream) IngestBatchOffset(batch arrow.RecordBatch) (int64, error) {
 	return s.IngestBatchOffsetContext(context.Background(), batch)
 }
@@ -192,6 +193,8 @@ func (s *ArrowStream) IngestBatchOffsetContext(ctx context.Context, batch arrow.
 
 // IngestIPCOffset queues one Arrow IPC stream containing one non-empty batch.
 // Queue batches in a loop, then call Flush. The SDK does not retain data.
+// Custom metadata on the RecordBatch message is not sent; schema metadata is,
+// as in the Rust SDK.
 func (s *ArrowStream) IngestIPCOffset(data []byte) (int64, error) {
 	return s.IngestIPCOffsetContext(context.Background(), data)
 }
