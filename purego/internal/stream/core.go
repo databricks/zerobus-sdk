@@ -795,7 +795,6 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 }
 
 // CloseContext limits the final flush wait with ctx, then completes teardown.
-// While another close runs, it returns ctx's error if ctx ends first.
 func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
 	return cs.close(ctx, true)
 }
@@ -859,7 +858,7 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bo
 // connection is going away and waiting for acknowledgements cannot succeed.
 //
 // It is idempotent, blocks until lifecycle teardown completes, and shares its
-// guard with Close, so whichever call runs first decides the result both
+// once-guard with Close, so whichever call runs first decides the result both
 // report. It returns any terminal stream failure, nil otherwise.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.runClose(func() {

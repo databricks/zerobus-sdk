@@ -242,15 +242,12 @@ func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()
 // If ctx ends first, it returns the context error unless all batches become
 // durable during teardown. GetUnackedBatches returns batches not acknowledged.
 // Replay can duplicate a batch whose ack was lost. Later Close or CloseContext
-// calls return the first close result. A CloseContext that runs while another
-// close is in progress returns the ctx error if ctx ends before that close
-// finishes.
+// calls return the first close result. A CloseContext during another close
+// returns the ctx error if ctx ends before that close finishes.
 func (s *ArrowStream) CloseContext(ctx context.Context) error {
 	coreErr := s.core.CloseContext(ctx)
 	if !s.core.CloseFinished() {
-		// Another close is still tearing the stream down; it closes the
-		// connection when it ends.
-		return wrapErr("Close", coreErr)
+		return wrapErr("Close", coreErr) // the running close closes the connection
 	}
 	err := errors.Join(coreErr, s.closeConn())
 	s.sdk.forget(s)

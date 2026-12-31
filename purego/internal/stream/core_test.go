@@ -394,9 +394,7 @@ func TestCoreStreamConcurrentCloseContextHonorsItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
 	<-rpc.sends
-
 	first := make(chan error, 1)
 	go func() { first <- cs.Close() }()
 	waitCondition(t, cs.closeStarted.Load, time.Second)
@@ -406,11 +404,8 @@ func TestCoreStreamConcurrentCloseContextHonorsItsContext(t *testing.T) {
 		t.Fatalf("concurrent CloseContext error = %v, want context.Canceled", err)
 	}
 	rpc.ack(offset)
-	if err := <-first; err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if err := cs.CloseContext(ctx); err != nil {
-		t.Fatalf("CloseContext after the first close = %v, want its nil result", err)
+	if err := <-first; err != nil || cs.CloseContext(ctx) != nil {
+		t.Fatalf("Close = %v; a later CloseContext must return that nil result", err)
 	}
 }
 

@@ -84,9 +84,7 @@ if err := stream.Flush(); err != nil {
 `WaitForOffset` waits for one offset. `Close` flushes and releases the stream.
 `CloseContext` bounds the final flush wait and still closes the stream if the
 context ends. It returns the context error unless all batches become durable
-during teardown. A `CloseContext` that runs while another close is in progress
-returns the context error if the context ends before that close finishes.
-`Abort` stops without flushing. After terminal failure, close,
+during teardown. `Abort` stops without flushing. After terminal failure, close,
 or abort, `GetUnackedBatches` returns standalone IPC batches for replay. It keeps
 only the unacknowledged suffix of a partly acknowledged batch. Replay can
 duplicate a batch whose ack was lost. Repeated calls return independent copies.
