@@ -2727,6 +2727,46 @@ func TestCoreStreamPauseDrainKeepsTerminalStatus(t *testing.T) {
 	}
 }
 
+// An auth rejection the pause drain reads while Close tears the stream down
+// still reaches the supervisor, so it invalidates the credentials once.
+func TestCoreStreamPauseDrainDuringCloseInvalidatesOnAuthRejection(t *testing.T) {
+	provider := &countingHeadersProvider{}
+	params := testParams()
+	params.HeadersProvider = provider
+	rpc := newGracefulFakeRPC()
+	cfg := testConfig()
+	cfg.DrainTimeout = 2 * time.Second
+	cfg.StreamPausedMaxWait = durationPtr(0)
+	cs := newCoreForTest(params, cfg, &gracefulOpener{rpc: rpc}, nil)
+
+	offset := ingestSent(t, cs, rpc.sends, `{"n":0}`)
+	rpc.ack(offset)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := cs.WaitForOffset(ctx, offset); err != nil {
+		t.Fatalf("WaitForOffset: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- cs.Close() }()
+	select {
+	case <-rpc.closeSent:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not half-close the request stream")
+	}
+	rpc.closeSignalWithDuration(0)
+	rpc.endErr = status.Error(codes.Unauthenticated, "credentials rejected")
+	rpc.serverEnd()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not return after the server ended the stream")
+	}
+	if got := provider.invalidations.Load(); got != 1 {
+		t.Fatalf("Invalidate calls = %d, want 1", got)
+	}
+}
+
 // The drain status also wins when a failed Send ends the connection first:
 // Send returns io.EOF, then the server sends its close signal and ends with a
 // definitive status. The stream fails with that status and does not reopen.
