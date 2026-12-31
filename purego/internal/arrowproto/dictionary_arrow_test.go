@@ -259,6 +259,51 @@ func TestDictionaryInvalidIndexIsRejected(t *testing.T) {
 	assertInvalidIPCContains(t, err, "arrow protocol: IPC RecordBatch is invalid:", "out of bounds index")
 }
 
+// typedColumn reports data as its own, whatever the array it wraps holds.
+type typedColumn struct {
+	arrow.Array
+	data arrow.ArrayData
+}
+
+func (c typedColumn) DataType() arrow.DataType { return c.data.DataType() }
+func (c typedColumn) Data() arrow.ArrayData    { return c.data }
+
+// columnBatch is a RecordBatch that keeps its schema but reports other columns.
+type columnBatch struct {
+	arrow.RecordBatch
+	cols []arrow.Array
+}
+
+func (b columnBatch) Columns() []arrow.Array   { return b.cols }
+func (b columnBatch) Column(i int) arrow.Array { return b.cols[i] }
+func (b columnBatch) NumCols() int64           { return int64(len(b.cols)) }
+
+// A custom RecordBatch can report a dictionary column whose index type is not
+// an integer; it is rejected, not read as fixed-width indices.
+func TestDictionaryNonIntegerIndexTypeIsRejected(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	values.Append("valid")
+	dictionary := buildTestArray(values)
+	indices := array.NewInt8Builder(mem)
+	indices.Append(0)
+	indexArray := buildTestArray(indices)
+	_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, dictionary, indexArray, true)
+	defer batch.Release()
+	strings := array.NewStringBuilder(mem)
+	strings.Append("0")
+	stringIndices := buildTestArray(strings)
+	defer stringIndices.Release()
+	data := array.NewDataWithDictionary(
+		&arrow.DictionaryType{IndexType: arrow.BinaryTypes.String, ValueType: arrow.BinaryTypes.String},
+		1, stringIndices.Data().Buffers(), 0, 0, batch.Column(0).Data().Dictionary().(*array.Data))
+	defer data.Release()
+	custom := columnBatch{RecordBatch: batch, cols: []arrow.Array{typedColumn{batch.Column(0), data}}}
+	_, err := p.EncodeRecordBatch(custom)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "is not an integer type")
+}
+
 func TestDictionarySignedIndexBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

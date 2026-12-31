@@ -284,6 +284,10 @@ func validateRecordFull(batch arrow.RecordBatch) error {
 // validateDictionaryColumn checks the layout, the values, and each index in a
 // valid slot. An index under a null slot is never read by take.
 func validateDictionaryColumn(col arrow.Array, dict *arrow.DictionaryType) error {
+	// A custom column can report any index type; only integers are indices.
+	if !arrow.IsInteger(dict.IndexType.ID()) {
+		return fmt.Errorf("dictionary index type %s is not an integer type", dict.IndexType)
+	}
 	if err := array.Validate(col); err != nil {
 		return err
 	}
