@@ -2708,8 +2708,8 @@ func TestCoreStreamPauseDrainKeepsTerminalStatus(t *testing.T) {
 			first.serverEnd()
 
 			err := cs.WaitForOffset(context.Background(), rejected)
-			if status.Code(err) != codes.InvalidArgument {
-				t.Fatalf("WaitForOffset = %v, want InvalidArgument", err)
+			if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "stream: recv: ") {
+				t.Fatalf("WaitForOffset = %v, want InvalidArgument wrapped as a receive error", err)
 			}
 			waitCondition(t, cs.IsClosed, time.Second)
 			if got := cs.wm.current(); got != acked {
@@ -2791,8 +2791,9 @@ func TestCoreStreamPauseDrainStatusAfterSendFailure(t *testing.T) {
 		first.closeSignalWithDuration(0)
 		first.endRecv()
 
-		if err := cs.WaitForOffset(context.Background(), offset); status.Code(err) != codes.InvalidArgument {
-			t.Fatalf("WaitForOffset = %v, want InvalidArgument", err)
+		err = cs.WaitForOffset(context.Background(), offset)
+		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "stream: recv: ") {
+			t.Fatalf("WaitForOffset = %v, want InvalidArgument wrapped as a receive error", err)
 		}
 		if n := fo.openCount(); n != 1 {
 			t.Fatalf("opens = %d, want 1", n)
