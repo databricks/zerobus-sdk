@@ -191,6 +191,11 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate RecordBatch: %w", err))
 		}
 		defer hydrated.Release()
+		// A valid index can select a null dictionary value, so the nulls of
+		// a non-nullable field are known only after the take.
+		if err := checkColumnRows(hydrated); err != nil {
+			return nil, err
+		}
 		batch = hydrated
 	}
 	serialized, err := p.serialize(batch)
@@ -228,6 +233,9 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate IPC RecordBatch: %w", err))
 		}
 		defer hydrated.Release()
+		if err := checkColumnRows(hydrated); err != nil {
+			return nil, err
+		}
 		batch = hydrated
 	}
 	serialized, err := p.serializeIPC(batch, len(data), expansion)

@@ -324,9 +324,9 @@ func TestDictionaryNullValueRejectedForNonNullableField(t *testing.T) {
 	defer batch.Release()
 	input := serializeRecords(t, schema, batch)
 	_, err := p.EncodeRecordBatch(batch)
-	assertInvalidIPCContains(t, err, "arrow protocol: ", `column 0 ("value") is non-nullable but has 1 nulls`)
+	assertInvalidIPC(t, err, `arrow protocol: column 0 ("value") is non-nullable but has 1 nulls`)
 	_, err = p.EncodeIPC(input)
-	assertInvalidIPCContains(t, err, "arrow protocol: ", `column 0 ("value") is non-nullable but has 1 nulls`)
+	assertInvalidIPC(t, err, `arrow protocol: column 0 ("value") is non-nullable but has 1 nulls`)
 }
 
 func TestDictionaryIndexWidths(t *testing.T) {

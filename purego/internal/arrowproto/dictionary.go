@@ -87,14 +87,7 @@ func (p *Protocol) hydrateBatch(batch arrow.RecordBatch) (arrow.RecordBatch, err
 	if annotated, ok := batch.(interface{ Metadata() arrow.Metadata }); ok {
 		metadata = annotated.Metadata()
 	}
-	hydrated := array.NewRecordBatchWithMetadata(p.schema, columns, batch.NumRows(), metadata)
-	// A valid index can select a null dictionary value, so the nulls of a
-	// non-nullable field are known only after the take.
-	if err := checkColumnRows(hydrated); err != nil {
-		hydrated.Release()
-		return nil, err
-	}
-	return hydrated, nil
+	return array.NewRecordBatchWithMetadata(p.schema, columns, batch.NumRows(), metadata), nil
 }
 
 func dictionaryBatchExpansion(batch arrow.RecordBatch) int64 {
