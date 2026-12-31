@@ -626,6 +626,48 @@ func TestCoreStreamCloseDrainsGracefully(t *testing.T) {
 	waitCondition(t, func() bool { return cb.ackCount() == 1 }, time.Second)
 }
 
+// TestCoreStreamCloseContextAckDuringDrain verifies that an ack that arrives
+// after the half-close, during the drain, makes CloseContext return nil even
+// when ctx ended the flush wait first, so a caller does not replay a durable
+// record.
+func TestCoreStreamCloseContextAckDuringDrain(t *testing.T) {
+	rpc := newGracefulFakeRPC()
+	cfg := testConfig()
+	cfg.DrainTimeout = 5 * time.Second
+	cs := newCoreForTest(testParams(), cfg, &gracefulOpener{rpc: rpc}, nil)
+
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	<-rpc.sends
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the flush wait ends at once, with the record unacked
+	done := make(chan error, 1)
+	go func() { done <- cs.CloseContext(ctx) }()
+	select {
+	case <-rpc.closeSent:
+	case <-time.After(time.Second):
+		t.Fatal("CloseContext did not half-close the send side")
+	}
+	rpc.ack(offset)
+	rpc.serverEnd()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("CloseContext = %v, want nil: the ack arrived during the drain", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("CloseContext did not return after the server ended the stream")
+	}
+	if recs, err := cs.GetUnacked(); err != nil || len(recs) != 0 {
+		t.Fatalf("GetUnacked = %d records, %v; want none", len(recs), err)
+	}
+}
+
 func TestCoreStreamCloseAbortsBlockedGracefulRecv(t *testing.T) {
 	rpc := newGracefulFakeRPC()
 	cfg := testConfig()
