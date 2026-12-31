@@ -485,6 +485,80 @@ func TestFlightMixedNullableColumnsAcrossChunks(t *testing.T) {
 	}
 }
 
+// TestFlightSparseUnionChunks sends a compressed sparse union in many Flight
+// chunks. Each chunk after the first is a slice, and the row count leaves a
+// short last chunk that ends close to the end of the decoded type codes.
+func TestFlightSparseUnionChunks(t *testing.T) {
+	const rows = 2942
+	union := arrow.SparseUnionOf(
+		[]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32, Nullable: true}},
+		[]arrow.UnionTypeCode{0},
+	)
+	nested := arrow.StructOf(arrow.Field{Name: "u", Type: union, Nullable: true})
+	tests := []struct {
+		name   string
+		typ    arrow.DataType
+		column func() arrow.Array
+	}{
+		{"column", union, func() arrow.Array { return sparseUnionColumn(t, rows) }},
+		{"struct child", nested, func() arrow.Array {
+			child := sparseUnionColumn(t, rows)
+			defer child.Release()
+			column, err := array.NewStructArray([]arrow.Array{child}, []string{"u"})
+			if err != nil {
+				t.Fatalf("NewStructArray: %v", err)
+			}
+			return column
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			schema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: test.typ, Nullable: true}}, nil)
+			protocol := newProtocol(t, schema, Options{Compression: CompressionLZ4})
+			protocol.flightTarget = 1024
+			column := test.column()
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+			column.Release()
+			defer record.Release()
+			payload, err := protocol.EncodeRecordBatch(record)
+			if err != nil {
+				t.Fatalf("EncodeRecordBatch: %v", err)
+			}
+			frames, _, err := protocol.EncodeFlightData(payload, 0)
+			if err != nil {
+				t.Fatalf("EncodeFlightData: %v", err)
+			}
+			if len(frames) < 3 {
+				t.Fatalf("frames = %d, want at least 3", len(frames))
+			}
+			readerFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
+			reader, err := flight.NewRecordReader(&flightFrameReader{frames: readerFrames})
+			if err != nil {
+				t.Fatalf("NewRecordReader: %v", err)
+			}
+			defer reader.Release()
+			var offset int64
+			for reader.Next() {
+				batch := reader.RecordBatch()
+				end := offset + batch.NumRows()
+				want := array.NewSlice(record.Column(0), offset, end)
+				equal := array.Equal(want, batch.Column(0))
+				want.Release()
+				if !equal {
+					t.Fatalf("rows %d:%d differ", offset, end)
+				}
+				offset = end
+			}
+			if err := reader.Err(); err != nil {
+				t.Fatalf("read Flight frames: %v", err)
+			}
+			if offset != rows {
+				t.Fatalf("decoded %d rows, want %d", offset, rows)
+			}
+		})
+	}
+}
+
 func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
 	const valueBytes = 3 * 1024 * 1024
 	schema, record := binaryBatch(t, memory.DefaultAllocator, 1, valueBytes)

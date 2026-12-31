@@ -1502,8 +1502,55 @@ func TestSliceSparseUnionNearItsEnd(t *testing.T) {
 	}
 }
 
+// TestPadUnionCodesCopiesOnlySlicedUnions keeps the copy off the unsliced
+// path. The decoded LZ4 codes have less than unionCodeSlackBytes to spare, so
+// only the offset decides.
+func TestPadUnionCodesCopiesOnlySlicedUnions(t *testing.T) {
+	const rows = 3000
+	union := arrow.SparseUnionOf(
+		[]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32, Nullable: true}},
+		[]arrow.UnionTypeCode{0},
+	)
+	schema := arrow.NewSchema([]arrow.Field{{Name: "u", Type: union, Nullable: true}}, nil)
+	protocol := newProtocol(t, schema, Options{Compression: CompressionLZ4})
+	payload, err := protocol.EncodeRecordBatch(sparseUnionBatch(t, schema, rows))
+	if err != nil {
+		t.Fatalf("EncodeRecordBatch: %v", err)
+	}
+	batch, err := protocol.decodeCanonicalIPC(payload.ipcBytes)
+	if err != nil {
+		t.Fatalf("decodeCanonicalIPC: %v", err)
+	}
+	defer batch.Release()
+	codes := batch.Column(0).Data().Buffers()[1]
+	if spare := cap(codes.Bytes()) - codes.Len(); spare >= unionCodeSlackBytes {
+		t.Fatalf("decoded codes have %d spare bytes, want fewer than %d", spare, unionCodeSlackBytes)
+	}
+	if padded := protocol.padUnionCodes(batch); padded != nil {
+		padded.Release()
+		t.Fatal("padUnionCodes copied an unsliced batch")
+	}
+	suffix := batch.NewSlice(rows-1, rows)
+	defer suffix.Release()
+	padded := protocol.padUnionCodes(suffix)
+	if padded == nil {
+		t.Fatal("padUnionCodes kept the tight codes of a sliced batch")
+	}
+	padded.Release()
+}
+
 // sparseUnionBatch returns rows of a one-child sparse union holding 0..rows-1.
 func sparseUnionBatch(t *testing.T, schema *arrow.Schema, rows int) arrow.RecordBatch {
+	t.Helper()
+	column := sparseUnionColumn(t, rows)
+	defer column.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
+	t.Cleanup(record.Release)
+	return record
+}
+
+// sparseUnionColumn returns a one-child sparse union holding 0..rows-1.
+func sparseUnionColumn(t *testing.T, rows int) arrow.Array {
 	t.Helper()
 	mem := memory.DefaultAllocator
 	codesBuilder := array.NewInt8Builder(mem)
@@ -1524,10 +1571,7 @@ func sparseUnionBatch(t *testing.T, schema *arrow.Schema, rows int) arrow.Record
 	if err != nil {
 		t.Fatalf("NewSparseUnionFromArraysWithFieldCodes: %v", err)
 	}
-	defer column.Release()
-	record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
-	t.Cleanup(record.Release)
-	return record
+	return column
 }
 
 // TestSliceRejectsPayloadWhoseRowCountDrifted keeps a corrupted invariant on the
