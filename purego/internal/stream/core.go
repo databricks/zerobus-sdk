@@ -610,10 +610,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	build func() (Req, uint64, int64, error),
 ) (int64, error) {
 	if cs.isClosed() {
-		if err := cs.terminalErr(); err != nil {
-			return -1, sdkerrors.Mark(err, sdkerrors.ErrClosed)
-		}
-		return -1, errClosed
+		return -1, cs.closedErr()
 	}
 	cs.offsetMu.Lock()
 	closing := cs.closing
@@ -625,6 +622,10 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 		return -1, ErrOffsetExhausted
 	}
 	if err := cs.buf.reserve(ctx, estimatedWeight); err != nil {
+		if errors.Is(err, errClosed) {
+			// A failure closes the buffer after it sets the terminal cause.
+			err = cs.closedErr()
+		}
 		return -1, err
 	}
 
@@ -874,6 +875,15 @@ func (cs *CoreStream[Req, Resp]) isClosed() bool {
 	default:
 		return false
 	}
+}
+
+// closedErr is the error for an ingest that a closed stream rejects: the
+// terminal cause marked ErrClosed after a failure, else errClosed.
+func (cs *CoreStream[Req, Resp]) closedErr() error {
+	if err := cs.terminalErr(); err != nil {
+		return sdkerrors.Mark(err, sdkerrors.ErrClosed)
+	}
+	return errClosed
 }
 
 func (cs *CoreStream[Req, Resp]) terminalErr() error {

@@ -53,11 +53,15 @@ const (
 // claim reserves the stream for one RecreateStream call. It fails while
 // another call holds the claim, or after a call returned a new stream.
 func (r *recreateSource) claim(op string) error {
-	if r.state.CompareAndSwap(recreateAvailable, recreateInProgress) {
-		return nil
+	st := r.state.Load()
+	for st == recreateAvailable {
+		if r.state.CompareAndSwap(st, recreateInProgress) {
+			return nil
+		}
+		st = r.state.Load()
 	}
 	msg := "the stream was already recreated; recreate the stream that RecreateStream returned instead"
-	if r.state.Load() == recreateInProgress {
+	if st == recreateInProgress {
 		msg = "the stream is already being recreated; use the stream that RecreateStream returns"
 	}
 	return &Error{Op: op, cause: sdkerrors.Mark(errors.New(msg), ErrStreamRecreated), retryable: false}

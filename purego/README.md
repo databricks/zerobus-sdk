@@ -367,6 +367,8 @@ Use `errors.Is` to check these error values:
   An ingest rejected after terminal stream failure also matches it.
 - `ErrPayloadTooLarge`: a stream or unary request exceeds a configured limit.
 - `ErrStreamStillActive`: unacknowledged records were requested on an active stream.
+- `ErrStreamRecreated`: `RecreateStream` was called again on a stream that was
+  already recreated, or is being recreated.
 - `ErrOffsetExhausted`: the stream has no logical offsets left.
 - `ErrInvalidArgument`: SDK input validation failed, such as a missing table,
   provider or descriptor, or an invalid header. A server `InvalidArgument`
@@ -428,11 +430,14 @@ queues its unacknowledged batches in order. Flush the new stream to wait for
 them. If queuing fails, the new stream is stopped and the old stream keeps its
 records, so you can try again. A replay is at-least-once: a record that was
 not acknowledged may already be durable. An open stream returns
-`ErrStreamStillActive`. After success, recreate only from the newest stream;
-reusing the old stream can duplicate records and miss newer ones. Close the
-old stream to release its registration and connection. Drop references to it
-when its retained records are no longer needed. The ack callback is shared,
-offsets restart at 0, and late callbacks from the old stream can still arrive.
+`ErrStreamStillActive`. A stream can be recreated once: a second
+`RecreateStream` of it returns `ErrStreamRecreated`, so recreate from the
+newest stream. Close the old stream to release its registration and
+connection. Drop references to it when its retained records are no longer
+needed. The ack callback is shared and offsets restart at 0. The old stream's
+last callbacks can still run while the new stream's callbacks start; the order
+within one stream is kept. The old stream can call `OnError` for records that
+`RecreateStream` then replays.
 
 ```go
 if err := stream.Close(); err != nil {

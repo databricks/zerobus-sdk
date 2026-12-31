@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -1385,6 +1386,38 @@ func TestCoreStreamCloseUnblocksEnqueueAtCapacity(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("Ingest did not unblock after Close")
+	}
+}
+
+// An Ingest blocked on capacity when the stream fails gets the failure,
+// marked ErrClosed, not the bare buffer-closed error.
+func TestCoreStreamFailureUnblocksEnqueueWithCause(t *testing.T) {
+	rpc := newBlockedSendTerminalRPC()
+	cfg := testConfig()
+	cfg.MaxInflight = 1
+	cfg.Recovery = RecoveryDisabled
+	cs := newCoreForTest(testParams(), cfg, &blockedSendTerminalOpener{rpc: rpc}, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatalf("first Ingest: %v", err)
+	}
+	<-rpc.started
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := cs.Ingest(context.Background(), []byte(`{}`))
+		errCh <- err
+	}()
+	time.Sleep(20 * time.Millisecond) // let the second Ingest block on capacity
+	rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, sdkerrors.ErrClosed) || status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("blocked Ingest = %v, want PermissionDenied marked ErrClosed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Ingest did not unblock after the stream failed")
 	}
 }
 

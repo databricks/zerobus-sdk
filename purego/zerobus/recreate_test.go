@@ -246,7 +246,13 @@ func TestRecreateStreamOnlyOnce(t *testing.T) {
 		_, err := sdk.RecreateStream(firstCtx, old)
 		first <- err
 	}()
-	<-creates // the first call holds the claim
+	select {
+	case <-creates: // the first call holds the claim
+	case err := <-first:
+		t.Fatalf("first RecreateStream returned before its create: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first RecreateStream did not reach its create")
+	}
 	const inProgress = "zerobus: RecreateStream: the stream is already being recreated; use the stream that RecreateStream returns"
 	if got, err := sdk.RecreateStream(context.Background(), old); got != nil ||
 		!errors.Is(err, zerobus.ErrStreamRecreated) || zerobus.Retryable(err) || err.Error() != inProgress {

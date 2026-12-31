@@ -276,8 +276,10 @@ func (s *SDK) CreateStreamWithProvider(
 // options of old, and queues the records that old did not get acknowledged, in
 // their original batches and order. Use it after old failed, or after its
 // Close returned an error, to continue without losing records. The new stream
-// assigns offsets from 0 again and shares old's ack callback. Late callbacks
-// from old can still arrive. old must be closed or failed: an open stream
+// assigns offsets from 0 again and shares old's ack callback. old's last
+// callbacks can still run while the new stream's callbacks start; the order
+// within one stream is kept. old can call OnError for records that
+// RecreateStream then replays. old must be closed or failed: an open stream
 // returns ErrStreamStillActive and opens nothing.
 //
 // A stream can be recreated once. A RecreateStream of old after one returned a
