@@ -467,10 +467,11 @@ if s.LastError != nil && s.LastError.Retryable {
   after a clean server close.
 - `LastError` is the most recent recoverable or terminal error. A
   server-requested pause does not set it, and neither does a close you
-  requested. A server close without a close signal sets it to "stream: server
-  closed the stream". A failed open is not recorded while a later attempt can
-  still fix it; the final cause of a terminal failure always is. It is nil
-  when no error occurred. `GRPCCode()` and `RetryDelay()` return `(value, ok)`:
+  requested, unless the server answers its half-close with an error status
+  or ends it while records are unacknowledged. A server close without a
+  close signal sets it to "stream: server closed the stream". A failed open
+  is not recorded while a later attempt can still fix it; the final cause of
+  a terminal failure always is. It is nil when no error occurred. `GRPCCode()` and `RetryDelay()` return `(value, ok)`:
   the gRPC status code, and the server's `RetryInfo` delay hint when the server
   sent one. The SDK applies that hint to its own retry wait only for
   `ResourceExhausted`.

@@ -530,29 +530,57 @@ func TestCoreStreamCloseDrainsGracefully(t *testing.T) {
 }
 
 // TestCoreStreamCloseRecordsDrainStatus pins that a server status that ends
-// Close's drain reaches Stats, as in Rust.
+// Close's drain reaches Stats, as in Rust, except Canceled, the SDK's own
+// abort; and that a bare EOF does when it leaves records unacknowledged.
 func TestCoreStreamCloseRecordsDrainStatus(t *testing.T) {
-	rpc := newGracefulFakeRPC()
-	rpc.endErr = status.Error(codes.Unavailable, "server closing")
-	cs := newCoreForTest(testParams(), testConfig(), &gracefulOpener{rpc: rpc}, &recordingCallback{})
-	if err := cs.WaitReady(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cs.Close() }()
-	select {
-	case <-rpc.closeSent:
-	case <-time.After(time.Second):
-		t.Fatal("Close did not half-close the send side")
-	}
-	rpc.serverEnd()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Close did not return after the server ended the stream")
-	}
-	if got := cs.Counters().LastError; status.Code(got) != codes.Unavailable {
-		t.Fatalf("LastError = %v, want the Unavailable drain status", got)
+	for _, tc := range []struct {
+		name    string
+		endErr  error
+		unacked bool
+		want    error
+	}{
+		{"Unavailable", status.Error(codes.Unavailable, "server closing"), false, status.Error(codes.Unavailable, "server closing")},
+		{"Canceled", status.Error(codes.Canceled, "aborted"), false, nil},
+		{"EOF with unacknowledged records", nil, true, errServerClosedStream},
+		{"EOF after every ack", nil, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rpc := newGracefulFakeRPC()
+			rpc.endErr = tc.endErr
+			cfg := testConfig()
+			cfg.FlushTimeout = 25 * time.Millisecond
+			cs := newCoreForTest(testParams(), cfg, &gracefulOpener{rpc: rpc}, &recordingCallback{})
+			if err := cs.WaitReady(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.unacked {
+				if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+				waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cs.Close() }()
+			select {
+			case <-rpc.closeSent:
+			case <-time.After(time.Second):
+				t.Fatal("Close did not half-close the send side")
+			}
+			rpc.serverEnd()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Close did not return after the server ended the stream")
+			}
+			got := cs.Counters().LastError
+			match := errors.Is(got, tc.want)
+			if _, isStatus := status.FromError(tc.want); isStatus && tc.want != nil {
+				match = got != nil && status.Code(got) == status.Code(tc.want)
+			}
+			if !match {
+				t.Fatalf("LastError = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -22,9 +22,10 @@ type StreamStats struct {
 	// created. The first open is not counted.
 	Reconnects uint64
 	// LastError is the most recent error the stream recorded, or nil. Routine
-	// server pauses are not recorded, and neither is a close you requested. A
-	// server close without a close signal is recorded. After a terminal
-	// failure it holds the terminal cause.
+	// server pauses are not recorded, and neither is a close you requested,
+	// unless the server answers its half-close with an error status or ends
+	// it while records are unacknowledged. A server close without a close
+	// signal is recorded. After a terminal failure it holds the terminal cause.
 	LastError *LastStreamError
 	// CallbackPanics counts panics recovered from AckCallback methods.
 	CallbackPanics uint64

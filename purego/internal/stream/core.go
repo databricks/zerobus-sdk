@@ -1194,14 +1194,18 @@ waitLoop:
 		// returning a definitive rejection as Close cancelled the lifecycle.
 		// Preserve that result so the supervisor still invalidates credentials.
 		// A server status that ends the drain is recorded for Stats, as in Rust;
-		// Canceled is the SDK's own abort. Close keeps its own result.
+		// Canceled is the SDK's own abort. So is a bare EOF that leaves records
+		// unacknowledged. Close keeps its own result.
 		select {
 		case receiverErr := <-receiverExitCh:
 			if transport.IsAuthRejection(receiverErr) {
 				cause = receiverErr
 			}
-			if st, ok := status.FromError(receiverErr); ok && receiverErr != nil &&
-				st.Code() != codes.Canceled {
+			st, ok := status.FromError(receiverErr)
+			switch {
+			case receiverErr == nil && cs.buf.outstandingRecords.Load() > 0:
+				cs.recordError(errServerClosedStream)
+			case ok && receiverErr != nil && st.Code() != codes.Canceled:
 				cs.recordError(receiverErr)
 			}
 		default:
