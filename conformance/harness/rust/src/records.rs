@@ -4,8 +4,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, LargeStringArray, StringArray};
-use arrow_ipc::reader::StreamReader;
+// The SDK's Arrow re-exports keep the harness on the SDK's Arrow version.
+use databricks_zerobus_ingest_sdk::arrow_array::{
+    ArrayRef, Int64Array, LargeStringArray, StringArray,
+};
+use databricks_zerobus_ingest_sdk::arrow_ipc::reader::StreamReader;
 use databricks_zerobus_ingest_sdk::{
     ArrowSchema, AvroRecord, DataType, DynamicMessage, MessageDescriptor, ProtoBytes, ProtoMessage,
     RecordBatch,
@@ -621,7 +624,7 @@ mod tests {
 
     #[test]
     fn arrow_explicit_null_matches_missing_key() {
-        use arrow_array::Array;
+        use databricks_zerobus_ingest_sdk::arrow_array::Array;
         use databricks_zerobus_ingest_sdk::Field;
         // id is non-nullable, message is nullable -- matching how the orchestrator builds fields.
         let schema = Arc::new(ArrowSchema::new(vec![
