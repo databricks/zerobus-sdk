@@ -138,9 +138,11 @@ func (s *Stream) Close() error {
 // if the stream failed later; else the stream's own failure, with its own
 // classification; else a non-retryable error that the records were not
 // flushed, which also wraps the ctx error when ctx ended the flush wait.
-// Unacknowledged records stay in GetUnackedRecords. One exception: a close
-// that runs during another close returns the ctx error if ctx ends before that
-// close finishes, even when every record is already durable.
+// Unacknowledged records stay in GetUnackedRecords. Only a stream failure
+// recorded before teardown counts: a server status that ends the stream
+// during the close drain is not reported. One exception: a close that runs
+// during another close returns the ctx error if ctx ends before that close
+// finishes, even when every record is already durable.
 func (s *Stream) CloseContext(ctx context.Context) error {
 	return s.shutdown(ctx, func() error { return s.core.CloseContext(ctx) })
 }
