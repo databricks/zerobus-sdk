@@ -129,16 +129,12 @@ func (s *Stream) Close() error {
 	return s.CloseContext(context.Background())
 }
 
-// CloseContext is Close with caller context. ctx bounds the final flush wait,
-// which otherwise lasts up to the flush timeout. If ctx ends first, teardown
-// continues. After teardown, it returns nil only if all admitted records were
-// acknowledged and no terminal stream error occurred; otherwise it returns the
-// flush or terminal error. Records without an acknowledgement remain available
-// from GetUnackedRecords. Replay can duplicate a record if its acknowledgement
-// was lost. CloseContext can return up to 500 ms after ctx ends while the stream
-// drains. Later Close or CloseContext calls return the first close result. A
-// CloseContext that runs while another close is in progress returns the ctx
-// error if ctx ends before that close finishes.
+// CloseContext is Close with a ctx that bounds the final flush wait. If ctx
+// ends first, teardown still runs, and the call can return up to 500 ms later.
+// It returns nil when every record was acknowledged, else the stream's failure
+// or the ctx error; unacknowledged records stay in GetUnackedRecords. Later
+// closes return the same result; one that runs during another close returns
+// the ctx error if ctx ends first.
 func (s *Stream) CloseContext(ctx context.Context) error {
 	coreErr := s.core.CloseContext(ctx)
 	if !s.core.CloseFinished() {

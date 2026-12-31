@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -1479,7 +1480,7 @@ func TestCloseContextHonorsCancellation(t *testing.T) {
 		{name: "nothing queued"},
 		{name: "acknowledged before canceled close", ingest: true, waitForAck: true},
 		{name: "unacknowledged record", noAcks: true, ingest: true, wantErrIs: context.Canceled, wantUnacked: true},
-		{name: "cancel while flush waits", noAcks: true, ingest: true, cancelDuringClose: true, wantErrIs: context.Canceled},
+		{name: "ctx ends while flush waits", noAcks: true, ingest: true, cancelDuringClose: true, wantErrIs: context.DeadlineExceeded},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1520,28 +1521,21 @@ func TestCloseContextHonorsCancellation(t *testing.T) {
 			defer cancel()
 			var closeErr error
 			if tc.cancelDuringClose {
-				probe := &closeContextProbe{Context: ctx, doneCalled: make(chan struct{})}
+				// The flush would wait 10 s for an ack that never comes; ctx
+				// ends during that wait.
+				waitCtx, cancelWait := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancelWait()
 				closeDone := make(chan error, 1)
-				started := time.Now()
-				go func() { closeDone <- st.CloseContext(probe) }()
-				select {
-				case <-probe.doneCalled:
-				case <-time.After(2 * time.Second):
-					t.Fatal("CloseContext did not start its flush wait")
-				}
+				go func() { closeDone <- st.CloseContext(waitCtx) }()
 				select {
 				case <-server.ingests:
 				case <-time.After(2 * time.Second):
 					t.Fatal("server did not receive the unacknowledged record")
 				}
-				cancel()
 				select {
 				case closeErr = <-closeDone:
 				case <-time.After(2 * time.Second):
-					t.Fatal("CloseContext did not return after cancellation")
-				}
-				if elapsed := time.Since(started); elapsed >= 2*time.Second {
-					t.Errorf("CloseContext took %v after cancellation, want under 2s", elapsed)
+					t.Fatal("CloseContext did not return after its ctx ended")
 				}
 			} else {
 				cancel()
@@ -1574,40 +1568,39 @@ func TestCloseContextHonorsCancellation(t *testing.T) {
 	}
 }
 
-type closeContextProbe struct {
-	context.Context
-	doneCalled chan struct{}
-	once       sync.Once
-}
-
-func (p *closeContextProbe) Done() <-chan struct{} {
-	p.once.Do(func() { close(p.doneCalled) })
-	return p.Context.Done()
-}
-
 // A failed background open can wrap DeadlineExceeded. CloseContext must keep
-// that terminal error instead of treating it as a caller deadline.
+// that terminal error instead of treating it as a caller deadline, also when a
+// queued record makes the flush wait return the ended ctx first.
 func TestCloseContextKeepsBackgroundOpenFailure(t *testing.T) {
-	conn := dialEcho(t, &echoServer{streamID: "stream-close-open-failure", noReady: true})
-	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
-	t.Cleanup(func() { _ = sdk.Close() })
-	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("queued=%t", queued), func(t *testing.T) {
+			conn := dialEcho(t, &echoServer{streamID: "stream-close-open-failure", noReady: true})
+			sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+			t.Cleanup(func() { _ = sdk.Close() })
+			provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
 
-	st, err := sdk.CreateStreamWithProvider(
-		context.Background(), "main.sales.orders", provider,
-		zerobus.WithJSON(), zerobus.WithRecoveryTimeout(25*time.Millisecond),
-		zerobus.WithCreateRetries(0))
-	if err != nil {
-		t.Fatalf("CreateStreamWithProvider: %v", err)
-	}
-	waitFor(t, st.IsClosed, "background create to fail")
+			st, err := sdk.CreateStreamWithProvider(
+				context.Background(), "main.sales.orders", provider,
+				zerobus.WithJSON(), zerobus.WithRecoveryTimeout(25*time.Millisecond),
+				zerobus.WithCreateRetries(0))
+			if err != nil {
+				t.Fatalf("CreateStreamWithProvider: %v", err)
+			}
+			if queued {
+				if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+					t.Fatalf("IngestJSONOffset before the open failed: %v", err)
+				}
+			}
+			waitFor(t, st.IsClosed, "background create to fail")
 
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	if err := st.CloseContext(ctx); err == nil ||
-		!errors.Is(err, context.DeadlineExceeded) ||
-		!strings.Contains(err.Error(), "first open failed after") {
-		t.Fatalf("CloseContext = %v, want wrapped terminal DeadlineExceeded error", err)
+			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			defer cancel()
+			if err := st.CloseContext(ctx); err == nil ||
+				!errors.Is(err, context.DeadlineExceeded) ||
+				!strings.Contains(err.Error(), "first open failed after") {
+				t.Fatalf("CloseContext = %v, want wrapped terminal DeadlineExceeded error", err)
+			}
+		})
 	}
 }
 

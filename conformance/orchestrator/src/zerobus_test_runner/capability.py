@@ -72,7 +72,7 @@ WIRED = frozenset(
 # Tuples whose SDK proto API takes only pre-encoded wire bytes -- it has no typed/object-message
 # path. The orchestrator supplies the record already encoded (as record_bytes) and the harness
 # forwards it. .NET (Google.Protobuf for C# has no dynamic message), C++ (ingest_proto_record takes
-# bytes) and pure-Go (IngestRecordOffset takes []byte) are bytes-only, so 'proto_object' is not
+# bytes) and pure-Go (IngestRecordOffset takes ProtoRecord bytes) are bytes-only, so 'proto_object' is not
 # wired for them (see mode_wired). A member here must also be in WIRED. See issue #1329.
 PREENCODED = frozenset({(sdk, "grpc", "proto") for sdk in ("dotnet", "cpp", "purego")})
 

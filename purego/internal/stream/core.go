@@ -798,14 +798,8 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 	return cs.CloseContext(context.Background())
 }
 
-// CloseContext is Close with a caller context that bounds the final flush wait.
-// If ctx ends first, teardown continues. After teardown, it clears the context
-// error only when all admitted records are acknowledged and no terminal stream
-// error occurred. Records without an acknowledgement stay available from
-// GetUnacked; replay can duplicate a record if its acknowledgement was lost.
-// It can return up to DrainTimeout after ctx ends while the stream drains.
-// While another close runs, it returns ctx's error if ctx ends first;
-// otherwise it returns the result of the first close.
+// CloseContext is Close with a ctx that bounds the final flush wait; see
+// zerobus.Stream.CloseContext. The drain after ctx ends lasts up to DrainTimeout.
 func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
 	if !cs.runClose(func() {
 		// Publish closing under the same lock used for the final admission
@@ -821,9 +815,14 @@ func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
-		if target >= 0 && callerErr != nil && cs.closeErr == callerErr &&
-			cs.terminalErr() == nil && cs.wm.current() >= target {
-			cs.closeErr = nil
+		// An ended ctx stops the flush wait first. After teardown, report
+		// the stream's own failure, or nil when every record was acknowledged.
+		if callerErr != nil && cs.closeErr == callerErr {
+			if term := cs.terminalErr(); term != nil {
+				cs.closeErr = term
+			} else if target >= 0 && cs.wm.current() >= target {
+				cs.closeErr = nil
+			}
 		}
 	}) {
 		select {

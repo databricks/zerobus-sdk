@@ -257,7 +257,7 @@ func (h *harnessService) IngestRecords(_ context.Context, req *pb.IngestRecordsR
 	}
 
 	// An empty batch returns no offset (ok == false) and no error. The harness
-	// rejects empty requests above instead of accepting that result.
+	// rejects empty requests below instead of accepting that result.
 	var batch zerobus.Batch
 	if e.format == pb.RecordFormat_RECORD_FORMAT_JSON {
 		if len(req.GetRecordJson()) == 0 {

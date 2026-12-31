@@ -1,6 +1,6 @@
 // Single-record protobuf ingestion example.
 //
-// Queues records with IngestRecordOffset and calls Flush once.
+// Queues records with IngestRecordOffsetContext and calls FlushContext once.
 // Uses a descriptor marshaled from generated bindings.
 //
 // Set these environment variables before running:

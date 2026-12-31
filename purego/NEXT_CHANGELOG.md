@@ -26,7 +26,7 @@
 
 - `IngestRecordOffset` and `IngestRecordOffsetContext` take a typed `Record`,
   and `IngestRecordsOffset` and `IngestRecordsOffsetContext` take a typed
-  `Batch`, as the Rust SDK takes a typed record. Build them with `ProtoRecord` /
+  `Batch`. Build them with `ProtoRecord` /
   `ProtoBatch` for a `WithProto` stream and `JSONRecord` / `JSONBatch` for a
   `WithJSON` stream. Before, these methods took raw `[]byte` / `[][]byte` and did
   not check the encoding, so a JSON payload on a protobuf stream failed only at
@@ -36,7 +36,8 @@
   `stream.IngestRecordOffset(zerobus.ProtoRecord(data))` (or `JSONRecord`), and
   `stream.IngestRecordsOffset(records)` with
   `stream.IngestRecordsOffset(zerobus.ProtoBatch(records))` (or `JSONBatch`).
-  The `IngestJSON*` methods do not change.
+  The `IngestJSON*` methods still take raw JSON bytes; their batch forms gain
+  the `ok` result below.
 - `IngestRecordsOffset`, `IngestRecordsOffsetContext`, `IngestJSONRecordsOffset`,
   and `IngestJSONRecordsOffsetContext` now return `(offset int64, ok bool, err error)`.
   Before, they returned `(int64, error)`, and an empty batch and a failed ingest
@@ -56,13 +57,5 @@
 
 ### API Changes
 
-- Add `Stream.CloseContext(ctx)`. Like `Close`, it flushes queued records and tears
-  the stream down. `ctx` bounds the final flush wait. If `ctx` ends first, teardown
-  continues; the call returns nil when all admitted records are acknowledged and
-  the stream has no terminal error, or returns the flush or terminal error
-  otherwise. Records without an acknowledgement stay available from
-  `GetUnackedRecords`; replay can duplicate a record if its acknowledgement was
-  lost. CloseContext can return up to 500 ms after `ctx` ends while the stream
-  drains. A CloseContext that runs while another close is in progress returns
-  the `ctx` error if `ctx` ends before that close finishes. `Close` is
-  unchanged.
+- Added `Stream.CloseContext(ctx)`: `Close` with a `ctx` that bounds the final
+  flush wait. `Close` is unchanged.

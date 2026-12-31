@@ -1,6 +1,6 @@
 // Single-record JSON ingestion example.
 //
-// Queues records with IngestRecordOffset and calls Flush once at the end.
+// Queues records with IngestRecordOffsetContext and calls FlushContext once at the end.
 // On terminal failure, replays unacknowledged records on a fresh stream.
 //
 // Set these environment variables before running:

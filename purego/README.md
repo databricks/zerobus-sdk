@@ -32,12 +32,8 @@ if err != nil {
 defer stream.Close()
 ```
 
-`CloseContext` uses `ctx` to bound the final flush. If `ctx` is already done,
-it skips the wait; records without an acknowledgement remain available from
-`GetUnackedRecords`. Replay can duplicate a record if its acknowledgement was
-lost. `CloseContext` may return up to 500 ms after `ctx` ends while the stream
-drains. A `CloseContext` that runs while another close is in progress returns
-the context error if the context ends before that close finishes.
+`CloseContext` is `Close` with a `ctx` that bounds the final flush wait.
+Records without an acknowledgement stay available from `GetUnackedRecords`.
 
 ## Ingesting data
 

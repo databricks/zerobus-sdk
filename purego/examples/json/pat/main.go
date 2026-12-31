@@ -11,7 +11,7 @@
 // Create the PAT with the zerobus API scope in the workspace that the Zerobus
 // endpoint belongs to. The SDK sends it as given and never refreshes it, so the
 // stream fails with a non-retryable error once the token expires or is revoked.
-// Queues records with IngestRecordOffset and calls Flush once at the end.
+// Queues records with IngestRecordOffsetContext and calls FlushContext once at the end.
 //
 // Set these environment variables before running:
 //
