@@ -442,6 +442,10 @@ func (p *Protocol) flightChunk(
 	for _, column := range owned {
 		column.Release()
 	}
+	if padded := p.padUnionCodes(chunk); padded != nil {
+		chunk.Release()
+		chunk = padded
+	}
 	return chunk, nil
 }
 

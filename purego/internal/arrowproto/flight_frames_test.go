@@ -10,6 +10,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -482,6 +483,93 @@ func TestFlightMixedNullableColumnsAcrossChunks(t *testing.T) {
 	}
 	if stream.IsRetryable(err) {
 		t.Fatalf("New error %v is retryable", err)
+	}
+}
+
+// TestFlightSparseUnionChunks sends a compressed sparse union in many Flight
+// chunks. Each chunk after the first is a slice, and the row count leaves a
+// short last chunk that the writer reads past the end of the tight decoded
+// type codes.
+func TestFlightSparseUnionChunks(t *testing.T) {
+	const rows = 2942
+	union := testSparseUnionType()
+	nested := arrow.StructOf(arrow.Field{Name: "u", Type: union, Nullable: true})
+	tests := []struct {
+		name   string
+		typ    arrow.DataType
+		column func() arrow.Array
+		union  func(arrow.Array) arrow.Array
+	}{
+		{"column", union, func() arrow.Array { return sparseUnionColumn(t, rows) },
+			func(column arrow.Array) arrow.Array { return column }},
+		{"struct child", nested,
+			func() arrow.Array {
+				child := sparseUnionColumn(t, rows)
+				defer child.Release()
+				column, err := array.NewStructArray([]arrow.Array{child}, []string{"u"})
+				if err != nil {
+					t.Fatalf("NewStructArray: %v", err)
+				}
+				return column
+			},
+			func(column arrow.Array) arrow.Array { return column.(*array.Struct).Field(0) }},
+		{"extension struct", extensions.NewOpaqueType(nested, "unions", "test"),
+			func() arrow.Array {
+				child := sparseUnionColumn(t, rows)
+				defer child.Release()
+				storage, err := array.NewStructArray([]arrow.Array{child}, []string{"u"})
+				if err != nil {
+					t.Fatalf("NewStructArray: %v", err)
+				}
+				defer storage.Release()
+				return array.NewExtensionArrayWithStorage(extensions.NewOpaqueType(nested, "unions", "test"), storage)
+			},
+			func(column arrow.Array) arrow.Array {
+				return column.(array.ExtensionArray).Storage().(*array.Struct).Field(0)
+			}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			schema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: test.typ, Nullable: true}}, nil)
+			protocol := newProtocol(t, schema, Options{Compression: CompressionLZ4})
+			protocol.flightTarget = 1024
+			column := test.column()
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+			column.Release()
+			defer record.Release()
+			payload, err := protocol.EncodeRecordBatch(record)
+			if err != nil {
+				t.Fatalf("EncodeRecordBatch: %v", err)
+			}
+			last := payload.chunkRows[len(payload.chunkRows)-1]
+			if start := int64(rows) - last; start+paddedTo64(last) <= paddedTo64(rows) {
+				t.Fatalf("last chunk [%d,%d) does not reach past the decoded codes", start, rows)
+			}
+			frames, _, err := protocol.EncodeFlightData(payload, 0)
+			if err != nil {
+				t.Fatalf("EncodeFlightData: %v", err)
+			}
+			if len(frames) < 3 {
+				t.Fatalf("frames = %d, want at least 3", len(frames))
+			}
+			reader := readFlightFrames(t, protocol, frames)
+			defer reader.Release()
+			var offset int64
+			for reader.Next() {
+				batch := reader.RecordBatch()
+				end := offset + batch.NumRows()
+				want := array.NewSlice(record.Column(0), offset, end)
+				assertSparseUnionRows(t, test.union(want), test.union(batch.Column(0)))
+				want.Release()
+				offset = end
+			}
+			if err := reader.Err(); err != nil {
+				t.Fatalf("read Flight frames: %v", err)
+			}
+			if offset != rows {
+				t.Fatalf("decoded %d rows, want %d", offset, rows)
+			}
+		})
 	}
 }
 
