@@ -131,6 +131,8 @@ type Protocol struct {
 	maxPayloadBytes    int
 	// hasViewColumns is set once from the wire schema in New.
 	hasViewColumns bool
+	// hasListView is set once from the wire schema in New.
+	hasListView bool
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -168,6 +170,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		flightTarget:      TargetFlightDataBytes,
 		maxPayloadBytes:   stream.DefaultMaxPayloadBytes,
 		hasViewColumns:    schemaHasViewColumns(wireSchema),
+		hasListView:       schemaHasListView(wireSchema),
 	}
 	frame, err := p.makeSchemaFrame()
 	if err != nil {
@@ -1070,6 +1073,14 @@ func (p *Protocol) serializeInto(
 		return nil, err
 	}
 	options = append(options, ipc.WithSchema(p.schema))
+	rebased, err := p.rebaseListViews(batch)
+	if err != nil {
+		return nil, err
+	}
+	if rebased != nil {
+		defer rebased.Release()
+		batch = rebased
+	}
 	writer := ipc.NewWriter(output, options...)
 	if err := writer.Write(batch); err != nil {
 		_ = writer.Close()
