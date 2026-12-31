@@ -192,14 +192,8 @@ superviseLoop:
 			}
 			// A server status or bare EOF read before Close cancelled the run
 			// still reaches Stats, by the same rule as the Close drain.
-			var openErr *openFailure
-			switch st, ok := status.FromError(runErr); {
-			case errors.Is(runErr, errServerClosedStream):
-				if cs.buf.outstandingRecords.Load() > 0 {
-					cs.recordError(runErr)
-				}
-			case ok && st.Code() != codes.Canceled && !errors.As(runErr, &openErr):
-				cs.recordError(runErr)
+			if record, _ := cs.runEnd(runErr, true); record != nil {
+				cs.recordError(record)
 			}
 			return
 		}
@@ -256,12 +250,9 @@ superviseLoop:
 
 		var openErr *openFailure
 		isOpenFailure := errors.As(runErr, &openErr)
-		// A failed open is not recorded while a later attempt can still fix it:
-		// Stats().LastError keeps the stream's real failure instead of a
-		// rejection the next open recovers from. The terminal path below still
-		// records the final cause.
-		if !isOpenFailure {
-			cs.recordError(runErr)
+		record, lost := cs.runEnd(runErr, false)
+		if record != nil {
+			cs.recordError(record)
 		}
 		// The one-shot credential refresh belongs to the first open: it is
 		// available only while a first-open retry remains, under the same
@@ -294,11 +285,10 @@ superviseLoop:
 			break
 		}
 		if !isOpenFailure {
-			// An established stream was lost. Like the Rust core, log the loss
-			// once at Error when recovery follows; a clean server close is not
-			// a failure. With recovery disabled, the disabled event is the
-			// Error.
-			if cs.cfg.Recovery.enabled() && !errors.Is(runErr, errServerClosedStream) {
+			// An established stream was lost. Log the loss once at Error when
+			// recovery follows. With recovery disabled, the disabled event is
+			// the Error.
+			if lost && cs.cfg.Recovery.enabled() {
 				cs.cfg.Logger.ErrorContext(lifecycleCtx, "stream lost",
 					"table", cs.params.TableName, "stream_id", cs.clientID,
 					"reason", logReason(runErr), "retryable", true)
@@ -395,6 +385,39 @@ func logReason(err error) string {
 		return "closed"
 	}
 	return logutil.FailureReason(err)
+}
+
+// runEnd maps how a run ended to what Stats().LastError records (nil for
+// nothing) and whether the supervisor logs a lost stream. closing is true when
+// Close cancelled the run. A pause records nothing. A failed open records
+// nothing while a later attempt can still fix it; the terminal path records
+// the final cause. A clean server close is recorded but is not a lost stream;
+// while closing, it is recorded only if records stay unacknowledged. While
+// closing, other ends are recorded only for a server status other than
+// Canceled, which is the SDK's own abort.
+func (cs *CoreStream[Req, Resp]) runEnd(runErr error, closing bool) (record error, lost bool) {
+	var ps pauseSignal
+	var openErr *openFailure
+	switch {
+	case runErr == nil:
+		if closing {
+			return nil, false
+		}
+		return errServerClosedStream, false
+	case errors.As(runErr, &ps), errors.As(runErr, &openErr):
+		return nil, false
+	case errors.Is(runErr, errServerClosedStream):
+		if closing && cs.buf.outstandingRecords.Load() == 0 {
+			return nil, false
+		}
+		return runErr, false
+	case closing:
+		if st, ok := status.FromError(runErr); ok && st.Code() != codes.Canceled {
+			return runErr, false
+		}
+		return nil, false
+	}
+	return runErr, true
 }
 
 // IsRetryable reports whether err represents a transient failure that a retry

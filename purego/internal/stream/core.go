@@ -16,9 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
@@ -1161,9 +1158,7 @@ waitLoop:
 			select {
 			case receiverErr := <-receiverExitCh:
 				receiverReported = true
-				if receiverErr != nil && !errors.Is(receiverErr, context.Canceled) {
-					cause = receiverErr
-				}
+				cause = runCause(senderErr, receiverErr)
 			default:
 			}
 			break waitLoop
@@ -1174,12 +1169,7 @@ waitLoop:
 			// reports is authoritative: a real failure still consumes the recovery
 			// budget and reaches credential invalidation rather than being masked
 			// by an earlier pause.
-			cause = receiverErr
-			if cause == nil {
-				// A bare server EOF: name it, so a Close that cancels the run
-				// right after still sees why the run ended.
-				cause = errServerClosedStream
-			}
+			cause = runCause(nil, receiverErr)
 			break waitLoop
 		case <-pauseCh:
 			recordPause()
@@ -1198,20 +1188,15 @@ waitLoop:
 		// gracefulTeardown may have unblocked a Recv that was already
 		// returning a definitive rejection as Close cancelled the lifecycle.
 		// Preserve that result so the supervisor still invalidates credentials.
-		// A server status that ends the drain is recorded for Stats, as in Rust;
-		// Canceled is the SDK's own abort. So is a bare EOF that leaves records
-		// unacknowledged. Close keeps its own result.
+		// Stats records how the drain ended by the rule of runEnd. Close keeps
+		// its own result.
 		select {
 		case receiverErr := <-receiverExitCh:
 			if transport.IsAuthRejection(receiverErr) {
 				cause = receiverErr
 			}
-			st, ok := status.FromError(receiverErr)
-			switch {
-			case receiverErr == nil && cs.buf.outstandingRecords.Load() > 0:
-				cs.recordError(errServerClosedStream)
-			case ok && receiverErr != nil && st.Code() != codes.Canceled:
-				cs.recordError(receiverErr)
+			if record, _ := cs.runEnd(runCause(nil, receiverErr), true); record != nil {
+				cs.recordError(record)
 			}
 		default:
 		}
@@ -1277,9 +1262,7 @@ waitLoop:
 			select {
 			case receiverErr := <-receiverExitCh:
 				receiverReported = true
-				if receiverErr != nil && !errors.Is(receiverErr, context.Canceled) {
-					cause = receiverErr
-				}
+				cause = runCause(cause, receiverErr)
 			case <-timer.C:
 			}
 			timer.Stop()
@@ -1310,6 +1293,23 @@ waitLoop:
 		cs.durableProgress.Load() > startDurableProgress ||
 		time.Since(openedAt) >= cs.cfg.RecoveryResetAfter
 	return cause, resetRecoveryBudget
+}
+
+// runCause combines what the sender and the receiver report into the cause of
+// a run. sendErr is nil when the sender did not fail; recvErr is nil for a bare
+// server EOF. gRPC reports a clean server close to Send as io.EOF, so a bare
+// EOF after it, or with no send failure, is a clean server close. A real
+// receiver failure wins over a send failure; Canceled is the SDK's own abort.
+func runCause(sendErr, recvErr error) error {
+	switch {
+	case recvErr == nil && (sendErr == nil || errors.Is(sendErr, io.EOF)):
+		return errServerClosedStream
+	case recvErr == nil:
+		return sendErr
+	case sendErr != nil && errors.Is(recvErr, context.Canceled):
+		return sendErr
+	}
+	return recvErr
 }
 
 // gracefulTeardown stops sending and drains responses to EOF.

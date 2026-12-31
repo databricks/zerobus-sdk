@@ -602,6 +602,10 @@ func TestCoreStreamCloseRecordsStatusReadBeforeCancel(t *testing.T) {
 		{"EOF while Close cancels", "cancel", nil, errServerClosedStream},
 		{"status in the drain", "drain", unavailable, unavailable},
 		{"EOF in the drain", "drain", nil, errServerClosedStream},
+		// gRPC reports a clean server close to Send as io.EOF.
+		{"send EOF and server EOF together", "send EOF", nil, errServerClosedStream},
+		{"server EOF in the send EOF wait", "send EOF wait", nil, errServerClosedStream},
+		{"server EOF in the send EOF wait while Close cancels", "send EOF cancel", nil, errServerClosedStream},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recvErr := tc.endErr
@@ -642,6 +646,44 @@ func TestCoreStreamCloseRecordsStatusReadBeforeCancel(t *testing.T) {
 				go func() { done <- cs.Close() }()
 				<-cancelled
 				close(rpc.release)
+				<-done
+			case "send EOF", "send EOF wait":
+				// Send fails with io.EOF, then Recv reads the end. Together, the
+				// run can take either report first. After a short gap, the
+				// run waits for the receiver's report.
+				rpc := newBlockedSendTerminalRPC()
+				cfg.Recovery = RecoveryDisabled
+				cfg.DrainTimeout = time.Second
+				cs = newCoreForTest(testParams(), cfg, &blockedSendTerminalOpener{rpc: rpc}, nil)
+				if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+				<-rpc.started
+				rpc.result <- io.EOF
+				if tc.order == "send EOF wait" {
+					time.Sleep(20 * time.Millisecond)
+				}
+				rpc.recvErr <- recvErr
+				waitCondition(t, func() bool { return cs.Counters().LastError != nil }, time.Second)
+				_ = cs.Close()
+			case "send EOF cancel":
+				// Send fails with io.EOF; Close cancels the run while it waits
+				// for the receiver, then Recv reads the end.
+				rpc := newBlockedSendTerminalRPC()
+				cfg.DrainTimeout = time.Second
+				cs = newCoreForTest(testParams(), cfg, &blockedSendTerminalOpener{rpc: rpc}, nil)
+				cancelled := make(chan struct{})
+				cancel := cs.cancelSupervisor
+				cs.cancelSupervisor = func() { cancel(); close(cancelled) }
+				if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+				<-rpc.started
+				rpc.result <- io.EOF
+				done := make(chan error, 1)
+				go func() { done <- cs.Close() }()
+				<-cancelled
+				rpc.recvErr <- recvErr
 				<-done
 			case "drain":
 				// Close cancels first; the end arrives after its half-close.
