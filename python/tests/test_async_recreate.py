@@ -8,7 +8,7 @@ import pytest
 
 import zerobus._zerobus_core as _core
 from zerobus.sdk.aio import ZerobusArrowStream, ZerobusSdk, ZerobusStream
-from zerobus.sdk.aio.zerobus_sdk import _RecreateHandoff
+from zerobus.sdk.aio.zerobus_sdk import _RecreateCall, _RecreateHandoff
 from zerobus.sdk.shared import NonRetriableException, ZerobusException
 
 
@@ -262,6 +262,40 @@ def test_finished_recreate_clears_the_handoff(make_old, method, wrapper):
         assert fake.calls == 2
 
     asyncio.run(scenario())
+
+
+def test_retry_waits_while_the_owner_is_between_awaits():
+    async def scenario():
+        handoff = _RecreateHandoff()
+        # The owner's await has ended, but it has not let go of the handoff yet. A
+        # retry on another thread can see this state.
+        owner = _RecreateCall()
+        handoff._owner = owner
+        kept = object()
+        handoff.finish(kept)
+
+        def start(_handoff):
+            raise AssertionError("the kept stream needs no core recreate")
+
+        retry = asyncio.ensure_future(handoff.recreate(start))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not retry.done()
+
+        # The owner was cancelled and lets go, as recreate() does when it ends.
+        with handoff._lock:
+            handoff._owner = None
+        owner.resumed.set_result(None)
+        assert await retry is kept
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("make_old, method, wrapper", CASES)
+def test_stream_gets_its_handoff_when_made(make_old, method, wrapper):
+    old = make_old()
+    # Made with the stream, so two first recreate calls cannot each make one.
+    assert isinstance(old._recreate_handoff, _RecreateHandoff)
 
 
 @pytest.mark.parametrize("method", ["recreate_stream", "recreate_arrow_stream"])

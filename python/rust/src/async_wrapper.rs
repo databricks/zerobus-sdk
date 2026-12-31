@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use pyo3::prelude::*;
 use pyo3::types::PyString;
+use pyo3::IntoPyObjectExt;
 use pyo3::{PyTraverseError, PyVisit};
 use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::RwLock;
@@ -751,32 +752,68 @@ impl ZerobusSdk {
         // Carry the strong holder reference across recovery, or the native
         // supplier's weak reference would resolve to None on the new stream.
         let idp_holder = old_stream.idp_holder.as_ref().map(|h| h.clone_ref(py));
-        // Made outside the future, so dropping a future that never ran still
-        // ends the handoff.
-        let handoff = RecreateHandoff::new(handoff);
 
-        future_into_py(py, async move {
+        recreate_into_py(py, handoff, async move {
             let guard = old_stream_inner.read().await;
             let sdk_guard = sdk.read().await;
             let new_stream = sdk_guard
                 .recreate_stream(&*guard)
                 .await
                 .map_err(map_error)?;
-
-            Python::attach(|py| {
-                let stream = Py::new(
-                    py,
-                    ZerobusStream {
-                        inner: Arc::new(RwLock::new(new_stream)),
-                        format,
-                        idp_holder,
-                    },
-                )?;
-                handoff.finish(py, stream.as_any());
-                Ok(stream)
+            Ok(ZerobusStream {
+                inner: Arc::new(RwLock::new(new_stream)),
+                format,
+                idp_holder,
             })
         })
     }
+}
+
+/// Runs a native recreate as an asyncio future that ends `handoff` (see
+/// [`RecreateHandoff`]): `finish(stream)` before the new stream reaches the
+/// event loop, or `finish()` when `recreate` fails or the future is dropped.
+pub(crate) fn recreate_into_py<'py, F, T>(
+    py: Python<'py>,
+    handoff: Option<Py<PyAny>>,
+    recreate: F,
+) -> PyResult<Bound<'py, PyAny>>
+where
+    F: Future<Output = PyResult<T>> + Send + 'static,
+    T: for<'a> IntoPyObject<'a> + Send + 'static,
+{
+    // Made outside the future, so dropping a future that never ran still ends
+    // the handoff.
+    let handoff = RecreateHandoff::new(handoff);
+
+    future_into_py(py, async move {
+        let stream = recreate.await?;
+        Python::attach(|py| {
+            let stream = stream.into_py_any(py)?;
+            handoff.finish(py, &stream);
+            Ok(stream)
+        })
+    })
+}
+
+/// TESTING ONLY: runs `handoff` through [`recreate_into_py`] with a fake core
+/// recreate. It returns `stream`, or with `pending` it never ends, so a cancel
+/// drops it. Python tests use it to check when the native recreate calls
+/// `finish`.
+#[cfg(feature = "testing")]
+#[pyfunction]
+#[pyo3(signature = (handoff, stream, *, pending = false))]
+pub(crate) fn _recreate_with_handoff<'py>(
+    py: Python<'py>,
+    handoff: Py<PyAny>,
+    stream: Py<PyAny>,
+    pending: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    recreate_into_py(py, Some(handoff), async move {
+        if pending {
+            std::future::pending::<()>().await;
+        }
+        Ok(stream)
+    })
 }
 
 /// Ends the caller's recreate handoff: `finish(stream)` once the core recreate

@@ -79,9 +79,10 @@ class _RecreateCall:
     def __init__(self):
         # The future this call awaits, or None between awaits.
         self.waiter = None
-        # Completes when this call resumes from ``waiter``. A concurrent.futures.Future,
-        # so a call on another event loop or thread can wait for it.
-        self.resumed = None
+        # Completes when this call awaits again or lets go of the handoff. A
+        # concurrent.futures.Future, so a call on another event loop or thread can
+        # wait for it.
+        self.resumed = concurrent.futures.Future()
 
 
 class _RecreateHandoff:
@@ -132,23 +133,25 @@ class _RecreateHandoff:
                 if owner is None or (waiter is not None and waiter.cancelled()):
                     self._owner = call
                     return
-                if waiter is None or not waiter.done():
+                if waiter is not None and not waiter.done():
                     raise _core.NonRetriableException(_RECREATE_RUNNING)
                 resumed = owner.resumed
-            # The owner's future is done, but the owner has not resumed yet, so a cancel
-            # may still stop it. Wait until it resumes, then look again.
+            # The owner's future is done, or the owner is between awaits. It may still
+            # be cancelled, return the stream or await again. Wait until it awaits
+            # again or lets go, then look again.
             await asyncio.shield(asyncio.wrap_future(resumed))
 
     async def _wait(self, call, awaitable):
         with self._lock:
             call.waiter = asyncio.ensure_future(awaitable)
-            call.resumed = concurrent.futures.Future()
+            awaited, call.resumed = call.resumed, concurrent.futures.Future()
+        # This call awaits now: wake the calls that wait for it, so they raise.
+        awaited.set_result(None)
         try:
             return await call.waiter
         finally:
             with self._lock:
                 call.waiter = None
-            call.resumed.set_result(None)
 
     async def recreate(self, start):
         """Returns the kept stream, or the result of ``start(self)``."""
@@ -184,14 +187,9 @@ class _RecreateHandoff:
                 # A call that took over after a cancel owns the handoff now.
                 if self._owner is call:
                     self._owner = None
-
-
-def _recreate_handoff(old_stream) -> _RecreateHandoff:
-    handoff = getattr(old_stream, "_recreate_handoff", None)
-    if handoff is None:
-        handoff = _RecreateHandoff()
-        old_stream._recreate_handoff = handoff
-    return handoff
+            # Wake the waiting calls only after this call lets go, so none of them
+            # sees it still own the handoff while it awaits nothing.
+            call.resumed.set_result(None)
 
 
 class ZerobusStream:
@@ -209,6 +207,8 @@ class ZerobusStream:
     def __init__(self, rust_stream: _RustZerobusStream, avro_encoder=None):
         self._inner = rust_stream
         self._avro = avro_encoder  # AvroEncoder for an Avro stream, else None
+        # Made with the stream, so concurrent recreates of it share one handoff.
+        self._recreate_handoff = _RecreateHandoff()
 
     def _encode_payload(self, payload):
         """Encode payload to Avro bytes on an Avro stream; else pass through."""
@@ -348,6 +348,8 @@ class ZerobusArrowStream:
 
     def __init__(self, rust_stream: _RustAsyncZerobusArrowStream):
         self._inner = rust_stream
+        # Made with the stream, so concurrent recreates of it share one handoff.
+        self._recreate_handoff = _RecreateHandoff()
 
     async def ingest_batch(self, batch) -> int:
         """
@@ -657,7 +659,7 @@ class ZerobusSdk:
             NonRetriableException: The stream was already recreated, or another
                 recreate of it is running.
         """
-        rust_stream = await _recreate_handoff(old_stream).recreate(
+        rust_stream = await old_stream._recreate_handoff.recreate(
             lambda handoff: self._inner.recreate_arrow_stream(old_stream._inner, handoff=handoff)
         )
         return ZerobusArrowStream(rust_stream)
@@ -830,7 +832,7 @@ class ZerobusSdk:
             NonRetriableException: The stream was already recreated, or another
                 recreate of it is running.
         """
-        rust_stream = await _recreate_handoff(old_stream).recreate(
+        rust_stream = await old_stream._recreate_handoff.recreate(
             lambda handoff: self._inner.recreate_stream(old_stream._inner, handoff=handoff)
         )
         return ZerobusStream(rust_stream, avro_encoder=old_stream._avro)

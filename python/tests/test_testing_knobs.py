@@ -1,8 +1,11 @@
-"""Tests for the testing-only knobs of the sync SDK: ``_no_tls``, ``_no_auth`` and the
-AckCallback hook.
+"""Tests for the testing-only knobs of the sync SDK: ``_no_tls``, ``_no_auth``, the
+AckCallback hook and the async recreate handoff hook.
 
 The dispatch tests use a fake native ``_inner`` so no network or server is needed.
 """
+
+import asyncio
+import threading
 
 import pytest
 
@@ -183,3 +186,43 @@ class TestCallbackGuard:
 
         core._run_ack_callback(Callback(), 1, "error")
         assert errors == [("NonRetriableException", BLOCKING_CALL_IN_CALLBACK_MESSAGE)] * 6
+
+
+class _Handoff:
+    """Records the calls the native recreate makes to ``finish`` on a core thread."""
+
+    def __init__(self):
+        self.calls = []
+        self.finished = threading.Event()
+
+    def finish(self, *args):
+        self.calls.append(args)
+        self.finished.set()
+
+
+class TestRecreateHandoff:
+    @pytest.mark.skipif(not _is_testing_build(), reason="needs a wheel built with --features testing")
+    def test_finishes_with_the_new_stream(self):
+        # The hook runs the native recreate future with a fake core result.
+        handoff, stream = _Handoff(), object()
+
+        async def recreate():
+            return await core._recreate_with_handoff(handoff, stream)
+
+        assert asyncio.run(recreate()) is stream
+        assert handoff.calls == [(stream,)]
+
+    @pytest.mark.skipif(not _is_testing_build(), reason="needs a wheel built with --features testing")
+    def test_finishes_with_no_stream_after_a_cancel(self):
+        handoff = _Handoff()
+
+        async def recreate():
+            future = core._recreate_with_handoff(handoff, object(), pending=True)
+            future.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await future
+
+        asyncio.run(recreate())
+        # The cancel drops the native future on a core thread, which ends the handoff.
+        assert handoff.finished.wait(timeout=5)
+        assert handoff.calls == [()]
