@@ -142,12 +142,18 @@ func (s *Stream) Close() error {
 // that runs during another close returns the ctx error if ctx ends before that
 // close finishes, even when every record is already durable.
 func (s *Stream) CloseContext(ctx context.Context) error {
-	return s.shutdown(ctx, func() error { return s.core.CloseContext(ctx) }, false)
+	return s.shutdown(ctx, func() error { return s.core.CloseContext(ctx) })
 }
 
 // terminate tears down the stream without a final flush (used by SDK.Close).
+// A nil core result here only means the stream did not fail, so terminate
+// also reports the error from closing the dedicated connection. It runs with
+// a background ctx, so shutdown returns only after teardown has set connErr.
 func (s *Stream) terminate() error {
-	return s.shutdown(context.Background(), s.core.Terminate, true)
+	if err := s.shutdown(context.Background(), s.core.Terminate); err != nil {
+		return err
+	}
+	return wrapErr("Close", s.connErr)
 }
 
 // shutdown runs teardown once. The first caller owns it: it stops the core
@@ -155,8 +161,8 @@ func (s *Stream) terminate() error {
 // new connection after the close. Every other caller waits for the owner or
 // for its own ctx, and never closes the connection itself. Every caller then
 // asks the stopped core for its result, so all closes follow one rule
-// whichever call ran teardown. terminate sets alwaysConnErr; see withConnErr.
-func (s *Stream) shutdown(ctx context.Context, stop func() error, alwaysConnErr bool) error {
+// whichever call ran teardown.
+func (s *Stream) shutdown(ctx context.Context, stop func() error) error {
 	owner := false
 	s.closeOnce.Do(func() { owner = true })
 	if owner {
@@ -168,7 +174,7 @@ func (s *Stream) shutdown(ctx context.Context, stop func() error, alwaysConnErr 
 			s.sdk.forget(s)
 		}
 		close(s.closeDone)
-		return s.withConnErr(err, alwaysConnErr)
+		return s.withConnErr(err)
 	}
 	select {
 	case <-s.closeDone:
@@ -180,21 +186,16 @@ func (s *Stream) shutdown(ctx context.Context, stop func() error, alwaysConnErr 
 			return wrapErr("Close", ctx.Err())
 		}
 	}
-	return s.withConnErr(stop(), alwaysConnErr)
+	return s.withConnErr(stop())
 }
 
-// withConnErr wraps the core result of Close or terminate and adds the error
-// from closing the dedicated connection. A failed core result keeps its own
-// classification. For Close (alwaysConnErr false), a nil core result means
-// every record was acknowledged, so the connection error does not turn it into
-// an error. For terminate (alwaysConnErr true), a nil core result only means
-// the stream did not fail, so SDK.Close still reports the connection error.
-func (s *Stream) withConnErr(err error, alwaysConnErr bool) error {
-	if s.connErr == nil || (err == nil && !alwaysConnErr) {
+// withConnErr wraps the core result of a close and adds the error from
+// closing the dedicated connection to a failed result, which keeps its own
+// classification. A nil result of Close means every record was acknowledged,
+// so the connection error does not turn it into an error.
+func (s *Stream) withConnErr(err error) error {
+	if err == nil || s.connErr == nil {
 		return wrapErr("Close", err)
-	}
-	if err == nil {
-		return wrapErr("Close", s.connErr)
 	}
 	return &Error{Op: "Close", cause: errors.Join(err, s.connErr), retryable: Retryable(err)}
 }
