@@ -43,9 +43,10 @@
   `DescriptorProto` with a non-retryable error before it connects. Before, the SDK sent
   them to the server, and the error came from the server or from the first JSON ingest
   ([#1281](https://github.com/databricks/zerobus-sdk/issues/1281)).
-- An ingest that waits for stream capacity when the stream fails now returns the
-  stream's failure, which matches `ErrClosed` and keeps its gRPC status. Before, it
-  returned a bare "buffer closed" error without the cause.
+- An ingest that the stream's failure stops while it waits for stream capacity, while
+  it encodes, or at the final append now returns the stream's failure, which matches
+  `ErrClosed` and keeps its gRPC status. `Retryable(err)` follows that failure. Before,
+  it returned a bare "buffer closed" error without the cause.
 
 ### Documentation
 

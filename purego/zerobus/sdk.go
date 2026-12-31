@@ -345,8 +345,9 @@ func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) 
 			terminal := st.core.Terminate()
 			_ = st.closeStreamConn()
 			s.forget(st)
-			// A buffer closed under the replay hides why the new stream
-			// failed. Other errors, such as the caller's ctx, stay as they are.
+			// After a stream failure, the ingest error is that failure
+			// marked ErrClosed. The swap only drops the ErrClosed marker.
+			// Other errors, such as the caller's ctx, stay as they are.
 			if terminal != nil && errors.Is(ingestErr, ErrClosed) {
 				ingestErr = terminal
 			}
