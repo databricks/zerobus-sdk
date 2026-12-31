@@ -1653,18 +1653,20 @@ An offset of `-1`, which `IngestRecordsOffset()` returns for an empty batch, ret
 
 **Example:**
 ```go
-// Send multiple records
-_, _ = stream.IngestRecordOffset(`{"id": 1}`)
-_, _ = stream.IngestRecordOffset(`{"id": 2}`)
-offset3, err := stream.IngestRecordOffset(`{"id": 3}`)
-if err != nil {
-    log.Fatal(err)
+// Send multiple records; a failed ingest is not queued, so check each error
+var lastOffset int64
+for _, record := range []string{`{"id": 1}`, `{"id": 2}`, `{"id": 3}`} {
+    offset, err := stream.IngestRecordOffset(record)
+    if err != nil {
+        log.Fatal(err)
+    }
+    lastOffset = offset
 }
 
-// Only wait for confirmation that record 3 is durable
+// Only wait for confirmation that the last record is durable
 // (records 1 and 2 will also be durable since offsets are sequential)
-if err := stream.WaitForOffset(offset3); err != nil {
-    log.Printf("Record at offset %d failed: %v", offset3, err)
+if err := stream.WaitForOffset(lastOffset); err != nil {
+    log.Fatalf("Record at offset %d failed: %v", lastOffset, err)
 }
 log.Println("All three records confirmed by server")
 ```
