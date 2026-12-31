@@ -409,7 +409,7 @@ impl<'a> StreamBuilder<'a> {
     }
 
     /// Set the maximum total encoded record byte size allowed per ingest call
-    /// (JSON and Protocol Buffer streams only).
+    /// (JSON, Protocol Buffer and Avro streams only).
     ///
     /// This is the sum of all record bytes passed to a single ingest call.
     /// Calls exceeding this limit fail fast with
