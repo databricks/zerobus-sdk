@@ -1454,49 +1454,41 @@ func TestSliceReserializesUnacknowledgedSuffix(t *testing.T) {
 }
 
 // TestSliceSparseUnionNearItsEnd resends the last row of a sparse-union batch
-// after the server acknowledges every row before it. Each compression decodes
-// the payload into its own buffers, so the slice ends close to a buffer end.
+// after the server acknowledges every row before it. LZ4 and Zstd decode the
+// payload into tight buffers of their own, so the slice ends close to the
+// codes end. Uncompressed decoded buffers point into the IPC body and have
+// spare capacity, so "none" passes even without the padding.
 func TestSliceSparseUnionNearItsEnd(t *testing.T) {
 	const rows = 3000
-	union := arrow.SparseUnionOf(
-		[]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32, Nullable: true}},
-		[]arrow.UnionTypeCode{0},
-	)
-	schema := arrow.NewSchema([]arrow.Field{{Name: "u", Type: union, Nullable: true}}, nil)
-	tests := []struct {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "u", Type: testSparseUnionType(), Nullable: true}}, nil)
+	for _, test := range []struct {
 		name        string
 		compression Compression
 	}{
 		{"none", CompressionNone},
 		{"lz4", CompressionLZ4},
 		{"zstd", CompressionZstd},
-	}
-	for _, test := range tests {
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			protocol := newProtocol(t, schema, Options{Compression: test.compression})
-			payload, err := protocol.EncodeRecordBatch(sparseUnionBatch(t, schema, rows))
+			record := sparseUnionBatch(t, schema, rows)
+			payload, err := protocol.EncodeRecordBatch(record)
 			if err != nil {
 				t.Fatalf("EncodeRecordBatch: %v", err)
 			}
-
-			suffix, err := protocol.Slice(payload, rows-1)
-			if err != nil {
-				t.Fatalf("Slice: %v", err)
-			}
-			if suffix.UnitCount() != 1 {
-				t.Fatalf("suffix units = %d, want 1", suffix.UnitCount())
-			}
-			reader, err := ipc.NewReader(bytes.NewReader(suffix.IPCBytes()))
-			if err != nil {
-				t.Fatalf("ipc.NewReader: %v", err)
-			}
-			defer reader.Release()
-			if !reader.Next() {
-				t.Fatalf("suffix has no batch: %v", reader.Err())
-			}
-			got := reader.RecordBatch().Column(0).(*array.SparseUnion)
-			if value := got.Field(0).(*array.Int32).Value(got.ChildID(0)); value != rows-1 {
-				t.Fatalf("suffix value = %d, want %d", value, rows-1)
+			for _, prefix := range []uint64{rows - 2, rows - 1} {
+				suffix, err := protocol.Slice(payload, prefix)
+				if err != nil {
+					t.Fatalf("Slice(%d): %v", prefix, err)
+				}
+				decoded, err := protocol.decodeCanonicalIPC(suffix.IPCBytes())
+				if err != nil {
+					t.Fatalf("decode suffix: %v", err)
+				}
+				want := array.NewSlice(record.Column(0), int64(prefix), rows)
+				assertSparseUnionRows(t, want, decoded.Column(0))
+				want.Release()
+				decoded.Release()
 			}
 		})
 	}
@@ -1507,11 +1499,7 @@ func TestSliceSparseUnionNearItsEnd(t *testing.T) {
 // only the offset decides.
 func TestPadUnionCodesCopiesOnlySlicedUnions(t *testing.T) {
 	const rows = 3000
-	union := arrow.SparseUnionOf(
-		[]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32, Nullable: true}},
-		[]arrow.UnionTypeCode{0},
-	)
-	schema := arrow.NewSchema([]arrow.Field{{Name: "u", Type: union, Nullable: true}}, nil)
+	schema := arrow.NewSchema([]arrow.Field{{Name: "u", Type: testSparseUnionType(), Nullable: true}}, nil)
 	protocol := newProtocol(t, schema, Options{Compression: CompressionLZ4})
 	payload, err := protocol.EncodeRecordBatch(sparseUnionBatch(t, schema, rows))
 	if err != nil {
@@ -1536,10 +1524,185 @@ func TestPadUnionCodesCopiesOnlySlicedUnions(t *testing.T) {
 	if padded == nil {
 		t.Fatal("padUnionCodes kept the tight codes of a sliced batch")
 	}
-	padded.Release()
+	defer padded.Release()
+	assertSparseUnionRows(t, suffix.Column(0), padded.Column(0))
 }
 
-// sparseUnionBatch returns rows of a one-child sparse union holding 0..rows-1.
+// TestPadUnionCodesCutoff pins the copy rule on a tight 128-byte codes
+// buffer. The writer reads [offset, offset+64) for one row, so offsets 63 and
+// 64 fit, and 65 needs the copy. Each slice must also write.
+func TestPadUnionCodesCutoff(t *testing.T) {
+	const rows = 128
+	schema := arrow.NewSchema([]arrow.Field{{Name: "u", Type: testSparseUnionType(), Nullable: true}}, nil)
+	protocol := newProtocol(t, schema, Options{})
+	record := sparseUnionBatch(t, schema, rows)
+	if codes := record.Column(0).Data().Buffers()[1]; cap(codes.Bytes()) != rows {
+		t.Fatalf("codes capacity = %d, want %d", cap(codes.Bytes()), rows)
+	}
+	for _, test := range []struct {
+		name   string
+		offset int64
+		copied bool
+	}{
+		{"inside", 63, false},
+		{"at", 64, false},
+		{"past", 65, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			slice := record.NewSlice(test.offset, test.offset+1)
+			defer slice.Release()
+			padded := protocol.padUnionCodes(slice)
+			if (padded != nil) != test.copied {
+				t.Fatalf("copied = %t, want %t", padded != nil, test.copied)
+			}
+			if padded != nil {
+				defer padded.Release()
+				if again := protocol.padUnionCodes(padded); again != nil {
+					again.Release()
+					t.Fatal("padUnionCodes copied an already padded batch")
+				}
+			}
+			if _, err := protocol.serialize(slice); err != nil {
+				t.Fatalf("serialize: %v", err)
+			}
+		})
+	}
+}
+
+// TestPadUnionCodesUnderListParent writes a one-row list whose value range is
+// the last row of a sparse union with tight codes. The writer slices the
+// union by the list offsets, so the union offset is not its own.
+func TestPadUnionCodesUnderListParent(t *testing.T) {
+	const rows = 3000
+	union := testSparseUnionType()
+	list := arrow.ListOf(union)
+	tests := []struct {
+		name string
+		typ  arrow.DataType
+	}{
+		{"list", list},
+		{"extension list", extensions.NewOpaqueType(list, "unions", "test")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			schema := arrow.NewSchema([]arrow.Field{{Name: "l", Type: test.typ, Nullable: true}}, nil)
+			protocol := newProtocol(t, schema, Options{})
+			values := sparseUnionColumn(t, rows)
+			defer values.Release()
+			offsets := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{rows - 1, rows}))
+			data := array.NewData(test.typ, 1, []*memory.Buffer{nil, offsets}, []arrow.ArrayData{values.Data()}, 0, 0)
+			column := array.MakeFromData(data)
+			data.Release()
+			defer column.Release()
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+			defer record.Release()
+			payload, err := protocol.EncodeRecordBatch(record)
+			if err != nil {
+				t.Fatalf("EncodeRecordBatch: %v", err)
+			}
+			decoded, err := protocol.decodeCanonicalIPC(payload.IPCBytes())
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			defer decoded.Release()
+			got := decoded.Column(0)
+			if extension, ok := got.(array.ExtensionArray); ok {
+				got = extension.Storage()
+			}
+			want := array.NewSlice(values, rows-1, rows)
+			defer want.Release()
+			assertSparseUnionRows(t, want, got.(*array.List).ListValues())
+		})
+	}
+}
+
+// TestPadUnionCodesExactUnderExtension checks that an extension over a struct
+// keeps the exact offset rule of its storage. Offset 63 fits the tight codes,
+// and offset 65 needs the copy.
+func TestPadUnionCodesExactUnderExtension(t *testing.T) {
+	const rows = 128
+	nested := arrow.StructOf(arrow.Field{Name: "u", Type: testSparseUnionType(), Nullable: true})
+	ext := extensions.NewOpaqueType(nested, "unions", "test")
+	schema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: ext, Nullable: true}}, nil)
+	protocol := newProtocol(t, schema, Options{})
+	child := sparseUnionColumn(t, rows)
+	defer child.Release()
+	storage, err := array.NewStructArray([]arrow.Array{child}, []string{"u"})
+	if err != nil {
+		t.Fatalf("NewStructArray: %v", err)
+	}
+	defer storage.Release()
+	column := array.NewExtensionArrayWithStorage(ext, storage)
+	defer column.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+	defer record.Release()
+	for _, test := range []struct {
+		offset int64
+		copied bool
+	}{{63, false}, {65, true}} {
+		slice := record.NewSlice(test.offset, test.offset+1)
+		padded := protocol.padUnionCodes(slice)
+		if (padded != nil) != test.copied {
+			t.Errorf("offset %d: copied = %t, want %t", test.offset, padded != nil, test.copied)
+		}
+		if padded != nil {
+			padded.Release()
+		}
+		slice.Release()
+	}
+}
+
+// TestPadUnionCodesKeepsBatchMetadata pads a sliced batch that carries custom
+// metadata. The canonical payload must keep it.
+func TestPadUnionCodesKeepsBatchMetadata(t *testing.T) {
+	const rows = 3000
+	schema := arrow.NewSchema([]arrow.Field{{Name: "u", Type: testSparseUnionType(), Nullable: true}}, nil)
+	protocol := newProtocol(t, schema, Options{})
+	column := sparseUnionColumn(t, rows)
+	defer column.Release()
+	last := array.NewSlice(column, rows-1, rows)
+	defer last.Release()
+	metadata := arrow.NewMetadata([]string{"source"}, []string{"test"})
+	record := array.NewRecordBatchWithMetadata(schema, []arrow.Array{last}, 1, metadata)
+	defer record.Release()
+	padded := protocol.padUnionCodes(record)
+	if padded == nil {
+		t.Fatal("padUnionCodes kept the tight codes of a sliced batch")
+	}
+	defer padded.Release()
+	if got := padded.(arrow.RecordBatchWithMetadata).Metadata(); !got.Equal(metadata) {
+		t.Fatalf("padded metadata = %v, want %v", got, metadata)
+	}
+	payload, err := protocol.EncodeRecordBatch(record)
+	if err != nil {
+		t.Fatalf("EncodeRecordBatch: %v", err)
+	}
+	reader, err := ipc.NewReader(bytes.NewReader(payload.IPCBytes()))
+	if err != nil {
+		t.Fatalf("ipc.NewReader: %v", err)
+	}
+	defer reader.Release()
+	if !reader.Next() {
+		t.Fatalf("payload has no batch: %v", reader.Err())
+	}
+	if got := reader.RecordBatch().(arrow.RecordBatchWithMetadata).Metadata(); !got.Equal(metadata) {
+		t.Fatalf("payload metadata = %v, want %v", got, metadata)
+	}
+}
+
+// testSparseUnionType has two children with distinct codes, so a lost or
+// zeroed code buffer shows in the decoded rows.
+func testSparseUnionType() *arrow.SparseUnionType {
+	return arrow.SparseUnionOf(
+		[]arrow.Field{
+			{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			{Name: "b", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		},
+		[]arrow.UnionTypeCode{0, 7},
+	)
+}
+
+// sparseUnionBatch returns sparseUnionColumn as a one-column batch.
 func sparseUnionBatch(t *testing.T, schema *arrow.Schema, rows int) arrow.RecordBatch {
 	t.Helper()
 	column := sparseUnionColumn(t, rows)
@@ -1549,29 +1712,50 @@ func sparseUnionBatch(t *testing.T, schema *arrow.Schema, rows int) arrow.Record
 	return record
 }
 
-// sparseUnionColumn returns a one-child sparse union holding 0..rows-1.
+// sparseUnionColumn returns rows of testSparseUnionType. Row i has code 0
+// with value i when i is even, and code 7 with value -i when i is odd. The
+// codes buffer has no spare capacity.
 func sparseUnionColumn(t *testing.T, rows int) arrow.Array {
 	t.Helper()
 	mem := memory.DefaultAllocator
-	codesBuilder := array.NewInt8Builder(mem)
-	defer codesBuilder.Release()
-	valuesBuilder := array.NewInt32Builder(mem)
-	defer valuesBuilder.Release()
+	aBuilder := array.NewInt32Builder(mem)
+	defer aBuilder.Release()
+	bBuilder := array.NewInt32Builder(mem)
+	defer bBuilder.Release()
+	codes := make([]byte, rows)
 	for i := range rows {
-		codesBuilder.Append(0)
-		valuesBuilder.Append(int32(i))
+		aBuilder.Append(int32(i))
+		bBuilder.Append(int32(-i))
+		if i%2 == 1 {
+			codes[i] = 7
+		}
 	}
-	codes := codesBuilder.NewInt8Array()
-	defer codes.Release()
-	values := valuesBuilder.NewInt32Array()
-	defer values.Release()
-	column, err := array.NewSparseUnionFromArraysWithFieldCodes(
-		codes, []arrow.Array{values}, []string{"v"}, []arrow.UnionTypeCode{0},
-	)
-	if err != nil {
-		t.Fatalf("NewSparseUnionFromArraysWithFieldCodes: %v", err)
+	a := aBuilder.NewArray()
+	defer a.Release()
+	b := bBuilder.NewArray()
+	defer b.Release()
+	typeCodes := memory.NewBufferBytes(codes)
+	defer typeCodes.Release()
+	return array.NewSparseUnion(testSparseUnionType(), rows, []arrow.Array{a, b}, typeCodes, 0)
+}
+
+// assertSparseUnionRows compares the code and the selected value of each row.
+func assertSparseUnionRows(t *testing.T, want, got arrow.Array) {
+	t.Helper()
+	wantUnion, gotUnion := want.(*array.SparseUnion), got.(*array.SparseUnion)
+	if wantUnion.Len() != gotUnion.Len() {
+		t.Fatalf("rows = %d, want %d", gotUnion.Len(), wantUnion.Len())
 	}
-	return column
+	for row := range wantUnion.Len() {
+		if gotCode, wantCode := gotUnion.TypeCode(row), wantUnion.TypeCode(row); gotCode != wantCode {
+			t.Fatalf("row %d code = %d, want %d", row, gotCode, wantCode)
+		}
+		gotValue := gotUnion.Field(gotUnion.ChildID(row)).(*array.Int32).Value(row)
+		wantValue := wantUnion.Field(wantUnion.ChildID(row)).(*array.Int32).Value(row)
+		if gotValue != wantValue {
+			t.Fatalf("row %d value = %d, want %d", row, gotValue, wantValue)
+		}
+	}
 }
 
 // TestSliceRejectsPayloadWhoseRowCountDrifted keeps a corrupted invariant on the

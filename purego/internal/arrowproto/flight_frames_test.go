@@ -10,6 +10,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -487,29 +488,45 @@ func TestFlightMixedNullableColumnsAcrossChunks(t *testing.T) {
 
 // TestFlightSparseUnionChunks sends a compressed sparse union in many Flight
 // chunks. Each chunk after the first is a slice, and the row count leaves a
-// short last chunk that ends close to the end of the decoded type codes.
+// short last chunk that the writer reads past the end of the tight decoded
+// type codes.
 func TestFlightSparseUnionChunks(t *testing.T) {
 	const rows = 2942
-	union := arrow.SparseUnionOf(
-		[]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32, Nullable: true}},
-		[]arrow.UnionTypeCode{0},
-	)
+	union := testSparseUnionType()
 	nested := arrow.StructOf(arrow.Field{Name: "u", Type: union, Nullable: true})
 	tests := []struct {
 		name   string
 		typ    arrow.DataType
 		column func() arrow.Array
+		union  func(arrow.Array) arrow.Array
 	}{
-		{"column", union, func() arrow.Array { return sparseUnionColumn(t, rows) }},
-		{"struct child", nested, func() arrow.Array {
-			child := sparseUnionColumn(t, rows)
-			defer child.Release()
-			column, err := array.NewStructArray([]arrow.Array{child}, []string{"u"})
-			if err != nil {
-				t.Fatalf("NewStructArray: %v", err)
-			}
-			return column
-		}},
+		{"column", union, func() arrow.Array { return sparseUnionColumn(t, rows) },
+			func(column arrow.Array) arrow.Array { return column }},
+		{"struct child", nested,
+			func() arrow.Array {
+				child := sparseUnionColumn(t, rows)
+				defer child.Release()
+				column, err := array.NewStructArray([]arrow.Array{child}, []string{"u"})
+				if err != nil {
+					t.Fatalf("NewStructArray: %v", err)
+				}
+				return column
+			},
+			func(column arrow.Array) arrow.Array { return column.(*array.Struct).Field(0) }},
+		{"extension struct", extensions.NewOpaqueType(nested, "unions", "test"),
+			func() arrow.Array {
+				child := sparseUnionColumn(t, rows)
+				defer child.Release()
+				storage, err := array.NewStructArray([]arrow.Array{child}, []string{"u"})
+				if err != nil {
+					t.Fatalf("NewStructArray: %v", err)
+				}
+				defer storage.Release()
+				return array.NewExtensionArrayWithStorage(extensions.NewOpaqueType(nested, "unions", "test"), storage)
+			},
+			func(column arrow.Array) arrow.Array {
+				return column.(array.ExtensionArray).Storage().(*array.Struct).Field(0)
+			}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -524,6 +541,10 @@ func TestFlightSparseUnionChunks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("EncodeRecordBatch: %v", err)
 			}
+			last := payload.chunkRows[len(payload.chunkRows)-1]
+			if start := int64(rows) - last; start+paddedTo64(last) <= paddedTo64(rows) {
+				t.Fatalf("last chunk [%d,%d) does not reach past the decoded codes", start, rows)
+			}
 			frames, _, err := protocol.EncodeFlightData(payload, 0)
 			if err != nil {
 				t.Fatalf("EncodeFlightData: %v", err)
@@ -531,22 +552,15 @@ func TestFlightSparseUnionChunks(t *testing.T) {
 			if len(frames) < 3 {
 				t.Fatalf("frames = %d, want at least 3", len(frames))
 			}
-			readerFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
-			reader, err := flight.NewRecordReader(&flightFrameReader{frames: readerFrames})
-			if err != nil {
-				t.Fatalf("NewRecordReader: %v", err)
-			}
+			reader := readFlightFrames(t, protocol, frames)
 			defer reader.Release()
 			var offset int64
 			for reader.Next() {
 				batch := reader.RecordBatch()
 				end := offset + batch.NumRows()
 				want := array.NewSlice(record.Column(0), offset, end)
-				equal := array.Equal(want, batch.Column(0))
+				assertSparseUnionRows(t, test.union(want), test.union(batch.Column(0)))
 				want.Release()
-				if !equal {
-					t.Fatalf("rows %d:%d differ", offset, end)
-				}
 				offset = end
 			}
 			if err := reader.Err(); err != nil {
