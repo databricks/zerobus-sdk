@@ -24,6 +24,19 @@
 
 ### Breaking Changes
 
+- `IngestRecordOffset` and `IngestRecordOffsetContext` take a typed `Record`,
+  and `IngestRecordsOffset` and `IngestRecordsOffsetContext` take a typed
+  `Batch`, as the Rust SDK takes a typed record. Build them with `ProtoRecord` /
+  `ProtoBatch` for a `WithProto` stream and `JSONRecord` / `JSONBatch` for a
+  `WithJSON` stream. Before, these methods took raw `[]byte` / `[][]byte` and did
+  not check the encoding, so a JSON payload on a protobuf stream failed only at
+  the server. Now a record or batch of the other encoding, or a zero `Record` /
+  `Batch`, returns a non-retryable error and is not queued. The constructors do
+  not copy the payload. Migration: replace `stream.IngestRecordOffset(data)` with
+  `stream.IngestRecordOffset(zerobus.ProtoRecord(data))` (or `JSONRecord`), and
+  `stream.IngestRecordsOffset(records)` with
+  `stream.IngestRecordsOffset(zerobus.ProtoBatch(records))` (or `JSONBatch`).
+  The `IngestJSON*` methods do not change.
 - `IngestRecordsOffset`, `IngestRecordsOffsetContext`, `IngestJSONRecordsOffset`,
   and `IngestJSONRecordsOffsetContext` now return `(offset int64, ok bool, err error)`.
   Before, they returned `(int64, error)`, and an empty batch and a failed ingest

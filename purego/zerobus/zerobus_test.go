@@ -699,7 +699,7 @@ func TestCreateStreamRedialsStalledRecoveryAttempt(t *testing.T) {
 
 	ingestCtx, cancelIngest := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelIngest()
-	off, err := st.IngestRecordOffset([]byte(`{"id":1}`))
+	off, err := st.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`)))
 	if err != nil {
 		t.Fatalf("IngestRecordOffset after recovery: %v", err)
 	}
@@ -850,7 +850,7 @@ func runHeadersStallRecovery(t *testing.T, cachedAfterDone bool) {
 
 	ingestCtx, cancelIngest := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelIngest()
-	off, err := st.IngestRecordOffset([]byte(`{"id":1}`))
+	off, err := st.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`)))
 	if err != nil {
 		t.Fatalf("IngestRecordOffset after recovery: %v", err)
 	}
@@ -970,7 +970,7 @@ func TestSharedConnectionSurvivesTimedOutSecondStream(t *testing.T) {
 
 	ingestCtx, cancelIngest := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelIngest()
-	off, err := first.IngestRecordOffset([]byte(`{"id":1}`))
+	off, err := first.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`)))
 	if err != nil {
 		t.Fatalf("first stream IngestRecordOffset: %v", err)
 	}
@@ -1146,7 +1146,7 @@ func TestConnectionPerStreamModes(t *testing.T) {
 			if err := streams[0].Close(); err != nil {
 				t.Fatalf("close first stream: %v", err)
 			}
-			if _, err := streams[1].IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+			if _, err := streams[1].IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`))); err != nil {
 				t.Fatalf("ingest on surviving stream: %v", err)
 			}
 			if err := streams[1].Flush(); err != nil {
@@ -1287,7 +1287,7 @@ func TestStreamIngestFlushClose(t *testing.T) {
 
 	var last int64
 	for i := 0; i < 100; i++ {
-		off, err := stream.IngestRecordOffset([]byte(`{"id":1}`))
+		off, err := stream.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`)))
 		if err != nil {
 			t.Fatalf("IngestRecordOffset[%d]: %v", i, err)
 		}
@@ -1325,11 +1325,11 @@ func TestStreamBatchIngest(t *testing.T) {
 	defer stream.Close()
 
 	// Empty batch is a no-op: no offset, no error.
-	if off, ok, err := stream.IngestRecordsOffset(nil); err != nil || ok || off != -1 {
+	if off, ok, err := stream.IngestRecordsOffset(zerobus.JSONBatch(nil)); err != nil || ok || off != -1 {
 		t.Fatalf("empty IngestRecordsOffset = (%d, %v, %v), want (-1, false, nil)", off, ok, err)
 	}
 
-	off, ok, err := stream.IngestRecordsOffset([][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)})
+	off, ok, err := stream.IngestRecordsOffset(zerobus.JSONBatch([][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)}))
 	if err != nil {
 		t.Fatalf("IngestRecordsOffset: %v", err)
 	}
@@ -1338,6 +1338,84 @@ func TestStreamBatchIngest(t *testing.T) {
 	}
 	if err := stream.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
+	}
+}
+
+// A record or batch must match the stream's encoding. A mismatch or a zero value
+// is rejected before it is queued, so the first matching record gets offset 0.
+func TestIngestRejectsRecordOfOtherType(t *testing.T) {
+	const mismatch = "record type does not match stream configuration"
+	tests := []struct {
+		name     string
+		opt      zerobus.StreamOption
+		wrongRec zerobus.Record
+		wrongBat zerobus.Batch
+		rightRec zerobus.Record
+		wantMsg  string
+	}{
+		{
+			name:     "JSON stream",
+			opt:      zerobus.WithJSON(),
+			wrongRec: zerobus.ProtoRecord([]byte{0x08, 0x01}),
+			wrongBat: zerobus.ProtoBatch([][]byte{{0x08, 0x01}}),
+			rightRec: zerobus.JSONRecord([]byte(`{"id":1}`)),
+			wantMsg:  mismatch + ": protobuf record on a JSON stream",
+		},
+		{
+			name:     "protobuf stream",
+			opt:      zerobus.WithProto([]byte("descriptor-bytes")),
+			wrongRec: zerobus.JSONRecord([]byte(`{"id":1}`)),
+			wrongBat: zerobus.JSONBatch([][]byte{[]byte(`{"id":1}`)}),
+			rightRec: zerobus.ProtoRecord([]byte{0x08, 0x01}),
+			wantMsg:  mismatch + ": JSON record on a protobuf stream",
+		},
+	}
+	const unset = "record has no encoding; build it with ProtoRecord, JSONRecord, ProtoBatch or JSONBatch"
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := dialEcho(t, &echoServer{streamID: "stream-record-type"})
+			sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+			t.Cleanup(func() { _ = sdk.Close() })
+			provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider, tc.opt)
+			if err != nil {
+				t.Fatalf("CreateStreamWithProvider: %v", err)
+			}
+			defer stream.Close()
+
+			check := func(call string, off int64, err error, want string) {
+				t.Helper()
+				if off != -1 || err == nil || !strings.HasSuffix(err.Error(), want) {
+					t.Fatalf("%s = (%d, %v), want (-1, ...%q)", call, off, err, want)
+				}
+				var sdkErr *zerobus.Error
+				if !errors.As(err, &sdkErr) || sdkErr.Retryable() {
+					t.Errorf("%s error = %T, want non-retryable *zerobus.Error", call, err)
+				}
+			}
+			off, err := stream.IngestRecordOffsetContext(ctx, tc.wrongRec)
+			check("IngestRecordOffsetContext(other type)", off, err, "IngestRecordOffset: "+tc.wantMsg)
+			off, err = stream.IngestRecordOffset(zerobus.Record{})
+			check("IngestRecordOffset(zero Record)", off, err, "IngestRecordOffset: "+unset)
+			off, ok, err := stream.IngestRecordsOffsetContext(ctx, tc.wrongBat)
+			check("IngestRecordsOffsetContext(other type)", off, err, "IngestRecordsOffset: "+tc.wantMsg)
+			if ok {
+				t.Error("IngestRecordsOffsetContext(other type) ok = true")
+			}
+			off, _, err = stream.IngestRecordsOffset(zerobus.Batch{})
+			check("IngestRecordsOffset(zero Batch)", off, err, "IngestRecordsOffset: "+unset)
+
+			off, err = stream.IngestRecordOffsetContext(ctx, tc.rightRec)
+			if err != nil || off != 0 {
+				t.Fatalf("IngestRecordOffsetContext(matching) = (%d, %v), want (0, nil)", off, err)
+			}
+			if err := stream.FlushContext(ctx); err != nil {
+				t.Fatalf("FlushContext: %v", err)
+			}
+		})
 	}
 }
 
@@ -1358,7 +1436,7 @@ func TestBatchResultAndNegativeWait(t *testing.T) {
 	}
 	defer stream.Close()
 
-	off, ok, err := stream.IngestRecordsOffsetContext(ctx, [][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)})
+	off, ok, err := stream.IngestRecordsOffsetContext(ctx, zerobus.JSONBatch([][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)}))
 	if off != -1 || ok || err == nil || !strings.Contains(err.Error(), "ingest payload too large") {
 		t.Fatalf("failed batch = (%d, %v, %v), want failed ingest with no offset", off, ok, err)
 	}
@@ -1605,7 +1683,7 @@ func TestCreateStreamSharesTokenCacheAcrossStreams(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateStream[%d]: %v", i, err)
 		}
-		if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+		if _, err := st.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`))); err != nil {
 			t.Fatalf("IngestRecordOffset[%d]: %v", i, err)
 		}
 		// Flushing forces the background open — and therefore the token mint —
@@ -1838,7 +1916,7 @@ func TestCreateStreamAsyncPropagatesValuesButDetachesCancellation(t *testing.T) 
 		t.Fatal("headers provider did not observe context value")
 	}
 
-	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+	if _, err := st.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`))); err != nil {
 		t.Fatalf("IngestRecordOffset after caller cancellation: %v", err)
 	}
 	if err := st.Flush(); err != nil {
@@ -1924,7 +2002,7 @@ func TestCreateStreamWithProviderWaitForReadySucceeds(t *testing.T) {
 		t.Fatal("ServerID is empty after wait-ready create")
 	}
 	cancel()
-	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+	if _, err := st.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`))); err != nil {
 		t.Fatalf("IngestRecordOffset after creation-context cancellation: %v", err)
 	}
 	if err := st.Flush(); err != nil {
@@ -1973,7 +2051,7 @@ func TestSDKCloseTerminatesOpenStreams(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateStreamWithProvider: %v", err)
 	}
-	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+	if _, err := st.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`))); err != nil {
 		t.Fatalf("IngestRecordOffset: %v", err)
 	}
 

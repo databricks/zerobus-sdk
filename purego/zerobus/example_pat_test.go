@@ -30,7 +30,7 @@ func ExampleSDK_CreateStreamWithPersonalAccessToken() {
 	}
 	defer stream.Close()
 
-	if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"id":1}`)); err != nil {
+	if _, err := stream.IngestRecordOffsetContext(ctx, zerobus.JSONRecord([]byte(`{"id":1}`))); err != nil {
 		log.Fatal(err)
 	}
 	if err := stream.FlushContext(ctx); err != nil {

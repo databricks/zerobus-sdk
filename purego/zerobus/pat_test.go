@@ -88,7 +88,7 @@ func TestCreateStreamWithPersonalAccessTokenSendsBearerToken(t *testing.T) {
 	if got := <-srv.authorizations; len(got) != 1 || got[0] != "Bearer "+testPAT {
 		t.Fatalf("server saw authorization %q, want exactly [%q]", got, "Bearer "+testPAT)
 	}
-	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+	if _, err := st.IngestRecordOffset(zerobus.JSONRecord([]byte(`{"id":1}`))); err != nil {
 		t.Fatalf("IngestRecordOffset: %v", err)
 	}
 	if err := st.Flush(); err != nil {

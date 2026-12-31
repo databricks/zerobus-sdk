@@ -44,9 +44,13 @@ the context error if the context ends before that close finishes.
 Ingestion is asynchronous. `IngestRecordOffsetContext` queues records and returns quickly.
 Use **loop-then-`FlushContext()`**; avoid per-record waits in hot paths.
 
+Wrap each payload in a typed record that matches the stream: `ProtoRecord` for a
+`WithProto` stream, `JSONRecord` for a `WithJSON` stream. A record of the other
+type returns a non-retryable error and is not queued.
+
 ```go
 for _, rec := range records {
-    if _, err := stream.IngestRecordOffsetContext(ctx, rec); err != nil { // queue only
+    if _, err := stream.IngestRecordOffsetContext(ctx, zerobus.JSONRecord(rec)); err != nil { // queue only
         log.Fatal(err)
     }
 }
@@ -56,13 +60,14 @@ if err := stream.FlushContext(ctx); err != nil { // wait once for all pending ac
 ```
 
 For continuous streams, flush periodically or use `WithAckCallback`.
-Prefer `IngestRecordsOffsetContext` in hot paths. It queues the batch as one
+Prefer `IngestRecordsOffsetContext` in hot paths. Wrap the records in
+`ProtoBatch` or `JSONBatch`. It queues the batch as one
 offset and returns `(offset, ok, err)`. `ok` is false for an empty batch, which
 has no offset, and `err` is non-nil when ingest failed:
 
 ```go
 for _, batch := range batches {
-    _, ok, err := stream.IngestRecordsOffsetContext(ctx, batch)
+    _, ok, err := stream.IngestRecordsOffsetContext(ctx, zerobus.JSONBatch(batch))
     if err != nil {
         log.Fatal(err)
     }
@@ -267,8 +272,9 @@ for the rest of the producer setup.
 
 ## Record types
 
-- **Protocol Buffers** (default): `WithProto(descriptorProto)`.
-- **JSON**: `WithJSON()`.
+- **Protocol Buffers** (default): `WithProto(descriptorProto)`. Ingest
+  `ProtoRecord` / `ProtoBatch` values.
+- **JSON**: `WithJSON()`. Ingest `JSONRecord` / `JSONBatch` values.
 
 `IngestJSONOffsetContext` and `IngestJSONRecordsOffsetContext` queue JSON directly on JSON
 streams and convert it to protobuf on proto streams.
@@ -355,7 +361,7 @@ for _, id := range ids {
     if err != nil {
         log.Fatal(err)
     }
-    if _, err := stream.IngestRecordOffsetContext(ctx, record); err != nil {
+    if _, err := stream.IngestRecordOffsetContext(ctx, zerobus.ProtoRecord(record)); err != nil {
         log.Fatal(err)
     }
 }
@@ -386,7 +392,7 @@ Dynamic JSON follows protobuf JSON value rules:
 Operations return `*Error`. Use `Retryable(err)` to check retryability:
 
 ```go
-if _, err := stream.IngestRecordOffsetContext(ctx, rec); err != nil {
+if _, err := stream.IngestRecordOffsetContext(ctx, zerobus.JSONRecord(rec)); err != nil {
     if zerobus.Retryable(err) {
         // retryable
     } else {
@@ -403,8 +409,8 @@ After close/failure, use `GetUnackedRecords` / `GetUnackedBatches` to replay
 records without an acknowledgement. Replay can duplicate a record if its
 acknowledgement was lost. For proto streams, records queued through `IngestJSON*`
 are returned as converted protobuf bytes. Replay them through
-`IngestRecordOffsetContext` / `IngestRecordsOffsetContext`, not through the
-`IngestJSON*` methods.
+`IngestRecordOffsetContext` / `IngestRecordsOffsetContext` with `ProtoRecord` /
+`ProtoBatch`, not through the `IngestJSON*` methods.
 
 The first-open retry limit and reconnect limit can be set separately. By default
 both follow the recovery setting: a retryable first-open failure is retried up

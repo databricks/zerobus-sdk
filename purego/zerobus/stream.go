@@ -32,37 +32,48 @@ type Stream struct {
 // IngestRecordOffset queues one record and returns its logical offset.
 // It blocks only on backpressure and returns -1 on error.
 //
-// record is the raw record payload: serialized protobuf bytes for a proto
-// stream, or UTF-8 JSON bytes for a JSON stream.
+// Build record with ProtoRecord for a WithProto stream or JSONRecord for a
+// WithJSON stream. A record of the other encoding, or the zero Record, returns
+// a non-retryable error and is not queued.
 //
 // For throughput, queue records in a loop and call Flush once.
-func (s *Stream) IngestRecordOffset(record []byte) (int64, error) {
+func (s *Stream) IngestRecordOffset(record Record) (int64, error) {
 	return s.IngestRecordOffsetContext(context.Background(), record)
 }
 
 // IngestRecordOffsetContext is IngestRecordOffset with caller context.
-func (s *Stream) IngestRecordOffsetContext(ctx context.Context, record []byte) (int64, error) {
-	off, err := s.core.Ingest(ctx, record)
+func (s *Stream) IngestRecordOffsetContext(ctx context.Context, record Record) (int64, error) {
+	if err := s.checkRecordKind("IngestRecordOffset", record.kind); err != nil {
+		return -1, err
+	}
+	off, err := s.core.Ingest(ctx, record.data)
 	return off, wrapErr("IngestRecordOffset", err)
 }
 
 // IngestRecordsOffset queues records as one batch. It is
 // IngestRecordsOffsetContext with a background context.
-func (s *Stream) IngestRecordsOffset(records [][]byte) (int64, bool, error) {
-	return s.IngestRecordsOffsetContext(context.Background(), records)
+func (s *Stream) IngestRecordsOffset(batch Batch) (int64, bool, error) {
+	return s.IngestRecordsOffsetContext(context.Background(), batch)
 }
 
 // IngestRecordsOffsetContext queues records as one batch and returns its
 // logical offset. The batch occupies one offset, and the server acknowledges
 // it as a unit.
 //
+// Build batch with ProtoBatch for a WithProto stream or JSONBatch for a
+// WithJSON stream. A batch of the other encoding, or the zero Batch, returns a
+// non-retryable error and is not queued.
+//
 // The bool reports whether a batch was queued. An empty batch returns
 // (-1, false, nil). A failed ingest returns (-1, false, err). Otherwise the
 // result is (offset, true, nil).
 //
 // Prefer this in hot paths to reduce overhead.
-func (s *Stream) IngestRecordsOffsetContext(ctx context.Context, records [][]byte) (int64, bool, error) {
-	off, err := s.core.IngestBatch(ctx, records)
+func (s *Stream) IngestRecordsOffsetContext(ctx context.Context, batch Batch) (int64, bool, error) {
+	if err := s.checkRecordKind("IngestRecordsOffset", batch.kind); err != nil {
+		return -1, false, err
+	}
+	off, err := s.core.IngestBatch(ctx, batch.records)
 	return batchOffsetResult("IngestRecordsOffset", off, err)
 }
 

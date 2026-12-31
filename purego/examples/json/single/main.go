@@ -58,7 +58,7 @@ func main() {
 		exampleutil.MakeOrderJSON(3, "Carol Williams", "USB-C Hub", 3, 45.00, "delivered", now),
 	}
 	for i, rec := range records {
-		offset, err := stream.IngestRecordOffsetContext(ctx, []byte(rec))
+		offset, err := stream.IngestRecordOffsetContext(ctx, zerobus.JSONRecord([]byte(rec)))
 		if err != nil {
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
@@ -97,7 +97,7 @@ func recoverUnacked(sdk *zerobus.SDK, cfg config.Settings, failed *zerobus.Strea
 	}
 	defer retry.CloseContext(ctx)
 	for _, rec := range unacked {
-		if _, err := retry.IngestRecordOffsetContext(ctx, rec); err != nil {
+		if _, err := retry.IngestRecordOffsetContext(ctx, zerobus.JSONRecord(rec)); err != nil {
 			log.Fatalf("re-ingest: %v", err)
 		}
 	}

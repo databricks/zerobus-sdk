@@ -81,7 +81,7 @@ func main() {
 		batch = append(batch, data)
 	}
 
-	batchOffset, _, err := stream.IngestRecordsOffsetContext(ctx, batch)
+	batchOffset, _, err := stream.IngestRecordsOffsetContext(ctx, zerobus.ProtoBatch(batch))
 	if err != nil {
 		log.Fatalf("ingest batch: %v", err)
 	}

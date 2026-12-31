@@ -79,7 +79,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("marshal record %d: %v", i+1, err)
 		}
-		offset, err := stream.IngestRecordOffsetContext(ctx, data)
+		offset, err := stream.IngestRecordOffsetContext(ctx, zerobus.ProtoRecord(data))
 		if err != nil {
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
