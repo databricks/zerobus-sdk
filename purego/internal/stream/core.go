@@ -1767,7 +1767,7 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			case r := <-recvCh:
 				if r.err != nil {
 					if !errors.Is(r.err, context.Canceled) && !isRetryable(r.err) {
-						drainErrCh <- r.err
+						drainErrCh <- fmt.Errorf("stream: recv: %w", r.err)
 					}
 					end(false)
 					return
