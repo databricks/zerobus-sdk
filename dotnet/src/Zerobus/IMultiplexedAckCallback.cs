@@ -58,7 +58,11 @@ public interface IMultiplexedAckCallback
     /// <param name="messageId">The opaque message ID.</param>
     void OnAck(long messageId);
 
-    /// <summary>Called when the record or batch for <paramref name="messageId"/> fails.</summary>
+    /// <summary>
+    /// Called when the SDK reports an error for the record or batch behind <paramref name="messageId"/>.
+    /// The record may already be stored. After a sub-stream failure, these are the records that
+    /// <c>GetUnackedRecords()</c> returns: resend them once, from there, not from this callback.
+    /// </summary>
     /// <param name="messageId">The opaque message ID.</param>
     /// <param name="message">The error text from the SDK core.</param>
     void OnError(long messageId, string message);

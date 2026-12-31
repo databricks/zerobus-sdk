@@ -73,8 +73,9 @@ public enum ZerobusErrorCode
     ConcurrentHeadersCallback = 20,
 
     /// <summary>
-    /// A blocking SDK call was made from an SDK callback. See <see cref="IMultiplexedAckCallback"/>
-    /// for the calls that are rejected from a mux callback.
+    /// A blocking SDK call was made from an SDK callback: a synchronous <c>RecreateStream</c> from a
+    /// headers provider, token supplier or ack callback, or a call listed in the
+    /// <see cref="IMultiplexedAckCallback"/> remarks.
     /// </summary>
     BlockingInAckCallback = 21,
 

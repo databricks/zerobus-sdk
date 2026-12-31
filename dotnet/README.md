@@ -124,9 +124,12 @@ sync stream creates or recreates fail at once with a non-retryable
 `ZerobusException` (`BlockingInAckCallback`), before they take any lock. The
 `IMultiplexedAckCallback` XML remarks list each rejected call. A rejected
 `Dispose` leaves the stream open, so dispose the stream later from another
-thread. Calls from other SDK callbacks, such as a
+thread. Mux calls and sync creates from other SDK callbacks, such as a
 federated token supplier, are not checked, and they can deadlock.
 `IsClosed()` is allowed from callbacks; it never waits for a lock or a close.
+`OnError` does not mean the record was lost: it may already be stored. After a
+sub-stream failure, `GetUnackedRecords()` returns those records; resend them
+once from there, not from `OnError`.
 Callback exceptions go to the logger from `ZerobusSdk.SetLoggerFactory`, or to
 `Trace` if none is set, and do not stop later callbacks. See
 [JsonMultiplexed](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonMultiplexed).
@@ -1279,7 +1282,7 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidArgument` | An argument or setting is invalid, a headers provider or token supplier failed permanently, or the native library does not match this SDK. | No |
 | `InvalidSchema` | An Avro writer schema could not be parsed, or an Arrow schema does not match the table or uses an unsupported feature, such as dictionary columns. | No |
 | `InvalidState` | The call is not valid in the stream's current state, such as recreating an open stream. | No |
-| `BlockingInAckCallback` | A blocking SDK call ran from an SDK callback, where it would deadlock the stream. The rejected calls are listed in the `IMultiplexedAckCallback` XML remarks. | No |
+| `BlockingInAckCallback` | A blocking SDK call ran from an SDK callback, where it would deadlock the stream: a sync `RecreateStream` from a headers provider, token supplier or ack callback, or a call listed in the `IMultiplexedAckCallback` XML remarks. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
 | `Unknown` | A native kind this SDK version does not know. | Check `IsRetryable`. |
