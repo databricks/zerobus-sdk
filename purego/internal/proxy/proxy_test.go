@@ -134,6 +134,7 @@ func TestFromEnvironmentChecksProxyPortRange(t *testing.T) {
 		wantMsg string
 	}{
 		{value: "http://proxy.example:1:2", wantErr: true, wantMsg: "proxy URL in grpc_proxy must have one host and at most one port"},
+		{value: "http://proxy.example:1]:2", wantErr: true, wantMsg: "proxy URL in grpc_proxy must have one host and at most one port"},
 		{value: "http://proxy.example:0", wantErr: true},
 		{value: "proxy.example:0", wantErr: true},
 		{value: "https://proxy.example:65536", wantErr: true},

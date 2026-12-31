@@ -63,8 +63,8 @@ func FromEnvironment(host string) (*url.URL, error) {
 // outside brackets other than the one before the port. url.Parse accepts
 // "host:1:2" as host "host:1" with port 2.
 func ValidHost(hostport string) bool {
-	if i := strings.LastIndex(hostport, "]"); i >= 0 {
-		hostport = hostport[i+1:]
+	if strings.HasPrefix(hostport, "[") {
+		hostport = hostport[strings.Index(hostport, "]")+1:]
 	}
 	return strings.Count(hostport, ":") <= 1
 }
