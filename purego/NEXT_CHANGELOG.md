@@ -11,7 +11,9 @@
   zero (`WithStreamPausedMaxWait(0)`, or a close signal with no duration). Before,
   the stream stopped reading them, and recovery sent those durable records again,
   so they were written twice. Acks are read until the server ends the stream or
-  the drain timeout passes, at most about 1 s
+  the drain timeout passes, at most about 1 s. If the server ends the stream
+  with a non-retryable status, such as `InvalidArgument`, the stream fails with
+  that status instead of reconnecting and sending the rejected records again
   ([#1672](https://github.com/databricks/zerobus-sdk/issues/1672)).
 
 - Timeout errors for stream open and unary attempts now report

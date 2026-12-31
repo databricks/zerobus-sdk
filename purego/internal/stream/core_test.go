@@ -2680,6 +2680,53 @@ func TestCoreStreamPauseDrainFailureResendsOnlyUnacked(t *testing.T) {
 	}
 }
 
+// A definitive status the server sends after the close signal ends the stream
+// with that status instead of the rotation: the rejected record is not resent,
+// and with recovery off the caller gets the rejection too.
+func TestCoreStreamPauseDrainKeepsTerminalStatus(t *testing.T) {
+	for _, recovery := range []RecoverySetting{RecoveryEnabled, RecoveryDisabled} {
+		t.Run(fmt.Sprintf("recovery=%v", recovery == RecoveryEnabled), func(t *testing.T) {
+			first, second := newGracefulFakeRPC(), newFakeRPC()
+			fo := pauseDrainStreams(first, second)
+			cfg := testConfig()
+			cfg.DrainTimeout = 2 * time.Second
+			cfg.StreamPausedMaxWait = durationPtr(0)
+			cfg.Recovery = recovery
+			cs := newCoreForTest(testParams(), cfg, fo, nil)
+			t.Cleanup(func() { cs.Close() })
+
+			acked := ingestSent(t, cs, first.sends, `{"n":0}`)
+			rejected := ingestSent(t, cs, first.sends, `{"n":1}`)
+			first.closeSignalWithDuration(0)
+			select {
+			case <-first.closeSent:
+			case <-time.After(time.Second):
+				t.Fatal("rotation did not half-close the request stream")
+			}
+			first.ack(acked)
+			first.endErr = status.Error(codes.InvalidArgument, "record rejected")
+			first.serverEnd()
+
+			err := cs.WaitForOffset(context.Background(), rejected)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("WaitForOffset = %v, want InvalidArgument", err)
+			}
+			waitCondition(t, cs.IsClosed, time.Second)
+			if got := cs.wm.current(); got != acked {
+				t.Fatalf("durable offset = %d, want %d", got, acked)
+			}
+			select {
+			case msg := <-second.sends:
+				t.Fatalf("record resent after the rejection: %v", msg)
+			default:
+			}
+			if n := fo.openCount(); n != 1 {
+				t.Fatalf("opens = %d, want 1", n)
+			}
+		})
+	}
+}
+
 // An ack read in the drain while its Send is still active is kept until that
 // Send completes, also when the server ends the stream first.
 func TestCoreStreamPauseDrainKeepsAckForSlowSend(t *testing.T) {

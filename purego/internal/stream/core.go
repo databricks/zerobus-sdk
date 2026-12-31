@@ -971,6 +971,8 @@ func (cs *CoreStream[Req, Resp]) runOnce(
 
 	senderExitCh := make(chan error, 1)
 	receiverExitCh := make(chan error, 1)
+	// drainErrCh holds a definitive server status the pause drain read.
+	drainErrCh := make(chan error, 1)
 	receiverDone := make(chan struct{})
 	pauseCh := make(chan pauseSignal, 1)
 	flightSignal := make(chan struct{}, 1)
@@ -985,6 +987,7 @@ func (cs *CoreStream[Req, Resp]) runOnce(
 		cs.receiver(
 			stream,
 			receiverExitCh,
+			drainErrCh,
 			pauseCh,
 			flightSignal,
 			sendEvents,
@@ -1079,6 +1082,14 @@ waitLoop:
 		cs.gracefulTeardown(
 			stream, senderExited, senderExitCh, receiverDone,
 		)
+		// A definitive rejection the server sent after the close signal ends
+		// the stream instead of the rotation, so recovery does not resend
+		// records the server rejects every time.
+		select {
+		case drainErr := <-drainErrCh:
+			cause = drainErr
+		default:
+		}
 	default:
 		// A multi-frame Send can fail after earlier frames were accepted. Keep
 		// Recv alive briefly so a server ACK that follows the Send error can
@@ -1332,6 +1343,7 @@ func (cs *CoreStream[Req, Resp]) sender(
 func (cs *CoreStream[Req, Resp]) receiver(
 	stream wireStream[Req, Resp],
 	errCh chan<- error,
+	drainErrCh chan<- error,
 	pauseCh chan<- pauseSignal,
 	flightSignal <-chan struct{},
 	sendEvents <-chan sendEvent,
@@ -1715,7 +1727,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 	// until EOF, a receive error, or the teardown abort. Rotation half-closes
 	// the stream next, and the server can still ack in-flight records before
 	// EOF; without this, recovery would send those durable records again. The
-	// pause is already published, so a failure here only ends the drain.
+	// pause is already published, so a failure here only ends the drain. A
+	// definitive (non-retryable) receive status goes to drainErrCh, so the
+	// rotation ends the stream with it instead of reconnecting.
 	drainAfterPause := func() {
 		failed := func(err error) bool {
 			var ps pauseSignal
@@ -1747,6 +1761,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 				return
 			case r := <-recvCh:
 				if r.err != nil {
+					if !errors.Is(r.err, context.Canceled) && !isRetryable(r.err) {
+						drainErrCh <- r.err
+					}
 					end(false)
 					return
 				}
