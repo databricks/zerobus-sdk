@@ -59,14 +59,17 @@ func FromEnvironment(host string) (*url.URL, error) {
 	return proxyURL, nil
 }
 
-// ValidHost reports whether hostport, the host and port of a URL, has no colon
-// outside brackets other than the one before the port. url.Parse accepts
-// "host:1:2" as host "host:1" with port 2.
+// ValidHost reports whether hostport, the host and port of a URL, is one host
+// and at most one port, as net.SplitHostPort reads them. The gRPC dialer splits
+// the target with net.SplitHostPort, so a value it rejects can never connect.
+// url.Parse accepts "host:1:2", "host]:443" and "ho[st:443"; this rejects them.
+// A hostport without a port is checked with a placeholder port.
 func ValidHost(hostport string) bool {
-	if strings.HasPrefix(hostport, "[") {
-		hostport = hostport[strings.Index(hostport, "]")+1:]
+	if _, _, err := net.SplitHostPort(hostport); err == nil {
+		return true
 	}
-	return strings.Count(hostport, ":") <= 1
+	_, _, err := net.SplitHostPort(hostport + ":443")
+	return err == nil
 }
 
 // ValidPort reports whether port is a decimal TCP port from 1 to 65535.

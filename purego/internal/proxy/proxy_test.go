@@ -135,6 +135,7 @@ func TestFromEnvironmentChecksProxyPortRange(t *testing.T) {
 	}{
 		{value: "http://proxy.example:1:2", wantErr: true, wantMsg: "proxy URL in grpc_proxy must have one host and at most one port"},
 		{value: "http://proxy.example:1]:2", wantErr: true, wantMsg: "proxy URL in grpc_proxy must have one host and at most one port"},
+		{value: "http://proxy.example]:2", wantErr: true, wantMsg: "proxy URL in grpc_proxy must have one host and at most one port"},
 		{value: "http://proxy.example:0", wantErr: true},
 		{value: "proxy.example:0", wantErr: true},
 		{value: "https://proxy.example:65536", wantErr: true},
@@ -165,6 +166,31 @@ func TestFromEnvironmentChecksProxyPortRange(t *testing.T) {
 				t.Fatalf("FromEnvironment = %v, %v; want proxy", proxyURL, err)
 			}
 		})
+	}
+}
+
+func TestValidHostAgreesWithSplitHostPort(t *testing.T) {
+	tests := []struct {
+		hostport string
+		want     bool
+	}{
+		{"host.example", true},
+		{"host.example:443", true},
+		{"[::1]", true},
+		{"[::1]:443", true},
+		{"[fe80::1%25eth0]:443", true},
+		{"host.example:1:443", false},
+		{"host.example:1]:443", false},
+		{"host.example]:443", false},
+		{"ho[st.example:443", false},
+		{"[::1]]:443", false},
+		{"[::1]x:443", false},
+		{"[a[b]:443", false},
+	}
+	for _, tc := range tests {
+		if got := ValidHost(tc.hostport); got != tc.want {
+			t.Errorf("ValidHost(%q) = %v, want %v", tc.hostport, got, tc.want)
+		}
 	}
 }
 

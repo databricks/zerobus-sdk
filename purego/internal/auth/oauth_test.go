@@ -1328,6 +1328,8 @@ func TestValidateEndpoint(t *testing.T) {
 		"http://localhost:65536",                     // the range applies to loopback too
 		"https://workspace.databricks.com:1:443",     // url.Parse reads host "workspace.databricks.com:1"
 		"https://workspace.databricks.com:1]:443",    // a ']' without '[' does not end a bracketed host
+		"https://workspace.databricks.com]:443",      // net.SplitHostPort rejects a stray ']'
+		"https://work[space.databricks.com:443",      // a stray '['; Go 1.25 url.Parse accepts it
 	}
 	for _, e := range bad {
 		if err := validateEndpoint(e); err == nil {
