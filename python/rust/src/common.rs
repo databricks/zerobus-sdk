@@ -5,10 +5,23 @@ use prost::Message;
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
+use tokio::sync::RwLock;
 
 use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, EncodedRecord, OffsetId, StreamBuilder, ZerobusError,
 };
+
+/// Whether the stream behind `lock` is closed, for the `is_closed` getters.
+///
+/// Only `close()` takes the lock for writing. A lock that can't be read means a
+/// close holds it or waits for it, so it counts as closed. Never waits, so the
+/// getter answers at once while another call (such as `flush()`) runs.
+pub(crate) fn closed_or_closing<T>(lock: &RwLock<T>, is_closed: impl FnOnce(&T) -> bool) -> bool {
+    match lock.try_read() {
+        Ok(guard) => is_closed(&guard),
+        Err(_) => true,
+    }
+}
 
 /// User-agent prefix emitted by this wrapper SDK. Combined with the wrapper
 /// crate version via `env!("CARGO_PKG_VERSION")` at the call site.
@@ -788,5 +801,53 @@ pub fn map_error(err: ZerobusError) -> PyErr {
         ZerobusException::new_err(msg)
     } else {
         NonRetriableException::new_err(msg)
+    }
+}
+
+#[cfg(test)]
+mod closed_or_closing_tests {
+    use std::sync::Arc;
+
+    use tokio::sync::RwLock;
+
+    use super::closed_or_closing;
+
+    #[tokio::test]
+    async fn reads_the_state_while_the_lock_is_free_or_shared() {
+        let lock = RwLock::new(false);
+        assert!(!closed_or_closing(&lock, |closed| *closed));
+
+        // Another call, such as `flush()`, holds a read lock: answer at once.
+        let reader = lock.read().await;
+        assert!(!closed_or_closing(&lock, |closed| *closed));
+        drop(reader);
+
+        *lock.write().await = true;
+        assert!(closed_or_closing(&lock, |closed| *closed));
+    }
+
+    #[tokio::test]
+    async fn counts_a_close_that_holds_or_waits_for_the_lock_as_closed() {
+        let lock = Arc::new(RwLock::new(false));
+
+        let close = lock.write().await;
+        assert!(closed_or_closing(&lock, |closed| *closed));
+        drop(close);
+
+        // A close queued behind a running call also counts as closed.
+        let running_call = lock.read().await;
+        let queued = Arc::clone(&lock);
+        let close = tokio::spawn(async move {
+            let _close = queued.write().await;
+        });
+        let mut yields = 0;
+        while !closed_or_closing(&lock, |closed| *closed) {
+            assert!(yields < 100, "the close never queued for the lock");
+            yields += 1;
+            tokio::task::yield_now().await;
+        }
+        drop(running_call);
+        close.await.unwrap();
+        assert!(!closed_or_closing(&lock, |closed| *closed));
     }
 }

@@ -255,7 +255,14 @@ class ZerobusArrowStream:
 
     @property
     def is_closed(self) -> bool:
-        """Check if the stream has been closed."""
+        """Whether the stream is closed. A close that is in progress counts as closed.
+
+        After a cancelled ``close()`` (for example an ``asyncio.wait_for``
+        timeout), this may return ``False``. If the close was still waiting for
+        another call, such as ``flush()``, the stream stays open. Otherwise
+        ingests already fail until the stream's teardown ends. Await ``close()``
+        again to finish closing.
+        """
         return self._inner.is_closed
 
     @property

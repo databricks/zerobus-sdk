@@ -2251,6 +2251,8 @@ use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowSchema as RustArrowSchema, DataType as RustDataType, Field as RustField,
     RecordBatch as RustRecordBatch, ZerobusArrowStream as RustZerobusArrowStream,
 };
+#[cfg(feature = "arrow-flight")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// IPC compression type for Arrow Flight streams.
 ///
@@ -2549,6 +2551,9 @@ fn build_arrow_schema(
 pub struct ZerobusArrowStream {
     inner: Arc<Mutex<Option<RustZerobusArrowStream>>>,
     schema: Arc<RustArrowSchema>,
+    /// Set by `close()` before it waits for `inner`. `isClosed` reads this flag first,
+    /// then only tries the mutex, so it never waits for another call.
+    closing: AtomicBool,
 }
 
 /// Helper to serialize RecordBatch to Arrow IPC buffer
@@ -2584,6 +2589,8 @@ impl ZerobusArrowStream {
     ///
     /// The offset ID (bigint) assigned to this batch.
     ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
+    ///
     /// # Example
     ///
     /// ```typescript
@@ -2603,9 +2610,15 @@ impl ZerobusArrowStream {
         // against the stream's schema. No need to duplicate any of that here.
         let stream = self.inner.clone();
         let buffer_vec = ipc_buffer.to_vec();
+        // Read in the call: once `close()` was called, its future may not hold
+        // the mutex yet, so this ingest could otherwise run before it.
+        let closing = self.closing.load(Ordering::Acquire);
 
         env.execute_tokio_future(
             async move {
+                if closing {
+                    return Err(napi::Error::from_reason("Arrow stream has been closed"));
+                }
                 let mut guard = stream.lock().await;
                 let stream_ref = guard
                     .as_mut()
@@ -2633,14 +2646,22 @@ impl ZerobusArrowStream {
     /// # Arguments
     ///
     /// * `offset_id` - The offset ID to wait for (returned by ingestBatch)
+    ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn wait_for_offset(&self, env: Env, offset_id: BigInt) -> Result<JsObject> {
         let offset = bigint_to_i64(offset_id)?;
 
         let stream = self.inner.clone();
+        // Read in the call, as `flush` does: a wait called after `close()` must
+        // not take the mutex before close does and hold it for the flush timeout.
+        let closing = self.closing.load(Ordering::Acquire);
 
         env.execute_tokio_future(
             async move {
+                if closing {
+                    return Err(napi::Error::from_reason("Arrow stream has been closed"));
+                }
                 let guard = stream.lock().await;
                 let stream_ref = guard
                     .as_ref()
@@ -2656,39 +2677,77 @@ impl ZerobusArrowStream {
     }
 
     /// Flushes all pending batches and waits for acknowledgments.
-    #[napi]
-    pub async fn flush(&self) -> Result<()> {
-        let guard = self.inner.lock().await;
-        let stream = guard
-            .as_ref()
-            .ok_or_else(|| Error::from_reason("Arrow stream has been closed"))?;
+    ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn flush(&self, env: Env) -> Result<JsObject> {
+        let stream = self.inner.clone();
+        // Read in the call, as `ingest_batch` does: a flush called before
+        // `close()` must not see the flag that `close()` sets later.
+        let closing = self.closing.load(Ordering::Acquire);
 
-        stream
-            .flush()
-            .await
-            .map_err(|e| sdk_error("Failed to flush arrow stream", &e))
+        env.execute_tokio_future(
+            async move {
+                if closing {
+                    return Err(Error::from_reason("Arrow stream has been closed"));
+                }
+                let guard = stream.lock().await;
+                let stream_ref = guard
+                    .as_ref()
+                    .ok_or_else(|| Error::from_reason("Arrow stream has been closed"))?;
+
+                stream_ref
+                    .flush()
+                    .await
+                    .map_err(|e| sdk_error("Failed to flush arrow stream", &e))
+            },
+            |_env, _| Ok(()),
+        )
     }
 
     /// Closes the stream gracefully.
-    #[napi]
-    pub async fn close(&self) -> Result<()> {
-        let mut guard = self.inner.lock().await;
-        if let Some(mut stream) = guard.take() {
-            stream
-                .close()
-                .await
-                .map_err(|e| sdk_error("Failed to close arrow stream", &e))?;
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn close(&self, env: Env) -> Result<JsObject> {
+        // Set in the call itself, not in the spawned future, so `isClosed` is
+        // `true` as soon as `close()` returns its promise.
+        let was_closing = self.closing.swap(true, Ordering::AcqRel);
+        let stream = self.inner.clone();
+
+        let promise = env.execute_tokio_future(
+            async move {
+                let mut guard = stream.lock().await;
+                if let Some(mut stream) = guard.take() {
+                    stream
+                        .close()
+                        .await
+                        .map_err(|e| sdk_error("Failed to close arrow stream", &e))?;
+                }
+                Ok(())
+            },
+            |_env, _| Ok(()),
+        );
+        if promise.is_err() && !was_closing {
+            // No close was started, so the stream stays open.
+            self.closing.store(false, Ordering::Release);
         }
-        Ok(())
+        promise
     }
 
-    /// Returns whether the stream has been closed.
+    /// Returns whether the stream is closed. A close that is in progress counts as closed,
+    /// and so does a stream that failed for good. While another call on the stream runs,
+    /// a failed stream reads `false`.
     #[napi(getter)]
     pub fn is_closed(&self) -> bool {
-        // Check synchronously using try_lock
+        // Only `close()` takes the stream out of `inner`, and it sets the flag first.
+        if self.closing.load(Ordering::Acquire) {
+            return true;
+        }
+        // Never wait for `inner`. While another call holds it, report the stream as
+        // open; most calls then return its terminal error, but `getUnackedBatches`
+        // and `recreateArrowStream` succeed on a failed stream.
         match self.inner.try_lock() {
-            Ok(guard) => guard.is_none(),
-            Err(_) => false, // If we can't acquire lock, assume not closed
+            Ok(guard) => guard.as_ref().is_none_or(|stream| stream.is_closed()),
+            Err(_) => false,
         }
     }
 
@@ -2865,6 +2924,7 @@ impl ZerobusSdk {
                 Ok(ZerobusArrowStream {
                     inner: Arc::new(Mutex::new(Some(stream))),
                     schema: schema_for_stream,
+                    closing: AtomicBool::new(false),
                 })
             },
             |_env, stream| Ok(stream),
@@ -2876,7 +2936,8 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `stream` - The terminally failed Arrow stream to recreate. The TypeScript wrapper
-    ///   must not have been closed because `close()` releases its native handle.
+    ///   must not have been closed because `close()` releases its native handle. A stream
+    ///   that failed for good can be recreated even though `isClosed` is `true`.
     ///
     /// # Returns
     ///
@@ -2909,6 +2970,7 @@ impl ZerobusSdk {
         Ok(ZerobusArrowStream {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
             schema: stream.schema.clone(),
+            closing: AtomicBool::new(false),
         })
     }
 }

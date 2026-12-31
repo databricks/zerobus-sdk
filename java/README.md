@@ -1496,6 +1496,8 @@ At the **WARN** level, the SDK logs:
 
 At the **ERROR** level, the SDK logs:
 - Native library loading failures
+- A new stream that the SDK could not close after the caller stopped waiting for its create
+  future (for example after `cancel`), with the table name; the SDK then destroys the stream
 
 > **Note:** Most detailed logging (token generation, gRPC, retries) is handled internally by the native Rust SDK and uses its own logging configuration.
 

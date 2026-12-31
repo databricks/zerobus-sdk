@@ -8,6 +8,11 @@
 
 ### Bug Fixes
 
+- The Arrow stream `is_closed` property now answers at once and is `True` while
+  `close()` runs. Before, on the async Arrow stream it raised `RuntimeError` while
+  `close()` ran, and on the sync Arrow stream it waited until `close()` returned
+  ([#1635](https://github.com/databricks/zerobus-sdk/issues/1635)).
+
 - Behavior change (no API change): `recreate_stream()` and `recreate_arrow_stream()`
   now allow one recreate per source stream
   ([#1506](https://github.com/databricks/zerobus-sdk/issues/1506)). A second recreate

@@ -15,7 +15,7 @@ use databricks_zerobus_ingest_sdk::{
 };
 
 use crate::auth::HeadersProviderWrapper;
-use crate::common::{fmt_create_retries, map_error};
+use crate::common::{closed_or_closing, fmt_create_retries, map_error};
 
 // =============================================================================
 // IPC HELPERS
@@ -331,6 +331,7 @@ impl ArrowStreamConfigurationOptions {
 ///
 #[pyclass]
 pub struct ZerobusArrowStream {
+    /// Only `close()` takes this lock for writing; `is_closed` relies on that.
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
     pub(crate) runtime: Arc<tokio::runtime::Runtime>,
     // Kept here so the getter needs no lock and works inside an `AckCallback`.
@@ -392,15 +393,10 @@ impl ZerobusArrowStream {
         })
     }
 
-    /// Whether the stream is closed. Inside an `AckCallback`, a close in progress
-    /// counts as closed; elsewhere this waits for a running `close()` to return.
+    /// Whether the stream is closed. A close that is in progress counts as closed.
     #[getter]
-    fn is_closed(&self, py: Python) -> bool {
-        // Only `close()` holds the write lock, so a held lock means the stream is
-        // closing.
-        crate::runtime::read_state(py, &self.runtime, &self.inner, true, |stream| {
-            stream.is_closed()
-        })
+    fn is_closed(&self) -> bool {
+        closed_or_closing(&self.inner, |stream| stream.is_closed())
     }
 
     /// Get the table name.
@@ -440,6 +436,7 @@ impl ZerobusArrowStream {
 ///
 #[pyclass(name = "AsyncZerobusArrowStream")]
 pub struct AsyncZerobusArrowStream {
+    /// Only `close()` takes this lock for writing; `is_closed` relies on that.
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
 }
 
@@ -492,16 +489,15 @@ impl AsyncZerobusArrowStream {
         })
     }
 
-    /// Whether the stream is closed. Raises RuntimeError while a close in progress
-    /// holds the stream lock.
+    /// Whether the stream is closed. A close that is in progress counts as closed.
+    ///
+    /// After a cancelled `close()` (for example an `asyncio.wait_for` timeout),
+    /// this may return `False`. If the close was still waiting for another call,
+    /// such as `flush()`, the stream stays open. Otherwise ingests already fail
+    /// until the stream's teardown ends. Await `close()` again to finish closing.
     #[getter]
-    fn is_closed(&self) -> PyResult<bool> {
-        match self.inner.try_read() {
-            Ok(guard) => Ok(guard.is_closed()),
-            Err(_) => Err(pyo3::exceptions::PyRuntimeError::new_err(
-                "Cannot read stream state: lock is held by another operation",
-            )),
-        }
+    fn is_closed(&self) -> bool {
+        closed_or_closing(&self.inner, |stream| stream.is_closed())
     }
 
     /// Get the table name.

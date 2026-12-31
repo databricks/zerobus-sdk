@@ -44,6 +44,25 @@ const { AvroEncoder } = require('../avro');
 
 const descriptor = require('protobufjs/ext/descriptor');
 
+// Local test endpoints on 127.0.0.1, for the createRetries and Arrow isClosed tests.
+async function listen(server: net.Server): Promise<string> {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+            server.removeListener('error', reject);
+            const address = server.address();
+            assert.ok(address && typeof address !== 'string');
+            resolve(`http://127.0.0.1:${address.port}`);
+        });
+    });
+}
+
+async function closeServer(server: net.Server): Promise<void> {
+    return new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+    });
+}
+
 describe('ZerobusSdk', () => {
     describe('constructor', () => {
         it('should create SDK instance with valid endpoints', () => {
@@ -172,24 +191,6 @@ describe('ZerobusSdk', () => {
     });
 
     describe('createRetries first-open attempts', () => {
-        async function listen(server: net.Server): Promise<string> {
-            return new Promise((resolve, reject) => {
-                server.once('error', reject);
-                server.listen(0, '127.0.0.1', () => {
-                    server.removeListener('error', reject);
-                    const address = server.address();
-                    assert.ok(address && typeof address !== 'string');
-                    resolve(`http://127.0.0.1:${address.port}`);
-                });
-            });
-        }
-
-        async function close(server: net.Server): Promise<void> {
-            return new Promise((resolve, reject) => {
-                server.close((error) => error ? reject(error) : resolve());
-            });
-        }
-
         async function firstOpenAttempts(
             // 'wrapped' is the JSON case through the package entry, which wraps the
             // headers callback.
@@ -284,9 +285,9 @@ describe('ZerobusSdk', () => {
                 }
                 return requests;
             } finally {
-                if (oauth?.listening) await close(oauth);
+                if (oauth?.listening) await closeServer(oauth);
                 for (const session of sessions) session.destroy();
-                await close(zerobus);
+                await closeServer(zerobus);
             }
         }
 
@@ -1121,6 +1122,136 @@ describe('Arrow Flight exports', () => {
         assert.strictEqual(IpcCompressionType.Zstd, 1);
         assert.strictEqual(typeof ZerobusArrowStream, 'function');
         assert.strictEqual(typeof ZerobusSdk.prototype.createArrowStream, 'function');
+    });
+});
+
+describe('Arrow stream isClosed', () => {
+    // One gRPC message carrying a Flight PutResult with this ack in its app_metadata.
+    // (-1, 0) is the ready signal.
+    function putResult(ackUpToOffset: number, ackUpToRecords: number): Buffer {
+        const metadata = Buffer.from(JSON.stringify({ ack_up_to_offset: ackUpToOffset, ack_up_to_records: ackUpToRecords }));
+        const putResult = Buffer.concat([Buffer.from([0x0a, metadata.length]), metadata]);
+        const frame = Buffer.alloc(5);
+        frame.writeUInt32BE(putResult.length, 1);
+        return Buffer.concat([frame, putResult]);
+    }
+
+    it('reports true from the moment close() is called until it returns, and rejects later ingests', { timeout: 30_000 }, async () => {
+        // The Flight endpoint sends the ready signal, then holds the ack of the first batch
+        // until the test releases it, so close() stays in progress while it flushes.
+        let releaseResponse!: () => void;
+        const responseReleased = new Promise<void>(resolve => { releaseResponse = resolve; });
+        const sessions = new Set<http2.ServerHttp2Session>();
+        const flight = http2.createServer();
+        flight.on('session', (session) => {
+            sessions.add(session);
+            session.on('close', () => sessions.delete(session));
+        });
+        flight.on('stream', (stream) => {
+            stream.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+            stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '0' }));
+            stream.write(putResult(-1, 0));
+            stream.resume();
+            void responseReleased.then(() => {
+                if (!stream.closed) stream.write(putResult(0, 1));
+            });
+            stream.on('end', () => stream.end());
+        });
+        // Local OAuth endpoint with dummy credentials; no external service.
+        const oauth = http.createServer((request, response) => {
+            request.resume();
+            response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+            response.end(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }));
+        });
+        const endpoint = await listen(flight);
+        const workspace = await listen(oauth);
+        try {
+            const sdk = new ZerobusSdk(endpoint, workspace);
+            const stream = await sdk.createArrowStream(
+                { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32, nullable: false }] },
+                'test-client', 'test-secret', { recovery: false },
+            );
+            assert.strictEqual(stream.isClosed, false);
+            const batch = () => Buffer.from(arrow.tableToIPC(arrow.tableFromArrays({ value: Int32Array.of(1) }), 'stream'));
+            const offset = await stream.ingestBatch(batch());
+
+            const closing = stream.close();
+            // An early assertion failure must not leave this rejection unhandled.
+            closing.catch(() => {});
+            assert.strictEqual(stream.isClosed, true);
+            await assert.rejects(stream.ingestBatch(batch()), /Arrow stream has been closed/);
+            await assert.rejects(stream.flush(), /Arrow stream has been closed/);
+            await assert.rejects(stream.waitForOffset(offset), /Arrow stream has been closed/);
+            assert.strictEqual(stream.isClosed, true);
+            // The endpoint holds the batch's ack, so close() must not have returned.
+            const pending = Symbol('pending');
+            const state = await Promise.race([
+                closing.then(() => 'returned'),
+                new Promise(resolve => setImmediate(() => resolve(pending))),
+            ]);
+            assert.strictEqual(state, pending);
+
+            releaseResponse();
+            await closing;
+            assert.strictEqual(stream.isClosed, true);
+        } finally {
+            releaseResponse();
+            for (const session of sessions) session.destroy();
+            await closeServer(flight);
+            await closeServer(oauth);
+        }
+    });
+
+    it('reports true for a stream that failed for good without close()', { timeout: 30_000 }, async () => {
+        // The Flight endpoint sends the ready signal, then ends the call with an
+        // error. Recovery is off, so the stream fails for good.
+        let failStream!: () => void;
+        const streamFailed = new Promise<void>(resolve => { failStream = resolve; });
+        const sessions = new Set<http2.ServerHttp2Session>();
+        const flight = http2.createServer();
+        flight.on('session', (session) => {
+            sessions.add(session);
+            session.on('close', () => sessions.delete(session));
+        });
+        flight.on('stream', (stream) => {
+            stream.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+            stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '3', 'grpc-message': 'test failure' }));
+            stream.write(putResult(-1, 0));
+            stream.resume();
+            void streamFailed.then(() => {
+                if (!stream.closed) stream.end();
+            });
+        });
+        // Local OAuth endpoint with dummy credentials; no external service.
+        const oauth = http.createServer((request, response) => {
+            request.resume();
+            response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+            response.end(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }));
+        });
+        const endpoint = await listen(flight);
+        const workspace = await listen(oauth);
+        try {
+            const sdk = new ZerobusSdk(endpoint, workspace);
+            const stream = await sdk.createArrowStream(
+                { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32, nullable: false }] },
+                'test-client', 'test-secret', { recovery: false },
+            );
+            assert.strictEqual(stream.isClosed, false);
+
+            failStream();
+            const deadline = Date.now() + 10_000;
+            while (!stream.isClosed && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            assert.strictEqual(stream.isClosed, true);
+            await stream.close().catch(() => {});
+            assert.strictEqual(stream.isClosed, true);
+        } finally {
+            failStream();
+            for (const session of sessions) session.destroy();
+            await closeServer(flight);
+            await closeServer(oauth);
+        }
     });
 });
 

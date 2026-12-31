@@ -223,7 +223,7 @@ class ZerobusArrowStream:
 
     @property
     def is_closed(self) -> bool:
-        """Check if the stream has been closed."""
+        """Whether the stream is closed. A close that is in progress counts as closed."""
         return self._inner.is_closed
 
     @property
