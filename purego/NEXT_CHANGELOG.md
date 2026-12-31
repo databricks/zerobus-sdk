@@ -27,7 +27,10 @@
   non-retryable error that the records were not flushed. Before, `Close` after
   `SDK.Close` returned nil while records were unacknowledged, or the stream's
   failure when every record was acknowledged. Get the unacknowledged records
-  with `GetUnackedRecords`.
+  with `GetUnackedRecords`. `SDK.Close` returns each stream's failure and any
+  error from closing a connection. It does not report unacknowledged records,
+  also when a `Stream.Close` on the same stream is still flushing: check that
+  `Close` result or `GetUnackedRecords`.
 - `ErrPayloadTooLarge` errors are now non-retryable, because the same payload fails
   again. `Retryable` returned true for them before. A payload that does not fit only
   because the buffer is full at that moment stays retryable.
