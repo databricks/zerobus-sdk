@@ -681,6 +681,30 @@ func TestEncodeIPCClassifiesCanonicalizationErrors(t *testing.T) {
 	allocator.AssertSize(t, 0)
 }
 
+func TestEncodeRecordBatchRejectsInvalidUTF8(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.String}}, nil)
+	offsets := memory.NewBufferBytes([]byte{0, 0, 0, 0, 1, 0, 0, 0})
+	values := memory.NewBufferBytes([]byte{0xff})
+	data := array.NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{nil, offsets, values}, nil, 0, 0)
+	offsets.Release()
+	values.Release()
+	column := array.MakeFromData(data)
+	data.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+	column.Release()
+	defer record.Release()
+	protocol, err := New(schema, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = protocol.EncodeRecordBatch(record)
+	want := "arrow protocol: RecordBatch is invalid: column 0 (value): arrow/array: string at index 0 is not valid utf8: \xff"
+	var classified interface{ IsRetryable() bool }
+	if err == nil || err.Error() != want || !errors.As(err, &classified) || classified.IsRetryable() {
+		t.Fatalf("EncodeRecordBatch error = %v, want %q and non-retryable", err, want)
+	}
+}
+
 func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -1118,25 +1142,14 @@ func TestCompressedIPCOutputBoundsRetainedSize(t *testing.T) {
 	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
-func TestCompressedDictionaryIPCChargesDictionaryBatch(t *testing.T) {
-	const (
-		rows       = 4_096
-		distinct   = 64
-		valueBytes = 16 * 1024
-		valueTotal = int64(distinct) * valueBytes
-	)
-	schema, record := dictionaryBatch(t, memory.DefaultAllocator, rows, distinct, valueBytes)
+func TestDictionarySchemaIsRejected(t *testing.T) {
+	schema, record := dictionaryBatch(t, memory.DefaultAllocator, 32, 4, 8)
 	defer record.Release()
-	protocol := newProtocol(t, schema, Options{})
-
-	input := serializeRecordsWithOptions(t, schema, []ipc.Option{ipc.WithLZ4()}, record)
-	estimate := estimateIPC(t, protocol, input)
-	if estimate < valueTotal {
-		t.Fatalf("estimate %d is below dictionary bytes %d", estimate, valueTotal)
+	_, err := New(schema, Options{})
+	want := "arrow protocol: dictionary fields are not supported by Flight encoding"
+	if err == nil || err.Error() != want {
+		t.Fatalf("New error = %v, want %q", err, want)
 	}
-	payload := encodeIPC(t, protocol, input)
-	assertEstimateCoversPayload(t, estimate, payload)
-	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
 func TestCompressedIPCDeclaredSizeOverflowIsRejected(t *testing.T) {
@@ -1276,7 +1289,7 @@ func TestCanonicalPayloadTakesSerializerOwnership(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	canonical := []byte{1, 2, 3, 4}
-	payload, err := protocol.payloadFromCanonicalIPC(canonical, 1)
+	payload, err := protocol.payloadFromCanonicalIPC(canonical, 1, []int64{1})
 	if err != nil {
 		t.Fatalf("payloadFromCanonicalIPC: %v", err)
 	}
@@ -1301,22 +1314,21 @@ func TestExactSchemaMatchIncludesMetadata(t *testing.T) {
 }
 
 func TestProtocolOwnsPointerBackedSchemaTypes(t *testing.T) {
-	dictionaryType := &arrow.DictionaryType{
-		IndexType: arrow.PrimitiveTypes.Int8,
-		ValueType: arrow.BinaryTypes.String,
-	}
+	listType := arrow.ListOfField(arrow.Field{
+		Name: "item", Type: arrow.BinaryTypes.String, Nullable: false,
+	})
 	schema := arrow.NewSchema([]arrow.Field{{
-		Name: "category", Type: dictionaryType, Nullable: false,
+		Name: "category", Type: listType, Nullable: false,
 	}}, nil)
 	protocol, err := New(schema, Options{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	dictionaryType.ValueType = arrow.BinaryTypes.Binary
-	owned := protocol.schema.Field(0).Type.(*arrow.DictionaryType)
-	if owned.ValueType.ID() != arrow.STRING {
-		t.Fatalf("owned dictionary value type = %v, want string", owned.ValueType)
+	listType.SetElemNullable(true)
+	owned := protocol.schema.Field(0).Type.(*arrow.ListType)
+	if owned.ElemField().Nullable {
+		t.Fatal("protocol schema shares the caller's list type")
 	}
 }
 
@@ -1651,6 +1663,43 @@ func TestCompressedIPCEstimateChargesBufferEntries(t *testing.T) {
 	payload := encodeIPC(t, protocol, input)
 	assertEstimateCoversPayload(t, estimate, payload)
 	assertPayloadMatchesRecord(t, protocol, payload, record)
+}
+
+// TestRecordBatchEstimateChargesBufferEntries pins that the pre-encoding
+// estimate charges every buffer entry the writer emits: a binary_view column
+// with one variadic data buffer per row makes the per-entry padding and
+// metadata slots dominate the wire size.
+func TestRecordBatchEstimateChargesBufferEntries(t *testing.T) {
+	const rows = 20_000
+	schema, record := variadicBinaryViewBatch(rows, 13)
+	defer record.Release()
+
+	for name, options := range map[string]Options{
+		"plain": {},
+		"zstd":  {Compression: CompressionZstd},
+	} {
+		protocol, err := New(schema, options)
+		if err != nil {
+			t.Fatalf("New(%s): %v", name, err)
+		}
+		estimate, err := protocol.EstimateRecordBatchRetainedSize(record)
+		if err != nil {
+			t.Fatalf("EstimateRecordBatchRetainedSize(%s): %v", name, err)
+		}
+		payload, err := protocol.EncodeRecordBatch(record)
+		if err != nil {
+			t.Fatalf("EncodeRecordBatch(%s): %v", name, err)
+		}
+		if estimate < payload.RetainedSize() {
+			t.Fatalf(
+				"%s estimate %d under-reserves the %d-byte payload",
+				name,
+				estimate,
+				payload.RetainedSize(),
+			)
+		}
+		assertPayloadMatchesRecord(t, protocol, payload, record)
+	}
 }
 
 // storedBufferStream encodes record as an LZ4 stream with stored (-1) buffers.

@@ -80,6 +80,12 @@ func (e *invalidAcknowledgment) Unwrap() error { return e.cause }
 
 func (*invalidAcknowledgment) IsRetryable() bool { return false }
 
+// NewInvalidAcknowledgmentError marks a malformed or out-of-range protocol ack
+// as terminal. Protocol adapters use it when their Resolve hook rejects an ack.
+func NewInvalidAcknowledgmentError(cause error) error {
+	return &invalidAcknowledgment{cause: cause}
+}
+
 // ResolveAcknowledgedUnits maps a cumulative connection-local unit count onto
 // logical offsets. It is exported within the internal package boundary so a
 // record-count protocol can share the core's range validation and resolution.
@@ -241,6 +247,8 @@ const (
 	ResponseUnknown
 	// ResponseMalformed is a recognized response with invalid fields.
 	ResponseMalformed
+	// ResponseIgnore is a response the stream drops: no progress, no rotation, no failure.
+	ResponseIgnore
 )
 
 // ResponseClassification describes independent durability and rotation signals.
@@ -272,6 +280,8 @@ func (m hookAckModel[Resp]) classify(resp Resp) responseClassification {
 		return responseClassification{failure: unknownResponse}
 	case ResponseMalformed:
 		return responseClassification{failure: malformedResponse}
+	case ResponseIgnore:
+		return responseClassification{}
 	case ResponseOK:
 		if !classified.HasAck && !classified.HasPause {
 			return responseClassification{failure: unknownResponse}
