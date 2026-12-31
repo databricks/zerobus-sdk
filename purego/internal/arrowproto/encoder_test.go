@@ -1175,12 +1175,6 @@ func TestIPCSchemaRejectsInconsistentFields(t *testing.T) {
 		patch          func(t *testing.T, schema flatbuffers.Table, fields []flatbuffers.Table)
 		want           string
 	}{
-		{"aliased field table", arrow.NewSchema([]arrow.Field{
-			{Name: "a", Type: int32s, Nullable: true}, {Name: "bb", Type: int32s, Nullable: true},
-		}, nil), nil, func(t *testing.T, schema flatbuffers.Table, fields []flatbuffers.Table) {
-			start, _ := ipcTestVector(t, schema, schemaFieldsSlot)
-			ipcTestPointAt(schema, start+4, uint64(fields[0].Pos))
-		}, "does not exactly match"},
 		{"dropped field", nullableSchema(int32s, int32s), nil,
 			func(t *testing.T, schema flatbuffers.Table, _ []flatbuffers.Table) {
 				start, _ := ipcTestVector(t, schema, schemaFieldsSlot)
@@ -1223,6 +1217,24 @@ func TestIPCSchemaRejectsInconsistentFields(t *testing.T) {
 			}
 		})
 	}
+
+	// A field table that aliases another passes the estimate, which charges
+	// each name copy, and fails the schema comparison at decode.
+	aliased := arrow.NewSchema([]arrow.Field{
+		{Name: "a", Type: int32s, Nullable: true}, {Name: "bb", Type: int32s, Nullable: true},
+	}, nil)
+	record := oneRowBatch(aliased)
+	defer record.Release()
+	data := serializeRecords(t, aliased, record)
+	schema, fields := ipcTestSchemaFields(t, data)
+	start, _ := ipcTestVector(t, schema, schemaFieldsSlot)
+	ipcTestPointAt(schema, start+4, uint64(fields[0].Pos))
+	protocol := newProtocol(t, aliased, Options{})
+	if _, err := protocol.EstimateIPCRetainedSize(data); err != nil {
+		t.Fatalf("aliased field table estimate: %v", err)
+	}
+	_, err := protocol.EncodeIPC(data)
+	assertInvalidIPC(t, err, "arrow protocol: IPC schema does not exactly match stream schema")
 
 	nestedType := arrow.DataType(int32s)
 	for depth := 1; depth <= ipcMaxSchemaDepth+1; depth++ {
@@ -1393,43 +1405,100 @@ func TestNonNullableNullTypeFieldIsAccepted(t *testing.T) {
 	encodeIPC(t, protocol, serializeRecords(t, schema, record))
 }
 
-// A nested non-nullable field may hold a null only under a null parent slot.
+// A nested non-nullable field is checked as arrow-rs checks it. A struct or
+// fixed-size list child may hold a null under a null parent slot. A list,
+// large list or map child may not, and a list view child is not checked.
 func TestNonNullableNestedFieldRejectsNulls(t *testing.T) {
-	structType := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32})
-	listType := arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32)
+	int32s := arrow.PrimitiveTypes.Int32
+	structType := arrow.StructOf(arrow.Field{Name: "a", Type: int32s})
+	listType := arrow.ListOfNonNullable(int32s)
+	appendInts := func(b array.Builder, valid ...bool) {
+		for _, ok := range valid {
+			if ok {
+				b.(*array.Int32Builder).Append(1)
+			} else {
+				b.AppendNull()
+			}
+		}
+	}
+	// threeLists fills [1], [null], [1].
+	threeLists := func(b array.Builder) {
+		list := b.(array.ListLikeBuilder)
+		for _, ok := range []bool{true, false, true} {
+			list.Append(true)
+			appendInts(list.ValueBuilder(), ok)
+		}
+	}
+	// threeStructs fills {1}, {null}, {1}.
+	threeStructs := func(b array.Builder) {
+		for _, ok := range []bool{true, false, true} {
+			b.(*array.StructBuilder).Append(true)
+			appendInts(b.(*array.StructBuilder).FieldBuilder(0), ok)
+		}
+	}
+	const listNull = `arrow protocol: column 0 ("v") field "v.item" is non-nullable but has a null`
+	const structNull = `arrow protocol: column 0 ("v") field "v.a" is non-nullable but has a null`
 	for _, tc := range []struct {
-		name string
-		typ  arrow.DataType
-		fill func(array.Builder)
-		want string
+		name   string
+		typ    arrow.DataType
+		fill   func(array.Builder)
+		column func() arrow.Array // when set, used instead of typ and fill
+		slice  [2]int64           // when set, the column is sliced to [lo, hi)
+		want   string
 	}{
-		{"struct child under valid slot", structType, func(b array.Builder) {
+		{name: "struct child under valid slot", typ: structType, fill: func(b array.Builder) {
 			b.(*array.StructBuilder).Append(true)
 			b.(*array.StructBuilder).FieldBuilder(0).AppendNull()
-		}, `arrow protocol: column 0 ("v") field "v.a" is non-nullable but has a null`},
-		{"struct child under null slot", structType, func(b array.Builder) {
+		}, want: structNull},
+		{name: "struct child under null slot", typ: structType, fill: func(b array.Builder) {
 			b.(*array.StructBuilder).AppendNull() // also appends a child null
 			b.(*array.StructBuilder).Append(true)
 			b.(*array.StructBuilder).FieldBuilder(0).(*array.Int32Builder).Append(1)
-		}, ""},
-		{"list item in valid slot", listType, func(b array.Builder) {
+		}},
+		{name: "list item in valid slot", typ: listType, fill: func(b array.Builder) {
 			b.(*array.ListBuilder).Append(true)
 			b.(*array.ListBuilder).ValueBuilder().AppendNull()
-		}, `arrow protocol: column 0 ("v") field "v.item" is non-nullable but has a null`},
-		{"list item in null slot", listType, func(b array.Builder) {
+		}, want: listNull},
+		{name: "list item in null slot", typ: listType, fill: func(b array.Builder) {
 			b.(*array.ListBuilder).Append(false)
 			b.(*array.ListBuilder).ValueBuilder().AppendNull()
 			b.(*array.ListBuilder).Append(true)
 			b.(*array.ListBuilder).ValueBuilder().(*array.Int32Builder).Append(1)
-		}, ""},
+		}, want: listNull},
+		{name: "sliced struct with the null", typ: structType, fill: threeStructs, slice: [2]int64{1, 3}, want: structNull},
+		{name: "sliced struct without the null", typ: structType, fill: threeStructs, slice: [2]int64{2, 3}},
+		{name: "sliced list with the null", typ: listType, fill: threeLists, slice: [2]int64{1, 3}, want: listNull},
+		{name: "sliced list without the null", typ: listType, fill: threeLists, slice: [2]int64{2, 3}},
+		{name: "large list item in valid slot", typ: arrow.LargeListOfNonNullable(int32s), fill: threeLists, want: listNull},
+		{name: "fixed-size list item in valid slot", typ: arrow.FixedSizeListOfNonNullable(1, int32s), fill: threeLists, want: listNull},
+		{name: "fixed-size list item in null slot", typ: arrow.FixedSizeListOfNonNullable(1, int32s), fill: func(b array.Builder) {
+			b.(*array.FixedSizeListBuilder).AppendNull() // also appends a child null
+			b.(*array.FixedSizeListBuilder).Append(true)
+			appendInts(b.(*array.FixedSizeListBuilder).ValueBuilder(), true)
+		}},
+		// arrow-go cannot build a map with a null key (NewMapData panics), so a
+		// non-nullable map value takes its place.
+		{name: "map with a null non-nullable value", column: mapWithNullValue,
+			want: `arrow protocol: column 0 ("v") field "v.entries.value" is non-nullable but has a null`},
+		{name: "overlapping list views with a null", column: overlappingListViews, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: tc.typ, Nullable: true}}, nil)
-			builder := array.NewBuilder(memory.DefaultAllocator, tc.typ)
-			defer builder.Release()
-			tc.fill(builder)
-			column := builder.NewArray()
+			var column arrow.Array
+			if tc.column != nil {
+				column = tc.column()
+			} else {
+				builder := array.NewBuilder(memory.DefaultAllocator, tc.typ)
+				defer builder.Release()
+				tc.fill(builder)
+				column = builder.NewArray()
+			}
+			if tc.slice != [2]int64{} {
+				sliced := array.NewSlice(column, tc.slice[0], tc.slice[1])
+				column.Release()
+				column = sliced
+			}
 			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: true}}, nil)
 			record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(column.Len()))
 			defer record.Release()
 			protocol := newProtocol(t, schema, Options{})
@@ -1443,6 +1512,122 @@ func TestNonNullableNestedFieldRejectsNulls(t *testing.T) {
 					assertInvalidIPC(t, err, tc.want)
 				}
 			}
+		})
+	}
+}
+
+// mapWithNullValue returns one map entry {1: null} whose value field is
+// non-nullable. MapBuilder refuses that null, so the array is built by hand.
+func mapWithNullValue() arrow.Array {
+	int32s := arrow.PrimitiveTypes.Int32
+	typ := arrow.MapOfFields(arrow.Field{Name: "key", Type: int32s}, arrow.Field{Name: "value", Type: int32s})
+	keys := array.NewInt32Builder(memory.DefaultAllocator)
+	defer keys.Release()
+	keys.Append(1)
+	key := keys.NewArray()
+	defer key.Release()
+	values := array.NewInt32Builder(memory.DefaultAllocator)
+	defer values.Release()
+	values.AppendNull()
+	value := values.NewArray()
+	defer value.Release()
+	entries := array.NewData(typ.Elem(), 1, []*memory.Buffer{nil},
+		[]arrow.ArrayData{key.Data(), value.Data()}, 0, 0)
+	defer entries.Release()
+	data := array.NewData(typ, 1,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1}))},
+		[]arrow.ArrayData{entries}, 0, 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// overlappingListViews returns 10,000 list views that all select the same
+// 10,000 child slots, one of them null. arrow-rs does not check list view
+// children, so neither does the encoder; a check would walk 10^8 slots.
+func overlappingListViews() arrow.Array {
+	const rows = 10_000
+	values := array.NewInt32Builder(memory.DefaultAllocator)
+	defer values.Release()
+	for i := range rows {
+		if i == rows/2 {
+			values.AppendNull()
+		} else {
+			values.Append(int32(i))
+		}
+	}
+	child := values.NewArray()
+	defer child.Release()
+	offsets := make([]int32, rows)
+	sizes := make([]int32, rows)
+	for i := range sizes {
+		sizes[i] = rows
+	}
+	data := array.NewData(arrow.ListViewOfNonNullable(arrow.PrimitiveTypes.Int32), rows,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets)),
+			memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(sizes))},
+		[]arrow.ArrayData{child.Data()}, 0, 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// ipcTestShortenName renames every schema field named from to the shorter to,
+// in place: the string length shrinks and the rest of its bytes stay padding.
+func ipcTestShortenName(t *testing.T, data []byte, from, to string) {
+	t.Helper()
+	schema := ipcTestFrames(t, data)[0].header
+	start, count := ipcTestVector(t, schema, schemaFieldsSlot)
+	renamed := 0
+	err := walkIPCFields(schema.Bytes, start, count, 0, func(field flatbuffers.Table) error {
+		position, present, err := ipcTableField(field, fieldNameSlot, 4)
+		if err != nil || !present {
+			return err
+		}
+		str := position + uint64(binary.LittleEndian.Uint32(field.Bytes[position:]))
+		if string(field.Bytes[str+4:str+4+uint64(binary.LittleEndian.Uint32(field.Bytes[str:]))]) != from {
+			return nil
+		}
+		binary.LittleEndian.PutUint32(field.Bytes[str:], uint32(len(to)))
+		copy(field.Bytes[str+4:], to)
+		field.Bytes[str+4+uint64(len(to))] = 0
+		renamed++
+		return nil
+	})
+	if err != nil || renamed == 0 {
+		t.Fatalf("rename %q: renamed %d fields, err %v", from, renamed, err)
+	}
+}
+
+// arrow-go ignores list and fixed-size list child names when it compares
+// types, and its IPC reader renames map children, so IPC with other child
+// names is accepted. arrow-go compares large list child names, so a large list
+// still needs the stream's child name.
+func TestIPCAcceptsOtherNestedChildNames(t *testing.T) {
+	int32s := arrow.PrimitiveTypes.Int32
+	element := arrow.Field{Name: "element", Type: int32s, Nullable: true}
+	for _, tc := range []struct {
+		name           string
+		protocol, wire arrow.DataType
+		rename         [][2]string
+	}{
+		{name: "list child element", protocol: arrow.ListOf(int32s), wire: arrow.ListOfField(element)},
+		{name: "fixed-size list child element", protocol: arrow.FixedSizeListOf(2, int32s), wire: arrow.FixedSizeListOfField(2, element)},
+		{name: "map child names", protocol: arrow.MapOf(int32s, int32s), wire: arrow.MapOf(int32s, int32s),
+			rename: [][2]string{{"entries", "kv"}, {"value", "v"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			protocolSchema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: tc.protocol, Nullable: true}}, nil)
+			wireSchema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: tc.wire, Nullable: true}}, nil)
+			record := oneRowBatch(wireSchema)
+			defer record.Release()
+			data := serializeRecords(t, wireSchema, record)
+			for _, r := range tc.rename {
+				ipcTestShortenName(t, data, r[0], r[1])
+			}
+			protocol := newProtocol(t, protocolSchema, Options{})
+			if _, err := protocol.EstimateIPCRetainedSize(data); err != nil {
+				t.Fatalf("EstimateIPCRetainedSize: %v", err)
+			}
+			encodeIPC(t, protocol, data)
 		})
 	}
 }

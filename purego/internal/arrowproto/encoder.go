@@ -415,13 +415,14 @@ func nullSlots(data arrow.ArrayData) arrow.ArrayData {
 type rowRange struct{ lo, hi int64 }
 
 // nullInNonNullable reports the path of a non-nullable field that has a null
-// in ranges, the slots of data that valid parent slots reach. A child null
-// under a null parent slot is allowed, as arrow-rs checks it: arrow-go's
-// StructBuilder.AppendNull also appends child nulls. Struct, list, list
-// view, fixed-size list and map children are checked; union, dictionary and
-// run-end children are not. A Null-type array has no validity buffer, so it
-// has no null here, as in arrow-rs. Invalid lengths or offsets are left to
-// ValidateRecordFull.
+// in ranges, the slots of data that the parent reaches. It checks as arrow-rs
+// does. Struct and fixed-size list children are checked only under valid
+// parent slots: arrow-go's StructBuilder.AppendNull also appends child nulls.
+// List, large list and map children are checked in every child slot from the
+// first offset to the last, as the IPC writer sends them, also under a null
+// parent slot. List view, union, dictionary and run-end children are not
+// checked. A Null-type array has no validity buffer, so it has no null here,
+// as in arrow-rs. Invalid lengths or offsets are not checked here.
 func nullInNonNullable(field arrow.Field, data arrow.ArrayData, ranges []rowRange, path string) (string, bool) {
 	if len(ranges) == 0 || !hasNonNullableField(field) {
 		return "", false
@@ -477,7 +478,11 @@ func nullInNonNullable(field arrow.Field, data arrow.ArrayData, ranges []rowRang
 		if len(children) != 1 {
 			return "", false
 		}
-		childRanges, ok := listChildRanges(typ, data, reach)
+		parentSlots := ranges
+		if typ.ID() == arrow.FIXED_SIZE_LIST {
+			parentSlots = reach
+		}
+		childRanges, ok := listChildRanges(typ, data, parentSlots)
 		if !ok {
 			return "", false
 		}
@@ -503,12 +508,17 @@ func hasNonNullableField(field arrow.Field) bool {
 			}
 		}
 	case arrow.ListLikeType:
+		if typ.ID() == arrow.LIST_VIEW || typ.ID() == arrow.LARGE_LIST_VIEW {
+			return false
+		}
 		return hasNonNullableField(t.ElemField())
 	}
 	return false
 }
 
-// listChildRanges maps list slots to the child slots their offsets select.
+// listChildRanges maps list slots to the child slots their offsets select. A
+// fixed-size list maps each slot range by its size; a list, large list or map
+// maps each slot range [lo, hi) to [offsets[lo], offsets[hi]).
 func listChildRanges(typ arrow.DataType, data arrow.ArrayData, slots []rowRange) ([]rowRange, bool) {
 	offset := int64(data.Offset())
 	if fixed, ok := typ.(*arrow.FixedSizeListType); ok {
@@ -519,54 +529,39 @@ func listChildRanges(typ arrow.DataType, data arrow.ArrayData, slots []rowRange)
 		}
 		return out, true
 	}
+	if typ.ID() == arrow.LIST_VIEW || typ.ID() == arrow.LARGE_LIST_VIEW {
+		return nil, false
+	}
 	buffers := data.Buffers()
 	if len(buffers) < 2 || buffers[1] == nil {
 		return nil, false
 	}
-	wide := typ.ID() == arrow.LARGE_LIST || typ.ID() == arrow.LARGE_LIST_VIEW
-	view := typ.ID() == arrow.LIST_VIEW || typ.ID() == arrow.LARGE_LIST_VIEW
+	wide := typ.ID() == arrow.LARGE_LIST
 	width := int64(4)
 	if wide {
 		width = 8
 	}
-	read := func(buffer *memory.Buffer, index int64) (int64, bool) {
-		if buffer == nil || index < 0 || (index+1)*width > int64(buffer.Len()) {
+	read := func(index int64) (int64, bool) {
+		if index < 0 || (index+1)*width > int64(buffers[1].Len()) {
 			return 0, false
 		}
-		raw := buffer.Bytes()[index*width:]
+		raw := buffers[1].Bytes()[index*width:]
 		if wide {
 			return int64(binary.NativeEndian.Uint64(raw)), true
 		}
 		return int64(int32(binary.NativeEndian.Uint32(raw))), true
 	}
-	var sizes *memory.Buffer
-	if view {
-		if len(buffers) < 3 {
-			return nil, false
-		}
-		sizes = buffers[2]
-	}
 	var out []rowRange
 	for _, r := range slots {
-		for slot := r.lo; slot < r.hi; slot++ {
-			start, ok := read(buffers[1], offset+slot)
-			if !ok {
-				return nil, false
-			}
-			var end int64
-			if view {
-				size, ok := read(sizes, offset+slot)
-				if !ok {
-					return nil, false
-				}
-				end = start + size
-			} else if end, ok = read(buffers[1], offset+slot+1); !ok {
-				return nil, false
-			}
-			if start < end {
-				out = appendRowRange(out, start, end)
-			}
+		start, ok := read(offset + r.lo)
+		if !ok {
+			return nil, false
 		}
+		end, ok := read(offset + r.hi)
+		if !ok {
+			return nil, false
+		}
+		out = appendRowRange(out, start, end)
 	}
 	return out, true
 }
