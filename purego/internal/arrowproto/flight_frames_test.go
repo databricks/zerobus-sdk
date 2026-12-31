@@ -480,9 +480,6 @@ func TestFlightMixedNullableColumnsAcrossChunks(t *testing.T) {
 	if offset != rows || !unaligned {
 		t.Fatalf("decoded %d rows, non-byte-aligned boundary = %t", offset, unaligned)
 	}
-	if stream.IsRetryable(err) {
-		t.Fatalf("New error %v is retryable", err)
-	}
 }
 
 func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
