@@ -306,9 +306,9 @@ func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
 
 // checkColumnRows rejects a column count or length that differs from the
 // schema and batch, a null in a non-nullable field, or a validity bitmap
-// shorter than its slots in a field that nullInNonNullable checks. NewRecordBatch only
-// rejects a column shorter than the batch, and arrow-go ignores
-// Field.Nullable.
+// shorter than its slots in a field that nullInNonNullable checks.
+// NewRecordBatch only rejects a column shorter than the batch, and arrow-go
+// ignores Field.Nullable.
 func checkColumnRows(batch arrow.RecordBatch) error {
 	schema := batch.Schema()
 	if len(batch.Columns()) != schema.NumFields() {
@@ -438,14 +438,13 @@ func (m nullMask) parentNull(slot int64) bool {
 // batch: each level only against its immediate parent. A struct child may
 // hold a null under a null struct slot, and a fixed-size list child under a
 // null list slot. A list, large list or map child may not hold a null in any
-// slot from the first offset to the last, as the IPC writer sends them. It
-// returns an error for a validity bitmap shorter than its slots. List
+// slot from the first offset to the last, as the IPC writer sends them. List
 // view, union, dictionary and run-end children are not checked. A Null-type
 // struct child is null in every slot, as arrow-rs counts its logical nulls
 // there. A Null-type column, list element or fixed-size list element has no
 // null, as arrow-rs counts its physical nulls there. It returns an error for
-// list offsets that do not rise. Other invalid lengths or offsets are not
-// checked here.
+// a validity bitmap shorter than its slots or list offsets that do not rise.
+// Other invalid lengths or offsets are not checked here.
 func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, mask nullMask, structChild bool, path string) (string, bool, error) {
 	if lo >= hi || !hasNonNullableField(field) {
 		return "", false, nil
