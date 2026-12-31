@@ -20,8 +20,45 @@ var errWatermarkClosed = errors.New("stream: closed before offset was acknowledg
 var errClosedBeforeReady = errors.New("stream: closed before first open completed")
 
 // ErrPayloadTooLarge marks an ingest call whose encoded request exceeds the
-// configured per-message limit.
+// configured per-message limit. It is not retryable: the same payload fails
+// again, except when wrapped in bufferShortfall.
 var ErrPayloadTooLarge = errors.New("stream: ingest payload too large")
+
+// bufferShortfall marks an ErrPayloadTooLarge that depends on the current
+// buffer occupancy. The same payload can fit after queued payloads are
+// acknowledged, so it stays retryable.
+type bufferShortfall struct{ cause error }
+
+func (e *bufferShortfall) Error() string { return e.cause.Error() }
+func (e *bufferShortfall) Unwrap() error { return e.cause }
+
+func (*bufferShortfall) IsRetryable() bool { return true }
+
+// notFlushedError is the Close result after teardown when records are still
+// unacknowledged and the stream did not fail: Terminate ran first, or the final
+// flush wait ended first. It wraps errClosed, so it is not retryable, and the
+// flush wait's error (a ctx error) when there is one. The text names that error,
+// so a flush that ended at its timeout is not reported as a missing flush.
+type notFlushedError struct {
+	acked, last int64
+	cause       error
+}
+
+func (e *notFlushedError) Error() string {
+	msg := fmt.Sprintf("stream: closed with records unacknowledged (acknowledged through offset %d, last offset %d)",
+		e.acked, e.last)
+	if e.cause != nil {
+		return msg + ": final flush: " + e.cause.Error()
+	}
+	return msg + ": stopped without a final flush"
+}
+
+func (e *notFlushedError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{errClosed}
+	}
+	return []error{errClosed, e.cause}
+}
 
 // ErrStreamStillActive is returned by GetUnacked when called before the stream
 // reaches a terminal/closed state.

@@ -82,7 +82,8 @@ func (s *Stream) WaitForOffsetContext(ctx context.Context, offset int64) error {
 }
 
 // GetUnackedRecords returns queued records that were never acknowledged.
-// Call only after stream close or terminal failure.
+// Call only after stream close or terminal failure. After a terminal failure,
+// the call waits for the failed stream's teardown to end.
 func (s *Stream) GetUnackedRecords() ([][]byte, error) {
 	recs, err := s.core.GetUnacked()
 	return recs, wrapErr("GetUnackedRecords", err)
@@ -90,7 +91,8 @@ func (s *Stream) GetUnackedRecords() ([][]byte, error) {
 
 // GetUnackedBatches returns unacknowledged records grouped for replay: one group
 // per ingest call, minus any prefix already made durable.
-// Call only after stream close or terminal failure.
+// Call only after stream close or terminal failure. After a terminal failure,
+// the call waits for the failed stream's teardown to end.
 func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 	batches, err := s.core.GetUnackedBatches()
 	return batches, wrapErr("GetUnackedBatches", err)

@@ -52,8 +52,11 @@ type publicFlightServer struct {
 	partial    bool
 	rejectOpen bool
 	blockOpen  bool
-	received   chan int64
-	headers    chan string
+	// failAfterBatch ends the stream with PermissionDenied after the first
+	// batch, and after its ack when ack is set.
+	failAfterBatch bool
+	received       chan int64
+	headers        chan string
 }
 
 type publicDialObservation struct {
@@ -128,6 +131,9 @@ func (s *publicFlightServer) DoPut(rpc flight.FlightService_DoPutServer) error {
 			if err := rpc.Send(&flight.PutResult{AppMetadata: []byte(fmt.Sprintf(`{"ack_up_to_offset":%d,"ack_up_to_records":%d}`, offset, rows))}); err != nil {
 				return err
 			}
+		}
+		if s.failAfterBatch {
+			return status.Error(codes.PermissionDenied, "stream failed by test server")
 		}
 		offset++
 	}
@@ -368,6 +374,160 @@ func TestArrowStreamClosedBeforePreflight(t *testing.T) {
 				t.Errorf("offset, error = %d, %v; want -1, %v", offset, err, closedCause)
 			}
 		})
+	}
+}
+
+// Abort does not wait for acks, so a later Close must not report success
+// while batches are unacknowledged.
+func TestArrowStreamCloseAfterAbort(t *testing.T) {
+	tests := []struct {
+		name    string
+		ack     bool
+		wantErr bool
+	}{
+		{name: "unacknowledged", ack: false, wantErr: true},
+		{name: "acknowledged", ack: true, wantErr: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sdk, _, schema := publicArrowSetup(t, tc.ack)
+			st := publicArrowCreate(t, sdk, schema)
+			batch := publicArrowBatch(t, schema)
+			defer batch.Release()
+			if _, err := st.IngestBatchOffset(batch); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ack {
+				if err := st.Flush(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := st.Abort(); err != nil {
+				t.Fatalf("Abort = %v", err)
+			}
+			err := st.Close()
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("Close = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || Retryable(err) ||
+				!strings.Contains(err.Error(), "closed with records unacknowledged") ||
+				!strings.Contains(err.Error(), "stopped without a final flush") {
+				t.Fatalf("Close = %v, want a non-retryable aborted error", err)
+			}
+			if err := st.Abort(); err != nil {
+				t.Fatalf("second Abort = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// Every Close after teardown follows one rule, whether Close or Abort ran
+// teardown: nil when every batch was acknowledged, else the stream's own
+// failure with its own classification, else a non-retryable not-flushed error.
+func TestArrowStreamCloseResultRule(t *testing.T) {
+	const notFlushed = "closed with records unacknowledged"
+	tests := []struct {
+		name string
+		// ack, failAfterBatch and blockOpen set the publicFlightServer fields.
+		ack, failAfterBatch, blockOpen bool
+		opts                           []StreamOption
+		// flush waits for the ack before the close.
+		flush bool
+		// fails waits for the stream to fail before the close.
+		fails bool
+		// wantText is a substring of the Close error; empty means nil.
+		wantText string
+	}{
+		{name: "healthy acked", ack: true, flush: true},
+		{name: "healthy unacked", wantText: notFlushed},
+		{name: "failed acked", ack: true, failAfterBatch: true, flush: true, fails: true},
+		{name: "failed unacked", failAfterBatch: true, fails: true, wantText: "stream failed by test server"},
+		{name: "failed first open", blockOpen: true,
+			opts:  []StreamOption{WithRecoveryTimeout(25 * time.Millisecond), WithCreateRetries(0)},
+			fails: true, wantText: "first open failed after"},
+	}
+	for _, tc := range tests {
+		for _, abortFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/abortFirst=%t", tc.name, abortFirst), func(t *testing.T) {
+				sdk, fake, schema := publicArrowSetup(t, tc.ack)
+				fake.failAfterBatch = tc.failAfterBatch
+				fake.blockOpen = tc.blockOpen
+				opts := append([]StreamOption{WithFlushTimeout(50 * time.Millisecond)}, tc.opts...)
+				st, err := sdk.CreateArrowStreamWithProvider(context.Background(), "c.s.t",
+					NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, opts...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				batch := publicArrowBatch(t, schema)
+				defer batch.Release()
+				if _, err := st.IngestBatchOffset(batch); err != nil {
+					t.Fatal(err)
+				}
+				if tc.flush {
+					if err := st.Flush(); err != nil {
+						t.Fatalf("Flush: %v", err)
+					}
+				}
+				// failure is the stream's own failure, as Flush reports it.
+				var failure error
+				if tc.fails {
+					for deadline := time.Now().Add(5 * time.Second); !st.IsClosed(); {
+						if time.Now().After(deadline) {
+							t.Fatal("stream did not fail")
+						}
+						time.Sleep(time.Millisecond)
+					}
+					if !tc.flush {
+						failure = st.Flush()
+					}
+				}
+
+				var results []error
+				if abortFirst {
+					_ = st.Abort()
+				} else {
+					results = append(results, st.Close())
+					_ = st.Abort()
+				}
+				results = append(results, st.Close(), st.Close())
+				for i, err := range results {
+					if tc.wantText == "" {
+						if err != nil {
+							t.Fatalf("Close %d = %v, want nil", i, err)
+						}
+						continue
+					}
+					if err == nil || !strings.Contains(err.Error(), tc.wantText) {
+						t.Fatalf("Close %d = %v, want an error with %q", i, err, tc.wantText)
+					}
+					// A Close that ran teardown names how its flush ended; an
+					// Abort did not flush.
+					if tc.wantText == notFlushed {
+						how := "final flush: " + context.DeadlineExceeded.Error()
+						if abortFirst {
+							how = "stopped without a final flush"
+						}
+						if !strings.Contains(err.Error(), how) {
+							t.Fatalf("Close %d = %v, want an error with %q", i, err, how)
+						}
+					}
+					if failure == nil {
+						if Retryable(err) {
+							t.Fatalf("Close %d = %v, want non-retryable", i, err)
+						}
+					} else if Retryable(err) != Retryable(failure) {
+						t.Fatalf("Close %d retryable = %t, want %t as the failure %v",
+							i, Retryable(err), Retryable(failure), failure)
+					}
+					if err.Error() != results[0].Error() {
+						t.Fatalf("Close %d = %v, want the same result as %v", i, err, results[0])
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -647,6 +807,7 @@ func TestArrowStreamInvalidOptions(t *testing.T) {
 		{"WithJSON", schema, []StreamOption{WithJSON()}, "WithJSON is not supported for Arrow streams"},
 		{"WithProto", schema, []StreamOption{WithProto(nil)}, "WithProto is not supported for Arrow streams"},
 		{"WithMaxBatchRecords", schema, []StreamOption{WithMaxBatchRecords(4)}, "WithMaxBatchRecords is not supported for Arrow streams"},
+		{"all rejected options", schema, []StreamOption{WithMaxBatchRecords(4), WithJSON(), WithJSON()}, "WithJSON, WithMaxBatchRecords are not supported for Arrow streams"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -904,6 +1065,234 @@ func TestArrowStreamCloseContext(t *testing.T) {
 				t.Fatalf("second close = %v; first = %v", again, err)
 			}
 		})
+	}
+}
+
+// stallingCloser wraps the real connection closer. Close blocks until release
+// is closed, then closes the real connection and returns err. coreClosed
+// records whether the stream's core had ended when Close ran.
+type stallingCloser struct {
+	inner      io.Closer
+	stream     *ArrowStream
+	err        error
+	closes     atomic.Int32
+	coreClosed atomic.Bool
+	closing    chan struct{}
+	release    chan struct{}
+}
+
+func (c *stallingCloser) Close() error {
+	if c.closes.Add(1) == 1 {
+		c.coreClosed.Store(c.stream.IsClosed())
+		close(c.closing)
+	}
+	<-c.release
+	_ = c.inner.Close()
+	return c.err
+}
+
+// Abort reports the error from closing a dedicated connection even when every
+// batch was acknowledged; a later Close keeps its nil result.
+func TestArrowStreamAbortReportsConnectionCloseError(t *testing.T) {
+	closeFailed := errors.New("connection close failed")
+	sdk, _, schema := publicArrowSetup(t, true)
+	st, err := sdk.CreateArrowStreamWithProvider(context.Background(), "c.s.t",
+		NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, WithWaitForReady())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.conn == nil {
+		t.Fatal("stream has no dedicated connection")
+	}
+	conn := &stallingCloser{inner: st.conn, stream: st, err: closeFailed, closing: make(chan struct{}), release: make(chan struct{})}
+	close(conn.release)
+	st.conn = conn
+	batch := publicArrowBatch(t, schema)
+	defer batch.Release()
+	if _, err := st.IngestBatchOffset(batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if err := st.Abort(); !errors.Is(err, closeFailed) {
+		t.Fatalf("Abort = %v, want %v", err, closeFailed)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close after Abort = %v, want nil", err)
+	}
+}
+
+// A CloseContext while another close closes the connection leaves the
+// connection to that close. If its ctx ends first, it returns the ctx error and
+// the stream stays registered. With a live ctx, it returns the close result: a
+// connection close error joins a not-flushed result but does not turn a clean
+// result into an error. The connection closes once.
+func TestArrowStreamConcurrentCloseContextStopsAtCtx(t *testing.T) {
+	closeFailed := errors.New("connection close failed")
+	for _, tc := range []struct {
+		name     string
+		closeErr error
+		ctxEnds  bool
+		// unacked queues a batch the server never acknowledges.
+		unacked bool
+		// want is wrapped by every close result after teardown; nil means nil.
+		want error
+	}{
+		{name: "ctx ends first", ctxEnds: true},
+		{name: "acked close ignores the connection error", closeErr: closeFailed},
+		{name: "unacked close joins the connection error", closeErr: closeFailed, unacked: true, want: closeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sdk, _, schema := publicArrowSetup(t, !tc.unacked)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t",
+				NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema,
+				WithWaitForReady(), WithFlushTimeout(50*time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.conn == nil {
+				t.Fatal("stream has no dedicated connection")
+			}
+			if tc.unacked {
+				batch := publicArrowBatch(t, schema)
+				defer batch.Release()
+				if _, err := st.IngestBatchOffset(batch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conn := &stallingCloser{inner: st.conn, stream: st, err: tc.closeErr, closing: make(chan struct{}), release: make(chan struct{})}
+			st.conn = conn
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(conn.release) }) }
+			defer release()
+			first := make(chan error, 1)
+			go func() { first <- st.Close() }()
+			select {
+			case <-conn.closing:
+			case <-time.After(10 * time.Second):
+				t.Fatal("first close did not reach the connection close")
+			}
+			closeCtx, closeCancel := context.WithCancel(context.Background())
+			if tc.ctxEnds {
+				closeCtx, closeCancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
+			}
+			defer closeCancel()
+			second := make(chan error, 1)
+			go func() { second <- st.CloseContext(closeCtx) }()
+			if tc.ctxEnds {
+				select {
+				case err := <-second:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("second close = %v, want context.DeadlineExceeded", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("second CloseContext did not stop at its ctx")
+				}
+				if n := sdk.OpenStreamCount(); n != 1 {
+					t.Fatalf("open streams after the timed-out close = %d, want 1", n)
+				}
+			}
+			release()
+			check := func(which string, err error) {
+				t.Helper()
+				if tc.want == nil {
+					if err != nil {
+						t.Fatalf("%s = %v, want nil", which, err)
+					}
+					return
+				}
+				if !errors.Is(err, tc.want) || Retryable(err) ||
+					!strings.Contains(err.Error(), "closed with records unacknowledged") ||
+					!strings.Contains(err.Error(), "final flush: "+context.DeadlineExceeded.Error()) {
+					t.Fatalf("%s = %v, want a non-retryable not-flushed error with %v", which, err, tc.want)
+				}
+			}
+			check("first close", <-first)
+			if !tc.ctxEnds {
+				select {
+				case err := <-second:
+					check("second close", err)
+				case <-time.After(10 * time.Second):
+					t.Fatal("second CloseContext did not return after the connection close")
+				}
+			}
+			if n := conn.closes.Load(); n != 1 {
+				t.Fatalf("connection closes = %d, want 1", n)
+			}
+			if !conn.coreClosed.Load() {
+				t.Fatal("connection closed before the core ended")
+			}
+			if n := sdk.OpenStreamCount(); n != 0 {
+				t.Fatalf("open streams after close = %d, want 0", n)
+			}
+			check("close after the first close", st.Close())
+		})
+	}
+}
+
+// SDK.Close during a Close that flushes a batch leaves the stream to that
+// close and returns the stream's failure, here none. The connection closes once, after the core
+// ended, so a recovery cannot dial a connection that nobody closes.
+func TestArrowStreamSDKCloseDuringFlushingClose(t *testing.T) {
+	sdk, fake, schema := publicArrowSetup(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, WithWaitForReady(), WithFlushTimeout(300*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &stallingCloser{inner: st.conn, stream: st, closing: make(chan struct{}), release: make(chan struct{})}
+	close(conn.release)
+	st.conn = conn
+	batch := publicArrowBatch(t, schema)
+	defer batch.Release()
+	if _, err := st.IngestBatchOffset(batch); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fake.received:
+	case <-time.After(10 * time.Second):
+		t.Fatal("batch not received")
+	}
+	first := make(chan error, 1)
+	go func() { first <- st.Close() }()
+	// Wait until the close owns the stream: a later ingest is rejected.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, err := st.IngestBatchOffset(batch); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("close did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	sdkDone := make(chan error, 1)
+	go func() { sdkDone <- sdk.Close() }()
+	for sdk.OpenStreamCount() != 0 {
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-conn.closing:
+		if !conn.coreClosed.Load() {
+			t.Fatal("SDK.Close closed the connection under the flushing close")
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("close = %v, want the flush timeout", err)
+	}
+	// The stream did not fail, so SDK.Close reports no error.
+	if err := <-sdkDone; err != nil {
+		t.Fatalf("SDK.Close = %v, want nil", err)
+	}
+	if n := conn.closes.Load(); n != 1 {
+		t.Fatalf("connection closes = %d, want 1", n)
+	}
+	if !conn.coreClosed.Load() {
+		t.Fatal("connection closed before the core ended")
 	}
 }
 

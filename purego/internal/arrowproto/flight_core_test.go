@@ -370,6 +370,38 @@ func TestFlightCoreCumulativeAckFlushAndCloseDrain(t *testing.T) {
 	}
 }
 
+// An ack that arrives after the half-close, during the drain, makes
+// CloseContext return nil even when ctx ended the flush wait first, so a
+// caller does not replay a durable batch.
+func TestFlightCoreCloseContextAckDuringDrain(t *testing.T) {
+	ctx, s, fake := coreFlightSetup(t, coreConfig(), true)
+	c := coreConnection(t, ctx, fake)
+	coreBatch(t, s, ctx, 1, 2)
+	if event := coreEvent(t, ctx, c); event.err != nil {
+		t.Fatal(event.err)
+	}
+	closeCtx, cancel := context.WithCancel(ctx)
+	cancel() // the flush wait ends at once, with the batch unacked
+	closed := make(chan error, 1)
+	go func() { closed <- s.CloseContext(closeCtx) }()
+	if event := coreEvent(t, ctx, c); !errors.Is(event.err, io.EOF) {
+		t.Fatalf("half-close = %v, want EOF", event.err)
+	}
+	coreAck(c, 0, 2)
+	c.commands <- coreFlightCommand{finish: true}
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("CloseContext = %v, want nil: the ack arrived during the drain", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("CloseContext did not drain")
+	}
+	if batches, err := s.GetUnackedBatches(); err != nil || len(batches) != 0 {
+		t.Fatalf("GetUnackedBatches = %d batches, %v; want none", len(batches), err)
+	}
+}
+
 func TestFlightCoreRotationReplaysOnlyUnackedSuffix(t *testing.T) {
 	for _, inlineAck := range []bool{false, true} {
 		t.Run(fmt.Sprintf("inline ack=%t", inlineAck), func(t *testing.T) {

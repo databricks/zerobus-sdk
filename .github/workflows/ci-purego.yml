@@ -256,8 +256,8 @@ jobs:
           go build -tags zerobus_pat ./...
           go vet -tags zerobus_pat ./...
 
-      # Build the examples with the zerobus_arrow tag. Nothing they import is tagged
-      # yet; these steps start checking once the Arrow example lands.
+      # Build the examples with the zerobus_arrow tag too: the Arrow example builds
+      # only with it.
       - name: Build and vet (zerobus_arrow)
         run: |
           go build -tags zerobus_arrow ./...

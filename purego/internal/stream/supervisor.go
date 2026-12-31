@@ -223,8 +223,10 @@ superviseLoop:
 
 	// Terminal failure path.
 	cs.signalReady(err)
-	cs.wm.fail(err)
+	// Set the cause before waking waiters, so a caller that a failed Flush
+	// woke sees a failed stream (see GetUnackedBatches).
 	cs.setTerminalErr(err)
+	cs.wm.fail(err)
 
 	if cs.dispatcher != nil {
 		// Retain records and queue one callback range.
@@ -270,6 +272,10 @@ func isRetryable(err error) bool {
 	var re retryableError
 	if errors.As(err, &re) {
 		return re.IsRetryable()
+	}
+	// A payload over a configured limit fails the same way on every attempt.
+	if errors.Is(err, ErrPayloadTooLarge) {
+		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false

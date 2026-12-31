@@ -378,8 +378,9 @@ func TestCoreStreamCloseMemoizesFlushError(t *testing.T) {
 	if !errors.Is(firstErr, context.DeadlineExceeded) {
 		t.Fatalf("first Close error = %v, want DeadlineExceeded", firstErr)
 	}
-	if secondErr := cs.Close(); secondErr != firstErr {
-		t.Fatalf("second Close error = %v, want memoized %v", secondErr, firstErr)
+	if secondErr := cs.Close(); secondErr == nil || secondErr.Error() != firstErr.Error() ||
+		!errors.Is(secondErr, context.DeadlineExceeded) {
+		t.Fatalf("second Close error = %v, want the same result %v", secondErr, firstErr)
 	}
 }
 
@@ -409,17 +410,18 @@ func TestCoreStreamConcurrentCloseContextHonorsItsContext(t *testing.T) {
 	}
 }
 
-func TestCoreStreamCloseContextRechecksOnlyCallerErrors(t *testing.T) {
+// The last ack arrives during teardown, so CloseContext returns nil whatever
+// ended the flush wait: a timeout, a failure, or the caller's ctx.
+func TestCoreStreamCloseContextNilWhenAckedDuringTeardown(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		terminal error
 		cancel   bool
-		wantErr  error
 	}{
-		{"flush timeout", nil, false, context.DeadlineExceeded},
-		{"terminal timeout", fmt.Errorf("open failed: %w", context.DeadlineExceeded), false, context.DeadlineExceeded},
-		{"terminal failure and canceled caller", errors.New("stream failed"), true, context.Canceled},
-		{"canceled caller", nil, true, nil},
+		{"flush timeout", nil, false},
+		{"terminal timeout", fmt.Errorf("open failed: %w", context.DeadlineExceeded), false},
+		{"terminal failure and canceled caller", errors.New("stream failed"), true},
+		{"canceled caller", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig()
@@ -445,8 +447,8 @@ func TestCoreStreamCloseContextRechecksOnlyCallerErrors(t *testing.T) {
 			if tc.cancel {
 				cancel()
 			}
-			if err := cs.CloseContext(ctx); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("CloseContext = %v, want %v", err, tc.wantErr)
+			if err := cs.CloseContext(ctx); err != nil {
+				t.Fatalf("CloseContext = %v, want nil", err)
 			}
 		})
 	}
@@ -639,6 +641,57 @@ func TestCoreStreamIsClosed(t *testing.T) {
 	cs.Close()
 	if !cs.IsClosed() {
 		t.Fatal("want closed after Close()")
+	}
+}
+
+// A failed Flush wakes before the stream's teardown ends; GetUnacked right
+// after it must see a failed stream, not an active one. Holding the callback
+// queue lock keeps the teardown from ending until the test lets it.
+func TestCoreStreamGetUnackedAfterFailedFlush(t *testing.T) {
+	rpc := newBlockedSendTerminalRPC()
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	cs := newCoreForTest(testParams(), cfg, &blockedSendTerminalOpener{rpc: rpc}, &recordingCallback{})
+	t.Cleanup(func() { cs.Close() })
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	<-rpc.started
+	cs.dispatcher.mu.Lock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			cs.dispatcher.mu.Unlock()
+		}
+	}
+	defer unlock()
+	rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
+	if err := cs.Flush(context.Background()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Flush = %v, want PermissionDenied", err)
+	}
+	type result struct {
+		n   int
+		err error
+	}
+	got := make(chan result, 1)
+	go func() {
+		unacked, err := cs.GetUnacked()
+		got <- result{len(unacked), err}
+	}()
+	select {
+	case r := <-got:
+		t.Fatalf("GetUnacked before the teardown ended = %d, %v; want it to wait", r.n, r.err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case r := <-got:
+		if r.err != nil || r.n != 1 {
+			t.Fatalf("GetUnacked = %d, %v; want 1 record", r.n, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("GetUnacked did not return after the teardown")
 	}
 }
 
@@ -1518,6 +1571,11 @@ func TestIsRetryable(t *testing.T) {
 		{name: "nil", err: nil, want: false},
 		{name: "validation", err: wrapValidation(errors.New("invalid")), want: false},
 		{name: "closed", err: errClosed, want: false},
+		{name: "stopped with records unacknowledged", err: &notFlushedError{acked: -1, last: 0}, want: false},
+		// An over-limit payload fails the same way on every attempt.
+		{name: "payload too large", err: fmt.Errorf("%w: 9 bytes", ErrPayloadTooLarge), want: false},
+		// A shortfall depends on buffer occupancy and can fit after acks.
+		{name: "buffer shortfall", err: &bufferShortfall{cause: fmt.Errorf("%w: busy", ErrPayloadTooLarge)}, want: true},
 		{name: "classified retryable", err: fmt.Errorf("wrapped: %w", &classifiedError{retryable: true}), want: true},
 		{name: "classified terminal", err: &classifiedError{retryable: false}, want: false},
 		// An acknowledgment the submitted ranges cannot support is a protocol

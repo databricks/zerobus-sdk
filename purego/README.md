@@ -81,13 +81,22 @@ if err := stream.Flush(); err != nil {
 ```
 
 `IngestIPCOffset` accepts IPC bytes. Both methods return a logical batch offset.
+Batch-level custom metadata is not sent; schema metadata is, as in the Rust SDK.
 `WaitForOffset` waits for one offset. `Close` flushes and releases the stream.
 `CloseContext` bounds the final flush wait and still closes the stream if the
-context ends. It returns the context error unless all batches become durable
-during teardown. `Abort` stops without flushing. After terminal failure, close,
-or abort, `GetUnackedBatches` returns standalone IPC batches for replay. It keeps
-only the unacknowledged suffix of a partly acknowledged batch. Replay can
-duplicate a batch whose ack was lost. Repeated calls return independent copies.
+context ends. `Abort` stops without flushing and returns the stream's failure
+or the error from closing its connection, or nil. After teardown, every `Close`
+returns the same result, whether `Close` or `Abort` ran it: nil when every batch
+was acknowledged; else the stream's own failure; else a non-retryable error
+that the batches were not flushed, which also wraps the context error when the
+context ended the flush wait. After terminal failure, close, or abort,
+`GetUnackedBatches` returns standalone IPC
+batches for replay. It keeps only the unacknowledged suffix of a partly
+acknowledged batch. Replay can duplicate a batch whose ack was lost. Repeated
+calls return independent copies.
+A replay through `IngestIPCOffset` can need up to about twice the buffer of the
+first ingest, because each compressed IPC buffer is also charged at its decoded
+size. Size `WithMaxBufferedPayloadBytes` for the replay.
 
 The default is zstd IPC compression, 1,000 in-flight batches, a 64 MiB
 estimated buffer limit, and a `10 MiB - 64 KiB` message limit. The estimate

@@ -202,12 +202,12 @@ func (b *buffer[Req]) reconcileReservation(estimated, actual int64) error {
 	}
 	delta := actual - estimated
 	if delta > b.maxBufferedBytes-b.usedBytes {
-		return fmt.Errorf(
+		return &bufferShortfall{cause: fmt.Errorf(
 			"%w: actual retained payload weight %d exceeds reserved estimate %d and remaining byte capacity",
 			ErrPayloadTooLarge,
 			actual,
 			estimated,
-		)
+		)}
 	}
 	b.usedBytes += delta
 	if delta < 0 {

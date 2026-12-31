@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -45,10 +46,13 @@ func arrowStreamConfig(opts []StreamOption) (stream.Config, arrowproto.Options, 
 			opt(&sc)
 		}
 	}
-	if len(sc.unsupportedArrowOptions) > 0 {
-		name := sc.unsupportedArrowOptions[0]
+	if names := slices.Compact(slices.Sorted(slices.Values(sc.unsupportedArrowOptions))); len(names) > 0 {
+		verb := "is"
+		if len(names) > 1 {
+			verb = "are"
+		}
 		return sc.cfg, arrowproto.Options{}, false, nil,
-			fmt.Errorf("%s is not supported for Arrow streams", name)
+			fmt.Errorf("%s %s not supported for Arrow streams", strings.Join(names, ", "), verb)
 	}
 	if sc.cfg.MaxInflight <= 0 {
 		sc.cfg.MaxInflight = 1000
@@ -82,11 +86,15 @@ func arrowStreamConfig(opts []StreamOption) (stream.Config, arrowproto.Options, 
 // Its public API uses arrow-go v18 Schema and RecordBatch types. Queue batches
 // in a loop, then call Flush. Close releases the stream.
 type ArrowStream struct {
-	core     *arrowproto.FlightCore
-	sdk      *SDK
-	conn     io.Closer
-	connOnce sync.Once
-	connErr  error
+	core *arrowproto.FlightCore
+	sdk  *SDK
+	conn io.Closer
+	// closeOnce picks the one caller of CloseContext, Abort or terminate that
+	// owns teardown. closeDone is closed when that owner has finished; connErr
+	// is the error from closing conn.
+	closeOnce sync.Once
+	closeDone chan struct{}
+	connErr   error
 }
 
 // CreateArrowStream opens a Beta OAuth-authenticated Arrow stream. Creation
@@ -150,7 +158,7 @@ func (s *SDK) createArrowStream(ctx context.Context, op, tableName string, provi
 		}
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	st := &ArrowStream{core: core, sdk: s, conn: closer}
+	st := &ArrowStream{core: core, sdk: s, conn: closer, closeDone: make(chan struct{})}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -171,7 +179,8 @@ func (s *SDK) createArrowStream(ctx context.Context, op, tableName string, provi
 
 // IngestBatchOffset queues a non-empty batch and returns its logical offset.
 // An empty batch returns an error. Queue batches in a loop, then call Flush.
-// The caller retains the batch.
+// The caller retains the batch. Batch-level custom metadata is not sent;
+// schema metadata is, as in the Rust SDK.
 func (s *ArrowStream) IngestBatchOffset(batch arrow.RecordBatch) (int64, error) {
 	return s.IngestBatchOffsetContext(context.Background(), batch)
 }
@@ -184,6 +193,8 @@ func (s *ArrowStream) IngestBatchOffsetContext(ctx context.Context, batch arrow.
 
 // IngestIPCOffset queues one Arrow IPC stream containing one non-empty batch.
 // Queue batches in a loop, then call Flush. The SDK does not retain data.
+// Custom metadata on the RecordBatch message is not sent; schema metadata is,
+// as in the Rust SDK.
 func (s *ArrowStream) IngestIPCOffset(data []byte) (int64, error) {
 	return s.IngestIPCOffsetContext(context.Background(), data)
 }
@@ -216,9 +227,15 @@ func (s *ArrowStream) WaitForOffsetContext(ctx context.Context, offset int64) er
 }
 
 // GetUnackedBatches returns standalone IPC streams for batches not acknowledged.
-// Call after Close, Abort, or terminal failure. Partial batches contain only the
-// unacknowledged rows. Repeated calls return independent copies for replay.
+// Call after Close, Abort, or terminal failure. After a terminal failure, the
+// call waits for the failed stream's teardown to end. Partial batches contain
+// only the unacknowledged rows. Repeated calls return independent copies for
+// replay.
 // Replay can duplicate a batch whose ack was lost.
+//
+// A replay through IngestIPCOffset can need up to about twice the buffer of
+// the first ingest, because each compressed IPC buffer is also charged at its
+// decoded size. Size WithMaxBufferedPayloadBytes for the replay.
 func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
 	batches, err := s.core.GetUnackedBatches()
 	if errors.Is(err, stream.ErrStreamStillActive) {
@@ -227,42 +244,86 @@ func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
 	return batches, wrapErr("GetUnackedBatches", err)
 }
 
-func (s *ArrowStream) closeConn() error {
-	if s.conn == nil {
-		return nil
-	}
-	s.connOnce.Do(func() { s.connErr = s.conn.Close() })
-	return s.connErr
-}
-
 // Close flushes and closes the stream. It is idempotent.
 func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()) }
 
 // CloseContext bounds the final flush wait with ctx, then tears down the stream.
-// If ctx ends first, it returns the context error unless all batches become
-// durable during teardown. GetUnackedBatches returns batches not acknowledged.
-// Replay can duplicate a batch whose ack was lost. Later Close or CloseContext
-// calls return the first close result. A CloseContext during another close
-// returns the ctx error if ctx ends before that close finishes.
+// After Abort, Close does not flush. Once teardown has ended, every Close
+// returns the same result, whether Close or Abort ran teardown: nil when every
+// batch was acknowledged, even if the stream failed later; else the stream's
+// own failure, with its own classification; else a non-retryable error that
+// the batches were not flushed, which also wraps the ctx error when ctx ended
+// the flush wait. Only a stream failure recorded before teardown counts: a
+// server status that ends the stream during the close drain is not reported.
+// GetUnackedBatches returns batches not acknowledged. Replay can duplicate a
+// batch whose ack was lost. A CloseContext during another close returns the
+// ctx error if ctx ends before that close finishes.
 func (s *ArrowStream) CloseContext(ctx context.Context) error {
-	coreErr := s.core.CloseContext(ctx)
-	if !s.core.CloseFinished() {
-		return wrapErr("Close", coreErr) // the running close closes the connection
-	}
-	err := errors.Join(coreErr, s.closeConn())
-	s.sdk.forget(s)
-	return wrapErr("Close", err)
+	return s.shutdown(ctx, "Close", func() error { return s.core.CloseContext(ctx) })
 }
 
 // Abort closes without waiting for durability. Retrieve remaining rows with
-// GetUnackedBatches. It is idempotent and shares its result with Close.
+// GetUnackedBatches. It is idempotent and returns the stream's failure joined
+// with any error from closing its connection, or nil.
+// If a Close is already flushing, Abort does not stop that flush: it waits for
+// the Close to end, up to the flush timeout.
 func (s *ArrowStream) Abort() error {
-	err := s.terminate()
-	s.sdk.forget(s)
-	return wrapErr("Abort", err)
+	return s.terminate()
 }
 
-func (s *ArrowStream) terminate() error { return errors.Join(s.core.Terminate(), s.closeConn()) }
+// terminate tears down the stream without a final flush (used by Abort and
+// SDK.Close). A nil core result here only means the stream did not fail, so
+// terminate also reports the error from closing the dedicated connection. It
+// runs with a background ctx, so shutdown returns only after teardown has set
+// connErr.
+func (s *ArrowStream) terminate() error {
+	if err := s.shutdown(context.Background(), "Abort", s.core.Terminate); err != nil {
+		return err
+	}
+	return wrapErr("Abort", s.connErr)
+}
+
+// shutdown runs teardown once. The first caller owns it: it stops the core
+// with stop, then closes the dedicated connection, so a recovery cannot dial a
+// new connection after the close. Every other caller waits for the owner or
+// for its own ctx, and never closes the connection itself. Every caller then
+// asks the stopped core for its result, so all closes follow one rule
+// whichever call ran teardown.
+func (s *ArrowStream) shutdown(ctx context.Context, op string, stop func() error) error {
+	owner := false
+	s.closeOnce.Do(func() { owner = true })
+	if owner {
+		err := stop()
+		if s.conn != nil {
+			s.connErr = s.conn.Close()
+		}
+		s.sdk.forget(s)
+		close(s.closeDone)
+		return s.withConnErr(op, err)
+	}
+	select {
+	case <-s.closeDone:
+	case <-ctx.Done():
+		select {
+		case <-s.closeDone:
+		default:
+			// The owner is still tearing the stream down.
+			return wrapErr(op, ctx.Err())
+		}
+	}
+	return s.withConnErr(op, stop())
+}
+
+// withConnErr wraps the core result of a close and adds the error from
+// closing the dedicated connection to a failed result, which keeps its own
+// classification. A nil result of Close means every batch was acknowledged,
+// so the connection error does not turn it into an error.
+func (s *ArrowStream) withConnErr(op string, err error) error {
+	if err == nil || s.connErr == nil {
+		return wrapErr(op, err)
+	}
+	return &Error{Op: op, cause: errors.Join(err, s.connErr), retryable: Retryable(err)}
+}
 
 // IsClosed reports whether the stream is closed or has failed terminally.
 func (s *ArrowStream) IsClosed() bool { return s.core.IsClosed() }

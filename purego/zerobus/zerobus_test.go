@@ -1800,6 +1800,57 @@ func TestSDKCloseTerminatesOpenStreams(t *testing.T) {
 	}
 }
 
+// A Close after SDK.Close must not report success while records are
+// unacknowledged: the terminate did not wait for their acks.
+func TestStreamCloseAfterSDKClose(t *testing.T) {
+	tests := []struct {
+		name    string
+		noAcks  bool
+		wantErr bool
+	}{
+		{name: "unacknowledged", noAcks: true, wantErr: true},
+		{name: "acknowledged", noAcks: false, wantErr: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := dialEcho(t, &echoServer{streamID: "stream-close-after-sdk", noAcks: tc.noAcks})
+			sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+			provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+			st, err := sdk.CreateStreamWithProvider(
+				context.Background(), "main.sales.orders", provider, zerobus.WithJSON())
+			if err != nil {
+				t.Fatalf("CreateStreamWithProvider: %v", err)
+			}
+			if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+				t.Fatalf("IngestRecordOffset: %v", err)
+			}
+			if !tc.noAcks {
+				if err := st.Flush(); err != nil {
+					t.Fatalf("Flush: %v", err)
+				}
+			}
+			if err := sdk.Close(); err != nil {
+				t.Fatalf("SDK.Close: %v", err)
+			}
+			err = st.Close()
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("Close = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || zerobus.Retryable(err) ||
+				!strings.Contains(err.Error(), "closed with records unacknowledged") ||
+				!strings.Contains(err.Error(), "stopped without a final flush") {
+				t.Fatalf("Close = %v, want a non-retryable aborted error", err)
+			}
+			if again := st.Close(); again == nil || again.Error() != err.Error() {
+				t.Fatalf("second Close = %v, want %v", again, err)
+			}
+		})
+	}
+}
+
 func TestStreamCloseDeregistersFromSDK(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "stream-deregister"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")

@@ -198,9 +198,14 @@ func WithMaxInflight(n int) StreamOption {
 
 // WithMaxBufferedPayloadBytes caps the estimated encoded memory retained by
 // queued and in-flight payloads. Whichever of this and WithMaxInflight binds
-// first applies backpressure. For Arrow streams, it also limits individual
-// decoded IPC bodies and a positive value must be at least 65,632 bytes. A
-// non-positive value keeps the default.
+// first applies backpressure. A non-positive value keeps the default (64 MiB).
+//
+// For Arrow streams, it also limits individual decoded IPC bodies, and a
+// positive value must be at least 65,632 bytes. Each Arrow batch is charged
+// about twice its size, plus twice the encoded schema frame, plus 65,632 bytes
+// of fixed headroom. With a value near the minimum, every batch fails with a
+// payload-too-large error. Use at least twice the largest batch plus twice the
+// schema plus 128 KiB; for example, 4 MiB for batches of up to 1 MiB.
 func WithMaxBufferedPayloadBytes(n int64) StreamOption {
 	return func(c *streamConfig) { c.cfg.MaxBufferedPayloadBytes = n }
 }
@@ -284,9 +289,10 @@ func WithFlushTimeout(d time.Duration) StreamOption {
 
 // WithMaxPayloadBytes caps the encoded size of a single proto/JSON ingest
 // request. For Arrow streams, it caps each Flight message and a batch is split
-// by rows to fit. A positive Arrow value must be at least 129 bytes to account
-// for Flight frame overhead. If one row alone exceeds the limit, ingest returns
-// a payload-too-large error. A non-positive value keeps the default
+// by rows to fit. The schema frame that opens each Arrow Flight stream is not
+// capped. A positive Arrow value must be at least 129 bytes to account for
+// Flight frame overhead. If one row alone exceeds the limit, ingest returns a
+// payload-too-large error. A non-positive value keeps the default
 // (10 MiB - 64 KiB).
 func WithMaxPayloadBytes(n int) StreamOption {
 	return func(c *streamConfig) { c.cfg.MaxPayloadBytes = n }
