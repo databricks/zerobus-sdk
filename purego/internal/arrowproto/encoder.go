@@ -305,7 +305,8 @@ func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
 }
 
 // checkColumnRows rejects a column count or length that differs from the
-// schema and batch, or a null in a non-nullable field. NewRecordBatch only
+// schema and batch, a null in a non-nullable field, or a validity bitmap
+// shorter than its slots in a field that nullInNonNullable checks. NewRecordBatch only
 // rejects a column shorter than the batch, and arrow-go ignores
 // Field.Nullable.
 func checkColumnRows(batch arrow.RecordBatch) error {
@@ -437,7 +438,8 @@ func (m nullMask) parentNull(slot int64) bool {
 // batch: each level only against its immediate parent. A struct child may
 // hold a null under a null struct slot, and a fixed-size list child under a
 // null list slot. A list, large list or map child may not hold a null in any
-// slot from the first offset to the last, as the IPC writer sends them. List
+// slot from the first offset to the last, as the IPC writer sends them. It
+// returns an error for a validity bitmap shorter than its slots. List
 // view, union, dictionary and run-end children are not checked. A Null-type
 // struct child is null in every slot, as arrow-rs counts its logical nulls
 // there. A Null-type column, list element or fixed-size list element has no

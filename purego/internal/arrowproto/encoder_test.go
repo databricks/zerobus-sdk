@@ -1495,14 +1495,15 @@ func TestNonNullableNullTypeField(t *testing.T) {
 		name     string
 		column   func() arrow.Array
 		nullable bool
+		list     bool
 		want     string
 	}{
 		{name: "top-level column", column: func() arrow.Array { return array.NewNull(2) }},
 		{name: "struct child under valid slots", column: nullStruct(true, true), nullable: true,
 			want: `arrow protocol: column 0 ("v") field "v.n" is non-nullable but has a null`},
 		{name: "struct child under null slots", column: nullStruct(false, false), nullable: true},
-		{name: "list elements", column: nullElements(arrow.ListOfNonNullable(arrow.Null)), nullable: true},
-		{name: "fixed-size list elements", column: nullElements(arrow.FixedSizeListOfNonNullable(2, arrow.Null)), nullable: true},
+		{name: "list elements", column: nullElements(arrow.ListOfNonNullable(arrow.Null)), nullable: true, list: true},
+		{name: "fixed-size list elements", column: nullElements(arrow.FixedSizeListOfNonNullable(2, arrow.Null)), nullable: true, list: true},
 		{name: "dictionary values", column: nullDictionary},
 		{name: "extension storage", column: nullExtension},
 	} {
@@ -1513,16 +1514,48 @@ func TestNonNullableNullTypeField(t *testing.T) {
 			record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(column.Len()))
 			defer record.Release()
 			protocol := newProtocol(t, schema, Options{})
-			_, typedErr := protocol.EncodeRecordBatch(record)
-			_, ipcErr := protocol.EncodeIPC(serializeRecords(t, schema, record))
-			for _, err := range []error{typedErr, ipcErr} {
-				if tc.want == "" && err != nil {
-					t.Fatal(err)
-				} else if tc.want != "" {
+			typed, typedErr := protocol.EncodeRecordBatch(record)
+			ipcPayload, ipcErr := protocol.EncodeIPC(serializeRecords(t, schema, record))
+			for i, err := range []error{typedErr, ipcErr} {
+				if tc.want != "" {
 					assertInvalidIPC(t, err, tc.want)
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				payload := []*Payload{typed, ipcPayload}[i]
+				assertPayloadMatchesRecord(t, protocol, payload, record)
+				if tc.list {
+					assertNullListPayload(t, protocol, payload)
 				}
 			}
 		})
+	}
+}
+
+// assertNullListPayload checks that payload decodes to one list of two
+// Null-type elements whose element field stays non-nullable.
+func assertNullListPayload(t *testing.T, protocol *Protocol, payload *Payload) {
+	t.Helper()
+	got, err := protocol.decodeIPC(payload.IPCBytes())
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	defer got.Release()
+	if got.NumRows() != 1 {
+		t.Fatalf("rows = %d, want 1", got.NumRows())
+	}
+	list, ok := got.Column(0).(array.ListLike)
+	if !ok {
+		t.Fatalf("column type = %T, want a list", got.Column(0))
+	}
+	if n := list.ListValues().Len(); n != 2 {
+		t.Fatalf("list elements = %d, want 2", n)
+	}
+	elem := list.DataType().(arrow.ListLikeType).ElemField()
+	if elem.Type.ID() != arrow.NULL || elem.Nullable {
+		t.Fatalf("element field = %v, want a non-nullable Null", elem)
 	}
 }
 
@@ -1705,8 +1738,9 @@ func listUnderNullStructSlot() arrow.Array {
 		listData([]int32{0, 1}, true))
 }
 
-// A validity bitmap shorter than its node is rejected, for a typed batch and
-// for IPC, and not read as valid past its end, where slot 12 holds a null.
+// A validity bitmap shorter than its node is rejected when the field or a child
+// is non-nullable, for a typed batch and for IPC, and not read as valid past its
+// end, where slot 12 holds a null.
 func TestShortValidityBitmap(t *testing.T) {
 	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32}}, nil)
 	builder := array.NewInt32Builder(memory.DefaultAllocator)
@@ -1743,21 +1777,63 @@ func TestShortValidityBitmap(t *testing.T) {
 	}
 }
 
+// The bitmap check counts the slice offset: a one-slot child at offset 8 needs
+// a second bitmap byte, and at offset 7 the one byte is enough. The child sits
+// under a null struct slot, so only the bitmap check can reject it.
+func TestShortValidityBitmapAtOffset(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset int
+		want   string
+	}{
+		{name: "past the bitmap", offset: 8,
+			want: `arrow protocol: column 0 ("s"): field "s.v" has a validity bitmap of 1 bytes for 9 slots`},
+		{name: "exact fit", offset: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := arrow.Field{Name: "v", Type: arrow.PrimitiveTypes.Int32}
+			values := memory.NewBufferBytes(make([]byte, 4*(tc.offset+1)))
+			child := array.NewData(v.Type, 1,
+				[]*memory.Buffer{memory.NewBufferBytes([]byte{0}), values}, nil, 1, tc.offset)
+			column := nullSlotStruct(v, child)
+			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "s", Type: column.DataType(), Nullable: true}}, nil)
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+			defer record.Release()
+			protocol := newProtocol(t, schema, Options{})
+			payload, err := protocol.EncodeRecordBatch(record)
+			if tc.want != "" {
+				assertInvalidIPC(t, err, tc.want)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if payload.UnitCount() != 1 {
+				t.Fatalf("UnitCount = %d, want 1", payload.UnitCount())
+			}
+		})
+	}
+}
+
 // A list that declares more rows than its offsets hold is rejected, not a
 // panic, also when (rows+1)*4 wraps to a small byte count.
 func TestListOffsetsShorterThanDeclaredLength(t *testing.T) {
 	short := listData([]int32{0, 1}, false)
 	defer short.Release()
-	const rows = 1 << 62
+	// On 64-bit builds, (rows+1)*4 wraps int64.
+	rows := math.MaxInt/4 + 1
 	data := array.NewData(short.DataType(), rows, short.Buffers(), short.Children(), 0, 0)
 	defer data.Release()
 	column := array.MakeFromData(data)
 	defer column.Release()
 	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: true}}, nil)
-	record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
 	defer record.Release()
-	if _, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record); err == nil {
-		t.Fatal("EncodeRecordBatch accepted a list with a short offsets buffer")
+	// The null walk skips offsets it cannot read; the IPC writer rejects them.
+	_, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record)
+	if err == nil || !strings.HasPrefix(err.Error(), "arrow protocol: serialize RecordBatch: ") {
+		t.Fatalf("EncodeRecordBatch = %v, want a serialize error", err)
 	}
 }
 

@@ -287,9 +287,9 @@ func preflightIPCExpansion(data []byte, shape ipcShape) (expansion ipcExpansion,
 			}
 			// The field count must match. Names may differ: arrow-go ignores
 			// list child names when it compares types, and its IPC reader
-			// renames map children. arrow-go copies every field name and
-			// metadata entry it reads, so a stream whose field tables alias one
-			// another pays for each copy here.
+			// renames map children. arrow-go copies every field name, time
+			// zone and metadata entry it reads, so a stream whose field tables
+			// alias one another pays for each copy here.
 			if summary.fields != shape.schema.fields {
 				return ipcExpansion{}, fmt.Errorf(
 					"arrow protocol: IPC schema does not exactly match stream schema",
