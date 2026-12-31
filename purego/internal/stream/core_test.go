@@ -604,7 +604,6 @@ func TestCoreStreamCloseRecordsStatusReadBeforeCancel(t *testing.T) {
 		{"EOF in the drain", "drain", nil, errServerClosedStream},
 		// gRPC reports a clean server close to Send as io.EOF.
 		{"send EOF and server EOF together", "send EOF", nil, errServerClosedStream},
-		{"server EOF in the send EOF wait", "send EOF wait", nil, errServerClosedStream},
 		{"server EOF in the send EOF wait while Close cancels", "send EOF cancel", nil, errServerClosedStream},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -647,10 +646,9 @@ func TestCoreStreamCloseRecordsStatusReadBeforeCancel(t *testing.T) {
 				<-cancelled
 				close(rpc.release)
 				<-done
-			case "send EOF", "send EOF wait":
-				// Send fails with io.EOF, then Recv reads the end. Together, the
-				// run can take either report first. After a short gap, the
-				// run waits for the receiver's report.
+			case "send EOF":
+				// Send fails with io.EOF, then Recv reads the end. The run can
+				// take either report first; TestRunCause pins each order.
 				rpc := newBlockedSendTerminalRPC()
 				cfg.Recovery = RecoveryDisabled
 				cfg.DrainTimeout = time.Second
@@ -660,9 +658,6 @@ func TestCoreStreamCloseRecordsStatusReadBeforeCancel(t *testing.T) {
 				}
 				<-rpc.started
 				rpc.result <- io.EOF
-				if tc.order == "send EOF wait" {
-					time.Sleep(20 * time.Millisecond)
-				}
 				rpc.recvErr <- recvErr
 				waitCondition(t, func() bool { return cs.Counters().LastError != nil }, time.Second)
 				_ = cs.Close()
@@ -711,6 +706,32 @@ func TestCoreStreamCloseRecordsStatusReadBeforeCancel(t *testing.T) {
 			}
 			if !match {
 				t.Fatalf("LastError = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRunCause pins how the sender's and the receiver's reports combine into
+// the cause of a run.
+func TestRunCause(t *testing.T) {
+	sendEOF := fmt.Errorf("send offset 0: %w", io.EOF)
+	sendFailed := errors.New("send offset 0: failed")
+	unavailable := status.Error(codes.Unavailable, "server closing")
+	for _, tc := range []struct {
+		name             string
+		sendErr, recvErr error
+		want             error
+	}{
+		{"bare EOF", nil, nil, errServerClosedStream},
+		{"bare EOF after send EOF", sendEOF, nil, errServerClosedStream},
+		{"bare EOF after another send failure", sendFailed, nil, sendFailed},
+		{"receiver failure wins over send EOF", sendEOF, unavailable, unavailable},
+		{"receiver Canceled keeps the send failure", sendFailed, context.Canceled, sendFailed},
+		{"receiver failure with no send failure", nil, unavailable, unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runCause(tc.sendErr, tc.recvErr); got != tc.want {
+				t.Fatalf("runCause(%v, %v) = %v, want %v", tc.sendErr, tc.recvErr, got, tc.want)
 			}
 		})
 	}
