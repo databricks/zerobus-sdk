@@ -414,6 +414,77 @@ func TestCoreStreamConcurrentCloseContextHonorsItsContext(t *testing.T) {
 	}
 }
 
+// CloseContext checks durability after teardown, before the stream's failure.
+// Each row ends the flush wait with the record unacked (an ended ctx or
+// FlushTimeout), then acks or fails the stream before teardown starts.
+func TestCoreStreamCloseContextResultAfterTeardown(t *testing.T) {
+	tests := []struct {
+		name        string
+		ctxEnded    bool
+		ack, fail   bool
+		wantNil     bool
+		wantErrIs   error
+		wantTermErr bool
+	}{
+		{name: "ctx ends, then ack and later failure", ctxEnded: true, ack: true, fail: true, wantNil: true},
+		{name: "flush timeout, then ack", ack: true, wantNil: true},
+		{name: "flush timeout, then failure", fail: true, wantTermErr: true},
+		{name: "ctx ends, no ack", ctxEnded: true, wantErrIs: context.Canceled},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rpc := newFakeRPC()
+			cfg := testConfig()
+			cfg.Recovery = RecoveryDisabled
+			cfg.FlushTimeout = 5 * time.Second
+			if !tc.ctxEnded {
+				cfg.FlushTimeout = 50 * time.Millisecond
+			}
+			cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+			offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+			if err != nil {
+				t.Fatalf("Ingest: %v", err)
+			}
+			waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+			<-rpc.sends
+
+			// The flush wait has ended when teardown cancels the supervisor.
+			cancelSupervisor := cs.cancelSupervisor
+			cs.cancelSupervisor = func() {
+				if tc.ack {
+					rpc.ack(offset)
+					waitCondition(t, func() bool { return cs.wm.current() >= offset }, time.Second)
+				}
+				if tc.fail {
+					rpc.close() // a clean end with recovery off fails the stream
+					waitCondition(t, func() bool { return cs.terminalErr() != nil }, time.Second)
+				}
+				cancelSupervisor()
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.ctxEnded {
+				cancel()
+			}
+			err = cs.CloseContext(ctx)
+			switch {
+			case tc.wantNil:
+				if err != nil {
+					t.Fatalf("CloseContext = %v, want nil: every record was acknowledged", err)
+				}
+			case tc.wantTermErr:
+				if term := cs.terminalErr(); term == nil || err != term {
+					t.Fatalf("CloseContext = %v, want the stream failure %v", err, term)
+				}
+			default:
+				if !errors.Is(err, tc.wantErrIs) {
+					t.Fatalf("CloseContext = %v, want %v", err, tc.wantErrIs)
+				}
+			}
+		})
+	}
+}
+
 func TestCoreStreamCloseLinearizesWithIngest(t *testing.T) {
 	rpc := newFakeRPC()
 	release := make(chan struct{})

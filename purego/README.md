@@ -77,8 +77,6 @@ if err := stream.FlushContext(ctx); err != nil { // wait once for all queued bat
 ```
 
 Use per-record `WaitForOffsetContext` only for low-volume strict confirmation flows.
-`WaitForOffsetContext` returns a non-retryable error for a negative offset, such as
-`-1`, which is never a valid offset.
 
 Use `IngestRecordOffsetContext` / `IngestRecordsOffsetContext` to bound admission wait time.
 Each `*Context` method takes a `context.Context` first. The method without

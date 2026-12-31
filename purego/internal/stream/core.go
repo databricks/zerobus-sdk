@@ -341,10 +341,11 @@ type CoreStream[Req, Resp any] struct {
 	retainedUnacked []item[Req]
 	termMu          sync.Mutex
 
-	// closeDone is closed when the first Close, CloseContext or Terminate ends.
+	// closeStarted is set by the first Close, CloseContext or Terminate.
 	closeStarted atomic.Bool
-	closeDone    chan struct{}
-	closeErr     error
+	// closeDone is closed when the first Close, CloseContext or Terminate ends.
+	closeDone chan struct{}
+	closeErr  error
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
 }
@@ -811,17 +812,21 @@ func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
 		cs.offsetMu.Unlock()
 
 		cs.closeErr = cs.flushThrough(ctx, target)
-		callerErr := ctx.Err()
+		// The flush wait returns the bare ctx error when the caller ctx or
+		// FlushTimeout ends first.
+		waitEnded := cs.closeErr == context.Canceled ||
+			cs.closeErr == context.DeadlineExceeded
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
-		// An ended ctx stops the flush wait first. After teardown, report
-		// the stream's own failure, or nil when every record was acknowledged.
-		if callerErr != nil && cs.closeErr == callerErr {
-			if term := cs.terminalErr(); term != nil {
-				cs.closeErr = term
-			} else if target >= 0 && cs.wm.current() >= target {
+		// After teardown, return nil when every record was acknowledged, even
+		// if the stream failed later. Else, if the flush wait ended first,
+		// return the stream's own failure when it has one.
+		if cs.closeErr != nil {
+			if target >= 0 && cs.wm.current() >= target {
 				cs.closeErr = nil
+			} else if term := cs.terminalErr(); waitEnded && term != nil {
+				cs.closeErr = term
 			}
 		}
 	}) {

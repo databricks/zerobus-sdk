@@ -23,7 +23,10 @@ type Stream struct {
 	maxBufferedPayloadBytes int64
 	streamConn              io.Closer
 	connCloseOnce           sync.Once
-	connCloseErr            error
+	// connClosed is closed when the first closeStreamConn caller has closed
+	// streamConn; connCloseErr is its result.
+	connClosed   chan struct{}
+	connCloseErr error
 	// sdk is the SDK that created this stream. Close deregisters from it so a
 	// long-lived SDK does not retain streams the caller has already closed.
 	sdk *SDK
@@ -96,13 +99,10 @@ func (s *Stream) WaitForOffset(offset int64) error {
 // WaitForOffsetContext waits until offset is acknowledged or the stream fails.
 // Prefer FlushContext for bulk durability checks.
 //
-// A negative offset returns a non-retryable error at once. An empty batch
-// returns no offset (see IngestRecordsOffsetContext), so there is nothing to
-// wait for.
+// A negative offset, such as the -1 of an empty batch, has nothing to wait
+// for: the call returns nil at once. Check the ok result of
+// IngestRecordsOffsetContext to know whether a batch was queued.
 func (s *Stream) WaitForOffsetContext(ctx context.Context, offset int64) error {
-	if offset < 0 {
-		return negativeOffsetErr("WaitForOffset", offset)
-	}
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(ctx, offset))
 }
 
@@ -133,8 +133,9 @@ func (s *Stream) Close() error {
 // ends first, teardown still runs, and the call can return up to 500 ms later.
 // It returns nil when every record was acknowledged, else the stream's failure
 // or the ctx error; unacknowledged records stay in GetUnackedRecords. Later
-// closes return the same result; one that runs during another close returns
-// the ctx error if ctx ends first.
+// closes return the same result. One exception: a close that runs during
+// another close returns the ctx error if ctx ends before that close finishes,
+// even when every record is already durable.
 func (s *Stream) CloseContext(ctx context.Context) error {
 	coreErr := s.core.CloseContext(ctx)
 	if !s.core.CloseFinished() {
@@ -142,7 +143,12 @@ func (s *Stream) CloseContext(ctx context.Context) error {
 		// connection when it ends.
 		return wrapErr("Close", coreErr)
 	}
-	err := errors.Join(coreErr, s.closeStreamConn())
+	finished, connErr := s.closeStreamConn(ctx)
+	if !finished {
+		// Another close is still closing the connection.
+		return wrapErr("Close", connErr)
+	}
+	err := errors.Join(coreErr, connErr)
 	if s.sdk != nil {
 		s.sdk.forget(s)
 	}
@@ -151,17 +157,35 @@ func (s *Stream) CloseContext(ctx context.Context) error {
 
 // terminate tears down the stream without a final flush (used by SDK.Close).
 func (s *Stream) terminate() error {
-	return wrapErr("Close", errors.Join(s.core.Terminate(), s.closeStreamConn()))
+	_, connErr := s.closeStreamConn(context.Background())
+	return wrapErr("Close", errors.Join(s.core.Terminate(), connErr))
 }
 
-func (s *Stream) closeStreamConn() error {
+// closeStreamConn closes the dedicated connection once. The first caller
+// closes it; a later caller waits for that close or for ctx. finished is false
+// only when ctx ended before the close finished; err is then the ctx error.
+func (s *Stream) closeStreamConn(ctx context.Context) (finished bool, err error) {
 	if s.streamConn == nil {
-		return nil
+		return true, nil
 	}
-	s.connCloseOnce.Do(func() {
+	first := false
+	s.connCloseOnce.Do(func() { first = true })
+	if first {
 		s.connCloseErr = s.streamConn.Close()
-	})
-	return s.connCloseErr
+		close(s.connClosed)
+		return true, s.connCloseErr
+	}
+	select {
+	case <-s.connClosed:
+		return true, s.connCloseErr
+	case <-ctx.Done():
+		select {
+		case <-s.connClosed:
+			return true, s.connCloseErr
+		default:
+			return false, ctx.Err()
+		}
+	}
 }
 
 // IsClosed reports whether the stream has been closed or has failed terminally.

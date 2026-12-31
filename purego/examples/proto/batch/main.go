@@ -81,17 +81,21 @@ func main() {
 		batch = append(batch, data)
 	}
 
-	batchOffset, _, err := stream.IngestRecordsOffsetContext(ctx, zerobus.ProtoBatch(batch))
+	batchOffset, ok, err := stream.IngestRecordsOffsetContext(ctx, zerobus.ProtoBatch(batch))
 	if err != nil {
 		log.Fatalf("ingest batch: %v", err)
 	}
-	log.Printf("Batch of %d records queued; batch offset ID: %d", len(batch), batchOffset)
+	if ok {
+		log.Printf("Batch of %d records queued; batch offset ID: %d", len(batch), batchOffset)
 
-	// Waiting on the batch offset confirms the batch.
-	if err := stream.WaitForOffsetContext(ctx, batchOffset); err != nil {
-		log.Fatalf("wait for offset %d: %v", batchOffset, err)
+		// Waiting on the batch offset confirms the batch.
+		if err := stream.WaitForOffsetContext(ctx, batchOffset); err != nil {
+			log.Fatalf("wait for offset %d: %v", batchOffset, err)
+		}
+		log.Printf("Batch acknowledged at offset ID: %d", batchOffset)
+	} else {
+		log.Println("Batch is empty; nothing was queued.")
 	}
-	log.Printf("Batch acknowledged at offset ID: %d", batchOffset)
 
 	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatalf("flush: %v", err)

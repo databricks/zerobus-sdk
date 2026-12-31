@@ -75,9 +75,12 @@ func main() {
 		[]byte(exampleutil.MakeOrderJSON(2, "Bob Johnson", "Mechanical Keyboard", 1, 89.99, "shipped", now)),
 		[]byte(exampleutil.MakeOrderJSON(3, "Carol Williams", "USB-C Hub", 3, 45.00, "delivered", now)),
 	}
-	batchOffset, _, err := stream.IngestRecordsOffsetContext(ctx, zerobus.JSONBatch(batch))
+	batchOffset, ok, err := stream.IngestRecordsOffsetContext(ctx, zerobus.JSONBatch(batch))
 	if err != nil {
 		log.Fatalf("ingest batch: %v", err)
+	}
+	if !ok {
+		log.Fatal("batch is empty")
 	}
 	log.Printf("Batch of %d records queued; batch offset ID: %d", len(batch), batchOffset)
 

@@ -1363,8 +1363,11 @@ func TestIngestRejectsRecordOfOtherType(t *testing.T) {
 			wantMsg:  mismatch + ": protobuf record on a JSON stream",
 		},
 		{
-			name:     "protobuf stream",
-			opt:      zerobus.WithProto([]byte("descriptor-bytes")),
+			name: "protobuf stream",
+			opt: zerobus.WithProto(mustMarshalDescriptor(t, &descriptorpb.DescriptorProto{
+				Name:  proto.String("events"),
+				Field: []*descriptorpb.FieldDescriptorProto{descriptorField("id", 1, descriptorpb.FieldDescriptorProto_TYPE_INT64)},
+			})),
 			wrongRec: zerobus.JSONRecord([]byte(`{"id":1}`)),
 			wrongBat: zerobus.JSONBatch([][]byte{[]byte(`{"id":1}`)}),
 			rightRec: zerobus.ProtoRecord([]byte{0x08, 0x01}),
@@ -1421,7 +1424,8 @@ func TestIngestRejectsRecordOfOtherType(t *testing.T) {
 }
 
 // A failed batch returns no offset and an error, which is not the same as an
-// empty batch. A negative offset is rejected at once, by both wait forms.
+// empty batch. A negative offset, such as an empty batch's -1, has nothing to
+// wait for: both wait forms return nil at once.
 func TestBatchResultAndNegativeWait(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "stream-batch-result"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
@@ -1449,19 +1453,116 @@ func TestBatchResultAndNegativeWait(t *testing.T) {
 		{"WaitForOffset", stream.WaitForOffset},
 		{"WaitForOffsetContext", func(o int64) error { return stream.WaitForOffsetContext(ctx, o) }},
 	}
-	const wantNegative = "zerobus: WaitForOffset: offset -1 is negative; offsets start at 0"
 	for _, w := range waits {
-		err := w.wait(-1)
-		if err == nil || err.Error() != wantNegative {
-			t.Fatalf("%s(-1) error = %v, want %q", w.name, err, wantNegative)
+		if err := w.wait(-1); err != nil {
+			t.Fatalf("%s(-1) = %v, want nil", w.name, err)
 		}
-		if zerobus.Retryable(err) {
-			t.Errorf("%s(-1) is retryable, want non-retryable", w.name)
-		}
-		var sdkErr *zerobus.Error
-		if !errors.As(err, &sdkErr) || sdkErr.Retryable() {
-			t.Errorf("%s(-1) = %T, want non-retryable *zerobus.Error", w.name, err)
-		}
+	}
+}
+
+// stallingCloser closes the wrapped connection, then holds Close until release
+// closes. A non-nil result replaces the close result.
+type stallingCloser struct {
+	io.Closer
+	closing chan struct{}
+	release chan struct{}
+	result  error
+	calls   atomic.Int32
+}
+
+func (c *stallingCloser) Close() error {
+	c.calls.Add(1)
+	err := c.Closer.Close()
+	close(c.closing)
+	<-c.release
+	if c.result != nil {
+		return c.result
+	}
+	return err
+}
+
+// A CloseContext during another close returns at its ctx while the first close
+// still closes the dedicated connection, and stays registered with the SDK
+// until that close ends. With a live ctx, it returns the first close result.
+// The connection closes once.
+func TestCloseContextDuringConnectionClose(t *testing.T) {
+	errConnClose := errors.New("connection close failed")
+	tests := []struct {
+		name       string
+		ctxEnds    bool
+		closeErr   error
+		wantSecond error
+	}{
+		{name: "ctx ends first", ctxEnds: true, wantSecond: context.DeadlineExceeded},
+		{name: "live ctx gets the close result", closeErr: errConnClose, wantSecond: errConnClose},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := dialEcho(t, &echoServer{streamID: "stream-conn-close"})
+			sdk, err := zerobus.NewWithDial(func() (*transport.Conn, error) { return conn, nil },
+				"https://ws.zerobus.databricks.com", "https://ws.databricks.com",
+				zerobus.WithConnectionPerStream(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sdk.Close() })
+			st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+				zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+				zerobus.WithJSON())
+			if err != nil {
+				t.Fatalf("CreateStreamWithProvider: %v", err)
+			}
+			closer := &stallingCloser{closing: make(chan struct{}), release: make(chan struct{}), result: tc.closeErr}
+			zerobus.WrapStreamConn(st, func(c io.Closer) io.Closer { closer.Closer = c; return closer })
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(closer.release) }) }
+			defer release()
+
+			first := make(chan error, 1)
+			go func() { first <- st.Close() }()
+			select {
+			case <-closer.closing:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first close did not reach the connection close")
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.ctxEnds {
+				ctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
+				defer cancel()
+			}
+			second := make(chan error, 1)
+			go func() { second <- st.CloseContext(ctx) }()
+			if tc.ctxEnds {
+				select {
+				case err := <-second:
+					if !errors.Is(err, tc.wantSecond) {
+						t.Fatalf("second close = %v, want %v", err, tc.wantSecond)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("second close did not return at its ctx")
+				}
+				if n := sdk.OpenStreamCount(); n != 1 {
+					t.Fatalf("open streams after the timed-out close = %d, want 1", n)
+				}
+			}
+			release()
+			if err := <-first; !errors.Is(err, tc.closeErr) {
+				t.Fatalf("first close = %v, want %v", err, tc.closeErr)
+			}
+			if !tc.ctxEnds {
+				if err := <-second; !errors.Is(err, tc.wantSecond) {
+					t.Fatalf("second close = %v, want %v", err, tc.wantSecond)
+				}
+			}
+			if n := closer.calls.Load(); n != 1 {
+				t.Fatalf("connection Close calls = %d, want 1", n)
+			}
+			if n := sdk.OpenStreamCount(); n != 0 {
+				t.Fatalf("open streams after close = %d, want 0", n)
+			}
+		})
 	}
 }
 

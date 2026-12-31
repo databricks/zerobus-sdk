@@ -1,6 +1,7 @@
 package zerobus
 
 import (
+	"io"
 	"time"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
@@ -59,6 +60,12 @@ func NewWithDial(dial func() (*transport.Conn, error), zerobusEndpoint, ucEndpoi
 	sdk.dialConn = dial
 	sdk.dialUnaryConn = dial
 	return sdk, nil
+}
+
+// WrapStreamConn replaces the stream's dedicated connection closer with
+// wrap(current), so a test can hold or fail the connection close.
+func WrapStreamConn(st *Stream, wrap func(io.Closer) io.Closer) {
+	st.streamConn = wrap(st.streamConn)
 }
 
 // OpenStreamCount reports how many streams the SDK still tracks for Close, so

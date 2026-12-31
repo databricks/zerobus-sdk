@@ -371,6 +371,7 @@ func (s *SDK) createStreamConfigured(
 	}
 	if dedicated {
 		st.streamConn = coreConn
+		st.connClosed = make(chan struct{})
 	}
 	if sc.recordType == zerobuspb.RecordType_PROTO {
 		st.jsonConverter, st.jsonConverterErr = dynamicproto.NewFromDescriptorProtoBytes(sc.descriptor)

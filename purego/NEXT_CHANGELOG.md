@@ -46,12 +46,6 @@
   Migration: replace `off, err := stream.IngestRecordsOffset(batch)` with
   `off, ok, err := stream.IngestRecordsOffset(batch)`. Check `err` first, then
   use `off` only when `ok` is true.
-- `WaitForOffset` and `WaitForOffsetContext` return a non-retryable error for a
-  negative offset, at once, with the message
-  `zerobus: WaitForOffset: offset -1 is negative; offsets start at 0`. Before,
-  `WaitForOffset(-1)` returned nil at once, so the offset of an empty batch
-  looked confirmed. Migration: wait on a single-record offset only when its
-  ingest returned `err == nil`; for a batch offset, also require `ok == true`.
 
 ### Deprecations
 
