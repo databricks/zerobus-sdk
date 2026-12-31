@@ -164,11 +164,12 @@ class MockAdminServicer:
         raise NotImplementedError('Method not implemented!')
 
     def InjectStreamError(self, request, context):
-        """Fault injection (one-shot). After the mock acks through `after_offset`, the next ingested
-        record aborts the stream with a transient (retryable=true -> UNAVAILABLE, so a recovering
-        SDK reconnects and resends) or a terminal error. `after_offset` is the WIRE offset on the
-        live connection, which restarts at 0 after a reconnect. Cleared by Reset.
-        `after_offset = -1` aborts on the first record.
+        """Fault injection. Aborts the stream with a transient (retryable=true -> UNAVAILABLE, so a
+        recovering SDK reconnects and resends) or a terminal (retryable=false) error. `persistent` false
+        fires once, true on every attempt. `on_create` false aborts an ingest: after the mock acks
+        through `after_offset`, the next record aborts (`after_offset` is the WIRE offset, which restarts
+        at 0 after a reconnect; -1 aborts on the first record). `on_create` true aborts the CreateStream
+        call instead, gRPC only -- the Flight plane ignores a create arm. Cleared by Reset.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

@@ -96,7 +96,7 @@ async fn checks_live_injection_before_ack_and_counts_failed_sends() {
     let mut p = policy(Arc::clone(&state));
     assert!(p.on_event(StreamEvent::Message(schema.clone()), &tx).await);
     let _ = rx.recv().await.unwrap().unwrap();
-    state.arm_inject(-1, true);
+    state.arm_inject(-1, true, false, false);
     assert!(!p.on_event(StreamEvent::Message(batch.clone()), &tx).await);
     assert_eq!(
         rx.recv().await.unwrap().unwrap_err().code(),

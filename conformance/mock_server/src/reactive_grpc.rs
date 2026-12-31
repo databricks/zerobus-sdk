@@ -68,6 +68,17 @@ impl ResponsePolicy for ReactivePolicy {
                     return false;
                 }
                 self.state.inc_call();
+                // A create-targeted inject aborts the open before the stream id is issued.
+                if let Some(retryable) = self.state.take_inject_create() {
+                    let status = if retryable {
+                        Status::unavailable("injected transient create error")
+                    } else {
+                        Status::invalid_argument("injected non-retryable create error")
+                    };
+                    warn!("injecting create abort (retryable={retryable})");
+                    let _ = tx.send(Err(status)).await;
+                    return false;
+                }
                 let id = self.state.next_stream_id();
                 info!("EphemeralStream created stream {id}");
                 self.stream_open = true;

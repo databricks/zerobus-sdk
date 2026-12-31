@@ -60,11 +60,14 @@ pub struct MockState {
     /// only; never decodes. Ephemeral reconnects resend with reset wire offsets, so captures
     /// are appended rather than overwritten — mirrors rust/tests' `ingest_record_requests`.
     records: Mutex<Vec<(i64, Vec<u8>)>>,
-    /// One-shot stream-abort injection, armed via `MockAdmin.InjectStreamError`.
+    /// Stream-abort injection, armed via `MockAdmin.InjectStreamError`. Fires once, or on every
+    /// attempt when persistent; on an ingest, or on CreateStream when on_create (gRPC only).
     inject_armed: AtomicBool,
     inject_fired: AtomicBool,
     inject_after_offset: AtomicI64,
     inject_retryable: AtomicBool,
+    inject_persistent: AtomicBool,
+    inject_on_create: AtomicBool,
     /// Set by `request_shutdown`; waiters are woken through `shutdown`.
     shutting_down: AtomicBool,
     shutdown: Notify,
@@ -93,6 +96,8 @@ impl MockState {
             inject_fired: AtomicBool::new(false),
             inject_after_offset: AtomicI64::new(-1),
             inject_retryable: AtomicBool::new(true),
+            inject_persistent: AtomicBool::new(false),
+            inject_on_create: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             shutdown: Notify::new(),
         }
@@ -138,32 +143,59 @@ impl MockState {
 
     // ----- fault injection -------------------------------------------------
 
-    /// Arms a one-shot stream abort: after acking through `after_offset`, the next
-    /// ingested record aborts the stream (retryable UNAVAILABLE if `retryable`, else a
-    /// terminal error). `after_offset = -1` aborts on the first record. Fires once until
-    /// re-armed or [`reset`](Self::reset).
-    pub fn arm_inject(&self, after_offset: i64, retryable: bool) {
+    /// Arms a stream abort. `on_create` false (the default) aborts an ingest: after acking through
+    /// `after_offset`, a record aborts the stream (`after_offset = -1` aborts on the first record).
+    /// `on_create` true aborts the CreateStream call instead. Retryable sends UNAVAILABLE, else a
+    /// terminal error. `persistent` false fires once (until re-armed or [`reset`](Self::reset)); true
+    /// fires on every attempt.
+    pub fn arm_inject(
+        &self,
+        after_offset: i64,
+        retryable: bool,
+        persistent: bool,
+        on_create: bool,
+    ) {
         self.inject_after_offset
             .store(after_offset, Ordering::SeqCst);
         self.inject_retryable.store(retryable, Ordering::SeqCst);
+        self.inject_persistent.store(persistent, Ordering::SeqCst);
+        self.inject_on_create.store(on_create, Ordering::SeqCst);
         self.inject_fired.store(false, Ordering::SeqCst);
         self.inject_armed.store(true, Ordering::SeqCst);
     }
 
-    /// If armed and `offset` is the first past `after_offset`, fires once and returns
-    /// `Some(retryable)` so the caller aborts the stream; otherwise `None`.
+    /// If an ingest abort is armed and `offset` is past `after_offset`, fires and returns
+    /// `Some(retryable)`; otherwise `None`. A create-targeted arm never fires here.
     pub(crate) fn take_inject(&self, offset: i64) -> Option<bool> {
-        if !self.inject_armed.load(Ordering::SeqCst) {
+        if !self.inject_armed.load(Ordering::SeqCst) || self.inject_on_create.load(Ordering::SeqCst)
+        {
             return None;
         }
         if offset <= self.inject_after_offset.load(Ordering::SeqCst) {
             return None;
         }
-        // One-shot: only the first record past the threshold fires.
-        if self
-            .inject_fired
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
+        self.take_fire()
+    }
+
+    /// If a create abort is armed, fires and returns `Some(retryable)` so the CreateStream call
+    /// fails; otherwise `None`.
+    pub(crate) fn take_inject_create(&self) -> Option<bool> {
+        if !self.inject_armed.load(Ordering::SeqCst)
+            || !self.inject_on_create.load(Ordering::SeqCst)
+        {
+            return None;
+        }
+        self.take_fire()
+    }
+
+    /// One-shot gate: fires once (then disarms until re-armed) unless persistent, which fires every
+    /// time. Shared by the ingest and create inject paths.
+    fn take_fire(&self) -> Option<bool> {
+        if !self.inject_persistent.load(Ordering::SeqCst)
+            && self
+                .inject_fired
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
         {
             return None;
         }

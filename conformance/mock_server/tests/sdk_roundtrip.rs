@@ -52,7 +52,7 @@ async fn large_json_record_flushes() {
 async fn non_retryable_injected_error_fails_flush() {
     let server = start_server("127.0.0.1:0".parse().unwrap()).await.unwrap();
     // Ack offset 0, then abort terminally on offset 1.
-    server.state().arm_inject(0, false);
+    server.state().arm_inject(0, false, false, false);
     let sdk = sdk_for(server.url()).await;
     let stream = sdk
         .stream_builder()
@@ -87,7 +87,7 @@ async fn non_retryable_injected_error_fails_flush() {
 async fn retryable_injected_error_recovers() {
     let server = start_server("127.0.0.1:0".parse().unwrap()).await.unwrap();
     // Ack offset 0, then a transient abort on offset 1; the SDK should reconnect.
-    server.state().arm_inject(0, true);
+    server.state().arm_inject(0, true, false, false);
     let sdk = sdk_for(server.url()).await;
     let stream = sdk
         .stream_builder()

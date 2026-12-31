@@ -236,6 +236,18 @@ def test_captured_record_bytes_rejected_for_arrow():
     assert any("gRPC-only" in p for p in validate(_make(bad)))
 
 
+def test_on_create_inject_rejected_for_arrow():
+    def bad(s):
+        s.mock.inject_stream_error(retryable=False, on_create=True)
+        st = s.sdk.create_stream(schema="simple_record")
+        s.expect_sdk_error(st, retryable=False)
+
+    # Ungated: admits arrow_flight, where a create arm is ignored and the open never fails.
+    assert any("on_create=True) is gRPC-only" in p for p in validate(_make(bad)))
+    # Gated to grpc: no complaint.
+    assert validate(_make(bad, applies=gate(transports=["grpc"]))) == []
+
+
 def test_captured_record_json_rejected_without_json_gate():
     def bad(s):
         st = s.sdk.create_stream(schema="simple_record", json_as_object=True)

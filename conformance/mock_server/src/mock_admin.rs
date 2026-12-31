@@ -103,10 +103,15 @@ impl MockAdminRpc for MockAdmin {
     ) -> Result<Response<Empty>, Status> {
         let req = request.into_inner();
         info!(
-            "MockAdmin.InjectStreamError after_offset={} retryable={}",
-            req.after_offset, req.retryable
+            "MockAdmin.InjectStreamError after_offset={} retryable={} persistent={} on_create={}",
+            req.after_offset, req.retryable, req.persistent, req.on_create
         );
-        self.state.arm_inject(req.after_offset, req.retryable);
+        self.state.arm_inject(
+            req.after_offset,
+            req.retryable,
+            req.persistent,
+            req.on_create,
+        );
         Ok(Response::new(Empty {}))
     }
 
