@@ -5,6 +5,7 @@ package arrowproto
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -254,6 +255,212 @@ func TestDictionaryInvalidIndexIsRejected(t *testing.T) {
 	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
 	_, err = p.EncodeIPC(serializeRecords(t, schema, batch))
 	assertInvalidIPCContains(t, err, "arrow protocol: IPC RecordBatch is invalid:", "out of bounds index")
+}
+
+// typedColumn reports data as its own, whatever the array it wraps holds.
+type typedColumn struct {
+	arrow.Array
+	data arrow.ArrayData
+}
+
+func (c typedColumn) DataType() arrow.DataType { return c.data.DataType() }
+func (c typedColumn) Data() arrow.ArrayData    { return c.data }
+
+// columnBatch is a RecordBatch that keeps its schema but reports other columns.
+type columnBatch struct {
+	arrow.RecordBatch
+	cols []arrow.Array
+}
+
+func (b columnBatch) Columns() []arrow.Array   { return b.cols }
+func (b columnBatch) Column(i int) arrow.Array { return b.cols[i] }
+func (b columnBatch) NumCols() int64           { return int64(len(b.cols)) }
+
+// A custom RecordBatch can report a dictionary column whose index type is not
+// an integer; it is rejected, not read as fixed-width indices.
+func TestDictionaryNonIntegerIndexTypeIsRejected(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	values.Append("valid")
+	dictionary := buildTestArray(values)
+	indices := array.NewInt8Builder(mem)
+	indices.Append(0)
+	indexArray := buildTestArray(indices)
+	_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, dictionary, indexArray, true)
+	defer batch.Release()
+	strings := array.NewStringBuilder(mem)
+	strings.Append("0")
+	stringIndices := buildTestArray(strings)
+	defer stringIndices.Release()
+	data := array.NewDataWithDictionary(
+		&arrow.DictionaryType{IndexType: arrow.BinaryTypes.String, ValueType: arrow.BinaryTypes.String},
+		1, stringIndices.Data().Buffers(), 0, 0, batch.Column(0).Data().Dictionary().(*array.Data))
+	defer data.Release()
+	custom := columnBatch{RecordBatch: batch, cols: []arrow.Array{typedColumn{batch.Column(0), data}}}
+	// The core asks for the estimate before it encodes.
+	_, err := p.EstimateRecordBatchRetainedSize(custom)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "is not an integer type")
+	_, err = p.EncodeRecordBatch(custom)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "is not an integer type")
+}
+
+func TestDictionarySignedIndexBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		typ          arrow.DataType
+		count, index int
+		valid        bool
+	}{
+		{"int8 boundary", arrow.PrimitiveTypes.Int8, 128, 127, true},
+		{"int8 out of bounds", arrow.PrimitiveTypes.Int8, 127, 127, false},
+		{"int8 negative", arrow.PrimitiveTypes.Int8, 128, -128, false},
+		{"int16 boundary", arrow.PrimitiveTypes.Int16, 32768, 32767, true},
+		{"int16 out of bounds", arrow.PrimitiveTypes.Int16, 32767, 32767, false},
+		{"int16 negative", arrow.PrimitiveTypes.Int16, 32768, -1, false},
+		// Raw 128 and 32768 are below the dictionary length; only the sign
+		// makes them invalid.
+		{"int8 negative in range", arrow.PrimitiveTypes.Int8, 200, -128, false},
+		{"int16 negative in range", arrow.PrimitiveTypes.Int16, 40000, -32768, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			values := array.NewStringBuilder(mem)
+			for range tc.count {
+				values.Append("v")
+			}
+			var indices arrow.Array
+			if tc.typ.ID() == arrow.INT8 {
+				b := array.NewInt8Builder(mem)
+				b.Append(int8(tc.index))
+				indices = buildTestArray(b)
+			} else {
+				b := array.NewInt16Builder(mem)
+				b.Append(int16(tc.index))
+				indices = buildTestArray(b)
+			}
+			schema, batch, p := newDictionaryRecord(t, mem, tc.typ, buildTestArray(values), indices, false)
+			defer batch.Release()
+			input := serializeRecords(t, schema, batch)
+			for _, method := range []string{"typed", "ipc"} {
+				t.Run(method, func(t *testing.T) {
+					var err error
+					if method == "typed" {
+						_, err = p.EncodeRecordBatch(batch)
+					} else {
+						_, err = p.EncodeIPC(input)
+					}
+					if tc.valid {
+						requireNoError(t, err)
+					} else {
+						assertInvalidIPCContains(t, err, "arrow protocol: ", "out of bounds index")
+					}
+				})
+			}
+		})
+	}
+}
+
+// take never reads the index under a null slot, so any raw value there is
+// accepted, for unsigned and small signed dictionaries alike.
+func TestDictionaryIndexUnderNullSlotIsNotRead(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  arrow.DataType
+		raw  byte
+	}{
+		{"uint8 255", arrow.PrimitiveTypes.Uint8, 255},
+		{"int8 -1", arrow.PrimitiveTypes.Int8, 0xff},
+		{"int8 127", arrow.PrimitiveTypes.Int8, 127},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			values := array.NewStringBuilder(mem)
+			values.Append("v")
+			indexData := array.NewData(tc.typ, 2, []*memory.Buffer{
+				memory.NewBufferBytes([]byte{0b01}), memory.NewBufferBytes([]byte{0, tc.raw}),
+			}, nil, 1, 0)
+			indices := array.MakeFromData(indexData)
+			indexData.Release()
+			schema, batch, p := newDictionaryRecord(t, mem, tc.typ, buildTestArray(values), indices, true)
+			defer batch.Release()
+			input := serializeRecords(t, schema, batch)
+			if _, err := p.EncodeRecordBatch(batch); err != nil {
+				t.Errorf("typed: %v", err)
+			}
+			if _, err := p.EncodeIPC(input); err != nil {
+				t.Errorf("ipc: %v", err)
+			}
+		})
+	}
+}
+
+// With a null count of 0, arrow-go's take reads every index, so a zeroed
+// validity bitmap must not hide an out-of-range index.
+func TestDictionaryIndexIgnoresBitmapWithoutNulls(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	for range 200 {
+		values.Append("v")
+	}
+	indexData := array.NewData(arrow.PrimitiveTypes.Int8, 1, []*memory.Buffer{
+		memory.NewBufferBytes([]byte{0}), memory.NewBufferBytes([]byte{0xff}),
+	}, nil, 0, 0)
+	indices := array.MakeFromData(indexData)
+	indexData.Release()
+	_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, buildTestArray(values), indices, false)
+	defer batch.Release()
+	_, err := p.EstimateRecordBatchRetainedSize(batch)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
+	_, err = p.EncodeRecordBatch(batch)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
+}
+
+// The fast-path bound of a signed index compares as uint64, so a 64-bit
+// index does not wrap to a negative bound.
+func TestSignedIndexFits(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		bits uint
+		want bool
+	}{
+		{127, 8, true},
+		{128, 8, false},
+		{1<<15 - 1, 16, true},
+		{1 << 15, 16, false},
+		{1<<31 - 1, 32, true},
+		{1 << 31, 32, false},
+		{0, 64, true},
+		{math.MaxInt, 64, true},
+		{-1, 64, false},
+	} {
+		if got := signedIndexFits(tc.n, tc.bits); got != tc.want {
+			t.Errorf("signedIndexFits(%d, %d) = %v, want %v", tc.n, tc.bits, got, tc.want)
+		}
+	}
+}
+
+// A dictionary long enough for the signed-index path still checks its values.
+func TestDictionarySignedIndexPathValidatesValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	values.Append("valid")
+	values.Append("\xff")
+	for range 200 {
+		values.Append("v")
+	}
+	indices := array.NewInt8Builder(mem)
+	indices.Append(0)
+	schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, buildTestArray(values), buildTestArray(indices), false)
+	defer batch.Release()
+	_, err := p.EncodeRecordBatch(batch)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "not valid utf8")
+	_, err = p.EncodeIPC(serializeRecords(t, schema, batch))
+	assertInvalidIPCContains(t, err, "arrow protocol: IPC RecordBatch is invalid:", "not valid utf8")
 }
 
 func TestDictionaryListValuesHydrate(t *testing.T) {
@@ -634,6 +841,84 @@ func TestOwnedBufferSizeUsesExtensionStorageLayout(t *testing.T) {
 	got := arrayDataSize(values.Data(), rowWindow{offset: 0, length: 1}, make(map[*memory.Buffer]struct{}))
 	if got != 10 {
 		t.Fatalf("one-row struct size = %d, want 10 bytes", got)
+	}
+}
+
+// A null row selects no list entry. Entry 0 is empty and entry 1, never
+// selected, is large: the bound and the hydrated size stay small. Map and
+// extension values cannot be hydrated here, so only their bound is checked.
+func TestDictionaryNullListExpansion(t *testing.T) {
+	appendLists := func(b array.ListLikeBuilder) {
+		b.Append(true)
+		b.Append(true)
+		for range 100_000 {
+			if mb, ok := b.(*array.MapBuilder); ok {
+				mb.KeyBuilder().(*array.Int32Builder).Append(1)
+				mb.ItemBuilder().(*array.Int32Builder).Append(1)
+			} else {
+				b.ValueBuilder().(*array.Int32Builder).Append(1)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		hydrate bool
+		build   func(memory.Allocator) arrow.Array
+	}{
+		{"list", true, func(mem memory.Allocator) arrow.Array {
+			b := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
+			appendLists(b)
+			return buildTestArray(b)
+		}},
+		{"large list", true, func(mem memory.Allocator) arrow.Array {
+			b := array.NewLargeListBuilder(mem, arrow.PrimitiveTypes.Int32)
+			appendLists(b)
+			return buildTestArray(b)
+		}},
+		{"map", false, func(mem memory.Allocator) arrow.Array {
+			b := array.NewMapBuilder(mem, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int32, false)
+			appendLists(b)
+			return buildTestArray(b)
+		}},
+		{"extension list", false, func(mem memory.Allocator) arrow.Array {
+			b := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
+			appendLists(b)
+			storage := buildTestArray(b)
+			defer storage.Release()
+			typ := extensions.NewOpaqueType(storage.DataType(), "lists", "test")
+			return array.NewExtensionArrayWithStorage(typ, storage)
+		}},
+	} {
+		for _, allNull := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/all null %v", tc.name, allNull), func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+				idx := array.NewInt8Builder(mem)
+				for range 200 {
+					idx.AppendNull()
+					if !allNull {
+						idx.Append(0)
+					}
+				}
+				if !tc.hydrate {
+					values, indices := tc.build(mem), buildTestArray(idx)
+					defer values.Release()
+					defer indices.Release()
+					column := newDictionaryColumn(arrow.PrimitiveTypes.Int8, values, indices)
+					defer column.Release()
+					if bound := dictionaryTypedExpansion(column.Data()); bound < 0 || bound >= 1<<20 {
+						t.Fatalf("bound = %d, want 0 <= bound < 1 MiB", bound)
+					}
+					return
+				}
+				_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, tc.build(mem), buildTestArray(idx), true)
+				defer batch.Release()
+				estimate, payload := estimateAndEncodeDictionary(t, p, batch, nil)
+				if payload.RetainedSize() > estimate || estimate >= 1<<20 {
+					t.Fatalf("estimate %d, retained %d; want retained <= estimate < 1 MiB", estimate, payload.RetainedSize())
+				}
+			})
+		}
 	}
 }
 

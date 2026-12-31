@@ -163,7 +163,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err := p.validateBatch(batch); err != nil {
 		return nil, err
 	}
-	if err := array.ValidateRecordFull(batch); err != nil {
+	if err := validateRecordFull(batch); err != nil {
 		return nil, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
 	}
 	if p.dictionaryColumns > 0 {
@@ -286,7 +286,7 @@ func (p *Protocol) EstimateRecordBatchRetainedSize(
 	if p.dictionaryColumns > 0 {
 		bound := dictionaryBatchExpansion(batch)
 		if bound < 0 {
-			if err := array.ValidateRecordFull(batch); err != nil {
+			if err := validateRecordFull(batch); err != nil {
 				return 0, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
 			}
 			return 0, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch has an invalid dictionary index"))
@@ -944,7 +944,7 @@ func (p *Protocol) decodeIPCWithValidation(
 		return result, err
 	}
 	if validateRecord {
-		if err := array.ValidateRecordFull(batch); err != nil {
+		if err := validateRecordFull(batch); err != nil {
 			return result, fmt.Errorf("arrow protocol: IPC RecordBatch is invalid: %w", err)
 		}
 	}
