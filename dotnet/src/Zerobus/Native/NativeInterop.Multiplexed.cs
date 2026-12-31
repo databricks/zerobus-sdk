@@ -513,7 +513,7 @@ internal static partial class NativeInterop
         ScheduleMuxAsync<long?, (IntPtr Mux, byte[][] Records), OffsetAsyncCallback>((mux, records), MuxBatchIdCompletion,
             static ((IntPtr Mux, byte[][] Records) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
             {
-                if (call.Records.Length > 0 && call.Records.Length <= StackAllocThresholdBytes / (IntPtr.Size + sizeof(nuint)))
+                if (call.Records.Length > 0 && call.Records.Length <= SmallProtoBatchMaxRecords)
                     return ScheduleProtoRecordsSmall(call.Mux, call.Records, completion, userData, ref result);
                 using var batch = BatchBuffers.Proto(call.Records);
                 return NativeMethods.MultiplexedStreamIngestProtoRecordsAsync(

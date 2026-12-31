@@ -1763,10 +1763,10 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The native create continues after the caller stops waiting. Suppress the flow so
-            // the cleanup does not inherit a mux callback scope and get its Dispose rejected.
-            using var flow = ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow();
-            _ = Task.Run(() => DisposeCanceledMultiplexedCreateAsync(create, inner));
+            // The native create continues after the caller stops waiting. Queue the cleanup with no
+            // context, so it does not inherit a mux callback scope and get its Dispose rejected.
+            ThreadPool.UnsafeQueueUserWorkItem(static s => _ = DisposeCanceledMultiplexedCreateAsync(s.Create, s.Inner),
+                (Create: create, Inner: inner), preferLocal: false);
             throw;
         }
         inner.Initialize(ptr);

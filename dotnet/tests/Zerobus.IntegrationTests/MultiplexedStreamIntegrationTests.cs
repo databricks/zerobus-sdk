@@ -289,7 +289,8 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Assert.That(stream.IngestRecords([]), Is.Null);
         var records = Enumerable.Range(0, NativeInterop.SmallProtoBatchMaxRecords + 1).Select(i => new byte[] { 0x08, (byte)(i % 128) }).ToArray();
         Assert.That(stream.IngestRecords(records), Is.Not.Null);
-        var expected = new byte[][] { [0x08, 0x01], [0x08, 0x02], [] }.Concat(records).ToArray();
+        Assert.That(await stream.IngestRecordsAsync(records), Is.Not.Null);
+        var expected = new byte[][] { [0x08, 0x01], [0x08, 0x02], [] }.Concat(records).Concat(records).ToArray();
         Assert.That(stream.GetUnackedRecords().Select(x => x.ToArray()), Is.EqualTo(expected));
         Assert.That(stream.GetUnackedRecords().Select(x => x.ToArray()), Is.EqualTo(expected));
         Assert.That(() => stream.Dispose(), Throws.Nothing);

@@ -30,11 +30,11 @@ using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
             await DrainAsync();
     }
     await DrainAsync();
-    await stream.FlushAsync();
-    stream.Close();
-    // A failed ingest may not be queued. Check GetUnackedRecordsAsync before you resend it.
+    // A failed ingest queued nothing, so it is not in GetUnackedRecordsAsync(); resend it on a new stream.
     foreach (var record in failed)
         Console.WriteLine($"Ingest failed: {record}");
+    await stream.FlushAsync();
+    stream.Close();
 
     async Task DrainAsync()
     {
