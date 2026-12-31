@@ -26,7 +26,7 @@ const (
 
 	// ipcMetadataV5 is the first metadata version without union and
 	// run-end validity bitmaps.
-	ipcMetadataV5 = uint16(4)
+	ipcMetadataV5 = int16(4)
 
 	// idSlot is the id field of DictionaryBatch and DictionaryEncoding.
 	idSlot                    = uint64(4)
@@ -137,7 +137,7 @@ func (d ipcDemand) required(legacy bool) int64 {
 }
 
 // ipcShape is what the protocol schema requires of a stream: its schema
-// summary, the walk budget for a stream schema, the demand of its columns, and
+// summary, the least walk budget for a stream schema, the demand of its columns, and
 // the demand of each dictionary-encoded field's value type in schema walk order.
 type ipcShape struct {
 	schema       ipcSchemaSummary
@@ -270,7 +270,12 @@ func preflightIPCExpansion(data []byte, shape ipcShape) (expansion ipcExpansion,
 			if headerErr != nil {
 				return ipcExpansion{}, headerErr
 			}
-			summary, schemaErr := summarizeIPCSchema(header, shape.schemaWork)
+			// The walk stops at its budget, so a budget of one unit per 4
+			// input bytes keeps the work linear in the input. It admits wire
+			// metadata that arrow-go drops, such as on a map's entries field,
+			// beyond the protocol schema's work.
+			budget := max(shape.schemaWork, int64(len(header.Bytes))/4)
+			summary, schemaErr := summarizeIPCSchema(header, budget)
 			if schemaErr != nil {
 				return ipcExpansion{}, schemaErr
 			}
@@ -545,33 +550,12 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 		}
 	}
 
-	buffersPosition, hasBuffers, err := ipcTableField(
-		recordBatch,
-		recordBatchBuffersSlot,
-		4,
-	)
+	buffersStart, buffersLength, hasBuffers, err := ipcVectorField(recordBatch, recordBatchBuffersSlot, 16)
 	if err != nil {
 		return ipcExpansion{}, err
 	}
 	if !hasBuffers {
 		return ipcExpansion{}, nil
-	}
-	metadataLength := uint64(len(recordBatch.Bytes))
-	if buffersPosition > metadataLength || metadataLength-buffersPosition < 4 {
-		return ipcExpansion{}, fmt.Errorf("arrow protocol: invalid IPC buffer vector position")
-	}
-	vectorPosition := buffersPosition + uint64(binary.LittleEndian.Uint32(
-		recordBatch.Bytes[buffersPosition:buffersPosition+4],
-	))
-	if vectorPosition > metadataLength || metadataLength-vectorPosition < 4 {
-		return ipcExpansion{}, fmt.Errorf("arrow protocol: invalid IPC buffer vector bounds")
-	}
-	buffersLength := uint64(binary.LittleEndian.Uint32(
-		recordBatch.Bytes[vectorPosition : vectorPosition+4],
-	))
-	buffersStart := vectorPosition + 4
-	if buffersLength > (metadataLength-buffersStart)/16 {
-		return ipcExpansion{}, fmt.Errorf("arrow protocol: invalid IPC buffer vector bounds")
 	}
 
 	// compressedCharge sums the decoded sizes of compressed buffers.
@@ -703,9 +687,9 @@ func ipcStringBytes(table flatbuffers.Table, slot uint64) (int64, error) {
 	return int64(length), nil
 }
 
-// ipcKeyValueBytes sums the key and value bytes of the KeyValue vector at slot
-// and returns its entry count. A vector of more than limit entries is rejected
-// before its entries are read.
+// ipcKeyValueBytes sums the key and value bytes of the KeyValue vector at slot,
+// plus metadataEntryOverheadBytes per entry, and returns its entry count. A
+// vector of more than limit entries is rejected before its entries are read.
 func ipcKeyValueBytes(table flatbuffers.Table, slot uint64, limit int64) (total, entries int64, err error) {
 	start, count, _, err := ipcVectorField(table, slot, 4)
 	if err != nil {
@@ -727,6 +711,11 @@ func ipcKeyValueBytes(table flatbuffers.Table, slot uint64, limit int64) (total,
 			if total, err = addInt64Saturating(total, size); err != nil {
 				return 0, 0, err
 			}
+		}
+		// arrow-go also builds the key and value strings and their slice
+		// entries for every entry, also for an entry that aliases another.
+		if total, err = addInt64Saturating(total, metadataEntryOverheadBytes); err != nil {
+			return 0, 0, err
 		}
 	}
 	return total, int64(count), nil
@@ -851,7 +840,8 @@ func ipcID(table flatbuffers.Table) (int64, error) {
 }
 
 // ipcLegacyMetadata reports whether a message predates metadata V5. An absent
-// version reads as V1.
+// version reads as V1. The version is signed, as arrow-go reads it, so a
+// negative version predates V5 too.
 func ipcLegacyMetadata(message flatbuffers.Table) (bool, error) {
 	position, present, err := ipcTableField(message, messageVersionSlot, 2)
 	if err != nil {
@@ -860,7 +850,7 @@ func ipcLegacyMetadata(message flatbuffers.Table) (bool, error) {
 	if !present {
 		return true, nil
 	}
-	version := binary.LittleEndian.Uint16(message.Bytes[position : position+2])
+	version := int16(binary.LittleEndian.Uint16(message.Bytes[position : position+2]))
 	return version < ipcMetadataV5, nil
 }
 

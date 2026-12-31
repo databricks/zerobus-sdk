@@ -990,6 +990,15 @@ func TestIPCBufferDemandRejectsInconsistentBatch(t *testing.T) {
 			binary.LittleEndian.PutUint64(batch.Bytes[start:start+8], uint64(count))
 		}
 	}
+	setVersion := func(version int16) func(*testing.T, flatbuffers.Table, flatbuffers.Table) {
+		return func(t *testing.T, message, _ flatbuffers.Table) {
+			position, present, err := ipcTableField(message, messageVersionSlot, 2)
+			if err != nil || !present {
+				t.Fatalf("message version: present=%t err=%v", present, err)
+			}
+			binary.LittleEndian.PutUint16(message.Bytes[position:position+2], uint16(version))
+		}
+	}
 	for _, test := range []struct {
 		name  string
 		dt    arrow.DataType
@@ -1009,13 +1018,9 @@ func TestIPCBufferDemandRejectsInconsistentBatch(t *testing.T) {
 		{"variadic total past buffers", arrow.BinaryTypes.StringView, setVariadic(1),
 			"declares 2 buffer entries, schema needs 3"},
 		// Before metadata V5 a union has a validity slot, so a V5 vector is short.
-		{"pre-V5 union", union, func(t *testing.T, message, _ flatbuffers.Table) {
-			position, present, err := ipcTableField(message, messageVersionSlot, 2)
-			if err != nil || !present {
-				t.Fatalf("message version: present=%t err=%v", present, err)
-			}
-			binary.LittleEndian.PutUint16(message.Bytes[position:position+2], ipcMetadataV5-1)
-		}, "declares 3 buffer entries, schema needs 4"},
+		{"pre-V5 union", union, setVersion(int16(ipcMetadataV5) - 1), "declares 3 buffer entries, schema needs 4"},
+		// arrow-go reads the version signed, so -1 predates V5 too.
+		{"version -1 union", union, setVersion(-1), "declares 3 buffer entries, schema needs 4"},
 		// arrow-go loads dictionaries with pre-V5 rules and cannot read this one.
 		{"union dictionary", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: union}, nil,
 			"declares 3 buffer entries, schema needs 4"},
@@ -1052,8 +1057,8 @@ func TestIPCMetadataAliasesAreCharged(t *testing.T) {
 		Name: "c", Type: arrow.PrimitiveTypes.Int32, Nullable: true, Metadata: longKey,
 	}))
 	plain := idSchema(nil)
+	// The "schema" case's subtest releases ids.
 	ids := idBatch(t, memory.DefaultAllocator, plain, []int32{1})
-	defer ids.Release()
 	for _, test := range []struct {
 		name   string
 		schema *arrow.Schema
@@ -1095,6 +1100,32 @@ func TestIPCMetadataAliasesAreCharged(t *testing.T) {
 				t.Fatalf("aliased metadata raised estimate by %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+// Every metadata entry is charged its key and value bytes plus
+// metadataEntryOverheadBytes, as the typed path charges it, also when entries
+// alias one another: arrow-go builds strings and a slice entry for each one.
+func TestIPCMetadataChargesEachEntry(t *testing.T) {
+	metadata := arrow.NewMetadata([]string{"a", "b", "c"}, []string{"x", "y", "z"})
+	schema := idSchema(&metadata)
+	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1})
+	defer record.Release()
+	table, _ := ipcTestSchemaFields(t, serializeRecords(t, schema, record))
+	want := 3 * (2 + metadataEntryOverheadBytes)
+	for _, aliased := range []bool{false, true} {
+		if aliased {
+			start, _ := ipcTestVector(t, table, schemaCustomMetadataSlot)
+			first := start + uint64(binary.LittleEndian.Uint32(table.Bytes[start:start+4]))
+			for index := uint64(1); index < 3; index++ {
+				ipcTestPointAt(table, start+index*4, first)
+			}
+		}
+		total, entries, err := ipcKeyValueBytes(table, schemaCustomMetadataSlot, math.MaxInt64)
+		if err != nil || total != want || entries != 3 {
+			t.Fatalf("aliased=%t: ipcKeyValueBytes = (%d, %d, %v), want (%d, 3, nil)",
+				aliased, total, entries, err, want)
+		}
 	}
 }
 
@@ -1164,11 +1195,15 @@ func TestIPCSchemaRejectsInconsistentFields(t *testing.T) {
 		}
 		return arrow.NewMetadata(keys, values)
 	}
-	metadataFields := arrow.NewSchema([]arrow.Field{
-		{Name: "a", Type: int32s, Nullable: true, Metadata: entries(8)},
-		{Name: "b", Type: int32s, Nullable: true, Metadata: entries(1)},
-		{Name: "c", Type: int32s, Nullable: true, Metadata: entries(1)},
-	}, nil)
+	// The first field has 100 metadata entries, the 99 others one each. When
+	// all share the first one's vector, the walk reads 10,000 entries, more
+	// than one per 4 input bytes.
+	sharedFields := make([]arrow.Field, 100)
+	for index := range sharedFields {
+		sharedFields[index] = arrow.Field{Name: fmt.Sprint("f", index), Type: int32s, Nullable: true, Metadata: entries(1)}
+	}
+	sharedFields[0].Metadata = entries(100)
+	metadataFields := arrow.NewSchema(sharedFields, nil)
 	for _, test := range []struct {
 		name           string
 		protocol, wire *arrow.Schema
@@ -1382,27 +1417,92 @@ func TestNonNullableFieldRejectsNulls(t *testing.T) {
 	assertInvalidIPC(t, err, want)
 }
 
-// A non-nullable Null-type field, top level or nested, is accepted: it has no
-// validity buffer, and arrow-rs, which the Rust SDK uses, accepts it.
-func TestNonNullableNullTypeFieldIsAccepted(t *testing.T) {
+// A Null-type field counts nulls as arrow-rs counts them. A top-level column
+// has none, also under an extension type or as dictionary values. Under a
+// struct, it is null in every slot, so a valid struct slot over a non-nullable
+// Null child is rejected. Each case also checks that the IPC reader's Null
+// arrays get their buffer slot.
+func TestNonNullableNullTypeField(t *testing.T) {
 	nullField := arrow.Field{Name: "n", Type: arrow.Null}
 	structType := arrow.StructOf(nullField)
-	schema := arrow.NewSchema([]arrow.Field{nullField, {Name: "s", Type: structType}}, nil)
-	top := array.NewNull(2)
-	defer top.Release()
-	builder := array.NewStructBuilder(memory.DefaultAllocator, structType)
-	defer builder.Release()
-	builder.AppendValues([]bool{true, true})
-	builder.FieldBuilder(0).(*array.NullBuilder).AppendEmptyValues(2)
-	nested := builder.NewArray()
-	defer nested.Release()
-	record := array.NewRecordBatch(schema, []arrow.Array{top, nested}, 2)
-	defer record.Release()
-	protocol := newProtocol(t, schema, Options{})
-	if _, err := protocol.EncodeRecordBatch(record); err != nil {
-		t.Fatalf("EncodeRecordBatch: %v", err)
+	nullStruct := func(valid ...bool) func() arrow.Array {
+		return func() arrow.Array {
+			builder := array.NewStructBuilder(memory.DefaultAllocator, structType)
+			defer builder.Release()
+			builder.AppendValues(valid)
+			builder.FieldBuilder(0).(*array.NullBuilder).AppendEmptyValues(len(valid))
+			return builder.NewArray()
+		}
 	}
-	encodeIPC(t, protocol, serializeRecords(t, schema, record))
+	nullDictionary := func() arrow.Array {
+		indices := array.NewInt8Builder(memory.DefaultAllocator)
+		defer indices.Release()
+		indices.AppendValues([]int8{0, 0}, nil)
+		index := indices.NewArray()
+		defer index.Release()
+		values := array.NewNull(1)
+		defer values.Release()
+		return array.NewDictionaryArray(
+			&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.Null}, index, values)
+	}
+	nullExtension := func() arrow.Array {
+		storage := array.NewNull(2)
+		defer storage.Release()
+		return array.NewExtensionArrayWithStorage(registerNullExtension(t), storage)
+	}
+	for _, tc := range []struct {
+		name     string
+		column   func() arrow.Array
+		nullable bool
+		want     string
+	}{
+		{name: "top-level column", column: func() arrow.Array { return array.NewNull(2) }},
+		{name: "struct child under valid slots", column: nullStruct(true, true), nullable: true,
+			want: `arrow protocol: column 0 ("v") field "v.n" is non-nullable but has a null`},
+		{name: "struct child under null slots", column: nullStruct(false, false), nullable: true},
+		{name: "dictionary values", column: nullDictionary},
+		{name: "extension storage", column: nullExtension},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			column := tc.column()
+			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: tc.nullable}}, nil)
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(column.Len()))
+			defer record.Release()
+			protocol := newProtocol(t, schema, Options{})
+			_, typedErr := protocol.EncodeRecordBatch(record)
+			_, ipcErr := protocol.EncodeIPC(serializeRecords(t, schema, record))
+			for _, err := range []error{typedErr, ipcErr} {
+				if tc.want == "" && err != nil {
+					t.Fatal(err)
+				} else if tc.want != "" {
+					assertInvalidIPC(t, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// nullExtensionType is a registered extension type over arrow.Null.
+type nullExtensionType struct{ arrow.ExtensionBase }
+
+func (*nullExtensionType) ExtensionName() string { return "zerobus.test.null" }
+func (*nullExtensionType) Serialize() string     { return "" }
+func (*nullExtensionType) Deserialize(arrow.DataType, string) (arrow.ExtensionType, error) {
+	return &nullExtensionType{arrow.ExtensionBase{Storage: arrow.Null}}, nil
+}
+func (e *nullExtensionType) ExtensionEquals(other arrow.ExtensionType) bool {
+	return other.ExtensionName() == e.ExtensionName()
+}
+func (*nullExtensionType) ArrayType() reflect.Type { return reflect.TypeOf(testExtensionArray{}) }
+
+func registerNullExtension(t *testing.T) *nullExtensionType {
+	t.Helper()
+	extension := &nullExtensionType{arrow.ExtensionBase{Storage: arrow.Null}}
+	if err := arrow.RegisterExtensionType(extension); err != nil && arrow.GetExtensionType(extension.ExtensionName()) == nil {
+		t.Fatalf("register extension: %v", err)
+	}
+	return extension
 }
 
 // A nested non-nullable field is checked as arrow-rs checks it. A struct or
@@ -1481,6 +1581,14 @@ func TestNonNullableNestedFieldRejectsNulls(t *testing.T) {
 		{name: "map with a null non-nullable value", column: mapWithNullValue,
 			want: `arrow protocol: column 0 ("v") field "v.entries.value" is non-nullable but has a null`},
 		{name: "overlapping list views with a null", column: overlappingListViews, want: ""},
+		// arrow-rs checks each level only against its immediate parent, so a
+		// null parent slot does not hide a grandchild null.
+		{name: "struct in struct under a null outer slot", column: nestedStructUnderNullSlot,
+			want: `arrow protocol: column 0 ("v") field "v.s.b" is non-nullable but has a null`},
+		{name: "list in struct under a null struct slot", column: listUnderNullStructSlot,
+			want: `arrow protocol: column 0 ("v") field "v.l.item" is non-nullable but has a null`},
+		{name: "list offsets that fall", column: fallingListOffsets,
+			want: `arrow protocol: column 0 ("v"): field "v" has list offset 1 below the offset 2 before it`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var column arrow.Array
@@ -1514,6 +1622,70 @@ func TestNonNullableNestedFieldRejectsNulls(t *testing.T) {
 			}
 		})
 	}
+}
+
+// nullInt32Data returns one null int32 slot.
+func nullInt32Data() arrow.ArrayData {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.AppendNull()
+	values := builder.NewArray()
+	defer values.Release()
+	values.Data().Retain()
+	return values.Data()
+}
+
+// nullSlotStruct returns one struct slot that is null, over child.
+func nullSlotStruct(field arrow.Field, child arrow.ArrayData) arrow.Array {
+	defer child.Release()
+	data := array.NewData(arrow.StructOf(field), 1,
+		[]*memory.Buffer{memory.NewBufferBytes([]byte{0})}, []arrow.ArrayData{child}, 1, 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// nestedStructUnderNullSlot returns struct<s: struct<b: int32 not null>> with
+// the outer slot null, the inner slot valid and b null. arrow-go builders
+// cannot build it; IPC from other writers can.
+func nestedStructUnderNullSlot() arrow.Array {
+	b := arrow.Field{Name: "b", Type: arrow.PrimitiveTypes.Int32}
+	bData := nullInt32Data()
+	defer bData.Release()
+	inner := array.NewData(arrow.StructOf(b), 1, []*memory.Buffer{nil}, []arrow.ArrayData{bData}, 0, 0)
+	return nullSlotStruct(arrow.Field{Name: "s", Type: inner.DataType(), Nullable: true}, inner)
+}
+
+// listUnderNullStructSlot returns struct<l: list<int32 not null>> with the
+// struct slot null over the list [null].
+func listUnderNullStructSlot() arrow.Array {
+	return nullSlotStruct(arrow.Field{Name: "l", Type: arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32), Nullable: true},
+		listData([]int32{0, 1}, true))
+}
+
+// fallingListOffsets returns list<int32 not null> with offsets 0, 2, 1, 3.
+func fallingListOffsets() arrow.Array {
+	data := listData([]int32{0, 2, 1, 3}, false)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// listData returns list<int32 not null> data with offsets over as many int32
+// values as the last offset; the first value is null when null is set.
+func listData(offsets []int32, null bool) arrow.ArrayData {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	for index := range offsets[len(offsets)-1] {
+		if null && index == 0 {
+			builder.AppendNull()
+		} else {
+			builder.Append(1)
+		}
+	}
+	values := builder.NewArray()
+	defer values.Release()
+	return array.NewData(arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32), len(offsets)-1,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets))},
+		[]arrow.ArrayData{values.Data()}, 0, 0)
 }
 
 // mapWithNullValue returns one map entry {1: null} whose value field is

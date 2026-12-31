@@ -119,7 +119,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		return nil, err
 	}
 	// A stream schema may spell metadata differently from ours, so the walk
-	// gets twice the protocol schema's work.
+	// gets at least twice the protocol schema's work.
 	shape.schemaWork = 2 * shape.schema.work
 	for _, field := range ownedSchema.Fields() {
 		shape.columns = shape.columns.add(newIPCDemand(field.Type))
@@ -324,8 +324,11 @@ func checkColumnRows(batch arrow.RecordBatch) error {
 			))
 		}
 		field := schema.Field(index)
-		path, found := nullInNonNullable(field, column.Data(),
-			[]rowRange{{0, int64(column.Len())}}, field.Name)
+		path, found, err := nullInNonNullable(field, column.Data(), 0, int64(column.Len()),
+			nullMask{}, false, field.Name)
+		if err != nil {
+			return invalidIPC(fmt.Errorf("arrow protocol: column %d (%q): %w", index, field.Name, err))
+		}
 		if !found {
 			continue
 		}
@@ -411,49 +414,57 @@ func nullSlots(data arrow.ArrayData) arrow.ArrayData {
 	return array.NewData(data.DataType(), data.Len(), buffers, children, data.NullN(), data.Offset())
 }
 
-// rowRange is a range [lo, hi) of logical slots of one array node.
-type rowRange struct{ lo, hi int64 }
+// nullMask maps a child slot to the validity bit of its immediate parent:
+// bit slot/div of bitmap. A nil bitmap masks no slot.
+type nullMask struct {
+	bitmap []byte
+	div    int64
+}
+
+func (m nullMask) parentNull(slot int64) bool {
+	if m.bitmap == nil {
+		return false
+	}
+	bit := slot / m.div
+	return bit/8 < int64(len(m.bitmap)) && m.bitmap[bit/8]&(1<<(bit%8)) == 0
+}
 
 // nullInNonNullable reports the path of a non-nullable field that has a null
-// in ranges, the slots of data that the parent reaches. It checks as arrow-rs
-// does. Struct and fixed-size list children are checked only under valid
-// parent slots: arrow-go's StructBuilder.AppendNull also appends child nulls.
-// List, large list and map children are checked in every child slot from the
-// first offset to the last, as the IPC writer sends them, also under a null
-// parent slot. List view, union, dictionary and run-end children are not
-// checked. A Null-type array has no validity buffer, so it has no null here,
-// as in arrow-rs. Invalid lengths or offsets are not checked here.
-func nullInNonNullable(field arrow.Field, data arrow.ArrayData, ranges []rowRange, path string) (string, bool) {
-	if len(ranges) == 0 || !hasNonNullableField(field) {
-		return "", false
+// in slots [lo, hi) of data. It checks as arrow-rs does when it reads the
+// batch: each level only against its immediate parent. A struct child may
+// hold a null under a null struct slot, and a fixed-size list child under a
+// null list slot. A list, large list or map child may not hold a null in any
+// slot from the first offset to the last, as the IPC writer sends them. List
+// view, union, dictionary and run-end children are not checked. A top-level
+// Null-type column has no null, as arrow-rs counts its physical nulls; a
+// nested Null-type array is null in every slot, as arrow-rs counts its
+// logical nulls there. It returns an error for list offsets that do not
+// rise. Other invalid lengths or offsets are not checked here.
+func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, mask nullMask, nested bool, path string) (string, bool, error) {
+	if lo >= hi || !hasNonNullableField(field) {
+		return "", false, nil
 	}
-	for _, r := range ranges {
-		if r.lo < 0 || r.lo > r.hi || r.hi > int64(data.Len()) {
-			return "", false
-		}
+	if lo < 0 || hi > int64(data.Len()) {
+		return "", false, nil
 	}
 	typ := field.Type
 	for typ.ID() == arrow.EXTENSION {
 		typ = typ.(arrow.ExtensionType).StorageType()
 	}
+	offset := int64(data.Offset())
 	var bitmap []byte
 	if data.NullN() != 0 && len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
 		bitmap = data.Buffers()[0].Bytes()
 	}
-	// reach holds the valid slots of ranges: the ones children are checked in.
-	reach := ranges
-	if bitmap != nil {
-		reach = nil
-		for _, r := range ranges {
-			for slot := r.lo; slot < r.hi; slot++ {
-				bit := int64(data.Offset()) + slot
-				if bit/8 < int64(len(bitmap)) && bitmap[bit/8]&(1<<(bit%8)) == 0 {
-					if !field.Nullable {
-						return path, true
-					}
-					continue
-				}
-				reach = appendRowRange(reach, slot, slot+1)
+	allNull := nested && typ.ID() == arrow.NULL
+	if !field.Nullable && (bitmap != nil || allNull) {
+		for slot := lo; slot < hi; slot++ {
+			if mask.parentNull(slot) {
+				continue
+			}
+			bit := offset + slot
+			if allNull || (bit/8 < int64(len(bitmap)) && bitmap[bit/8]&(1<<(bit%8)) == 0) {
+				return path, true, nil
 			}
 		}
 	}
@@ -461,35 +472,34 @@ func nullInNonNullable(field arrow.Field, data arrow.ArrayData, ranges []rowRang
 	switch t := typ.(type) {
 	case *arrow.StructType:
 		if len(children) != t.NumFields() {
-			return "", false
+			return "", false, nil
 		}
 		// Struct children stay parallel to the parent's offset.
-		shifted := make([]rowRange, len(reach))
-		for i, r := range reach {
-			shifted[i] = rowRange{r.lo + int64(data.Offset()), r.hi + int64(data.Offset())}
-		}
+		childMask := nullMask{bitmap: bitmap, div: 1}
 		for i, child := range children {
 			childField := t.Field(i)
-			if found, ok := nullInNonNullable(childField, child, shifted, path+"."+childField.Name); ok {
-				return found, true
+			found, ok, err := nullInNonNullable(childField, child, offset+lo, offset+hi,
+				childMask, true, path+"."+childField.Name)
+			if ok || err != nil {
+				return found, ok, err
 			}
 		}
 	case arrow.ListLikeType:
 		if len(children) != 1 {
-			return "", false
+			return "", false, nil
 		}
-		parentSlots := ranges
-		if typ.ID() == arrow.FIXED_SIZE_LIST {
-			parentSlots = reach
+		childLo, childHi, ok, err := listChildRange(typ, data, lo, hi, path)
+		if !ok || err != nil {
+			return "", false, err
 		}
-		childRanges, ok := listChildRanges(typ, data, parentSlots)
-		if !ok {
-			return "", false
+		var childMask nullMask
+		if fixed, isFixed := typ.(*arrow.FixedSizeListType); isFixed {
+			childMask = nullMask{bitmap: bitmap, div: int64(fixed.Len())}
 		}
 		elem := t.ElemField()
-		return nullInNonNullable(elem, children[0], childRanges, path+"."+elem.Name)
+		return nullInNonNullable(elem, children[0], childLo, childHi, childMask, true, path+"."+elem.Name)
 	}
-	return "", false
+	return "", false, nil
 }
 
 func hasNonNullableField(field arrow.Field) bool {
@@ -516,65 +526,51 @@ func hasNonNullableField(field arrow.Field) bool {
 	return false
 }
 
-// listChildRanges maps list slots to the child slots their offsets select. A
-// fixed-size list maps each slot range by its size; a list, large list or map
-// maps each slot range [lo, hi) to [offsets[lo], offsets[hi]).
-func listChildRanges(typ arrow.DataType, data arrow.ArrayData, slots []rowRange) ([]rowRange, bool) {
+// listChildRange returns the child slots that list slots [lo, hi) select. A
+// fixed-size list maps them by its size; a list, large list or map maps them
+// to [offsets[lo], offsets[hi]) and returns an error when an offset in that
+// range is below the one before it. ok is false when the range cannot be read.
+func listChildRange(typ arrow.DataType, data arrow.ArrayData, lo, hi int64, path string) (childLo, childHi int64, ok bool, err error) {
 	offset := int64(data.Offset())
-	if fixed, ok := typ.(*arrow.FixedSizeListType); ok {
+	if fixed, isFixed := typ.(*arrow.FixedSizeListType); isFixed {
 		size := int64(fixed.Len())
-		var out []rowRange
-		for _, r := range slots {
-			out = appendRowRange(out, (offset+r.lo)*size, (offset+r.hi)*size)
+		if size <= 0 {
+			return 0, 0, false, nil
 		}
-		return out, true
+		return (offset + lo) * size, (offset + hi) * size, true, nil
 	}
 	if typ.ID() == arrow.LIST_VIEW || typ.ID() == arrow.LARGE_LIST_VIEW {
-		return nil, false
+		return 0, 0, false, nil
 	}
 	buffers := data.Buffers()
 	if len(buffers) < 2 || buffers[1] == nil {
-		return nil, false
+		return 0, 0, false, nil
 	}
-	wide := typ.ID() == arrow.LARGE_LIST
 	width := int64(4)
-	if wide {
+	if typ.ID() == arrow.LARGE_LIST {
 		width = 8
 	}
-	read := func(index int64) (int64, bool) {
-		if index < 0 || (index+1)*width > int64(buffers[1].Len()) {
-			return 0, false
-		}
-		raw := buffers[1].Bytes()[index*width:]
-		if wide {
-			return int64(binary.NativeEndian.Uint64(raw)), true
-		}
-		return int64(int32(binary.NativeEndian.Uint32(raw))), true
+	raw := buffers[1].Bytes()
+	if offset+lo < 0 || (offset+hi+1)*width > int64(len(raw)) {
+		return 0, 0, false, nil
 	}
-	var out []rowRange
-	for _, r := range slots {
-		start, ok := read(offset + r.lo)
-		if !ok {
-			return nil, false
+	read := func(index int64) int64 {
+		if width == 8 {
+			return int64(binary.NativeEndian.Uint64(raw[index*8:]))
 		}
-		end, ok := read(offset + r.hi)
-		if !ok {
-			return nil, false
+		return int64(int32(binary.NativeEndian.Uint32(raw[index*4:])))
+	}
+	childLo = read(offset + lo)
+	previous := childLo
+	for index := offset + lo + 1; index <= offset+hi; index++ {
+		next := read(index)
+		if next < previous {
+			return 0, 0, false, fmt.Errorf("field %q has list offset %d below the offset %d before it",
+				path, next, previous)
 		}
-		out = appendRowRange(out, start, end)
+		previous = next
 	}
-	return out, true
-}
-
-func appendRowRange(ranges []rowRange, lo, hi int64) []rowRange {
-	if lo >= hi {
-		return ranges
-	}
-	if last := len(ranges) - 1; last >= 0 && ranges[last].hi == lo {
-		ranges[last].hi = hi
-		return ranges
-	}
-	return append(ranges, rowRange{lo, hi})
+	return childLo, previous, true, nil
 }
 
 func exactSchemaEqual(left, right *arrow.Schema) bool {
