@@ -23,11 +23,25 @@ var errClosedBeforeReady = errors.New("stream: closed before first open complete
 // configured per-message limit.
 var ErrPayloadTooLarge = errors.New("stream: ingest payload too large")
 
-// errAbortedUnacked is returned by a Close that runs after Terminate left
-// records unacknowledged. It wraps errClosed, so it is not retryable.
-func errAbortedUnacked(acked, last int64) error {
-	return fmt.Errorf("%w: stream was aborted with records unacknowledged "+
-		"(acknowledged through offset %d, last offset %d)", errClosed, acked, last)
+// notFlushedError is the Close result after teardown when records are still
+// unacknowledged and the stream did not fail: Terminate ran first, or the final
+// flush wait ended first. It wraps errClosed, so it is not retryable, and the
+// flush wait's error (a ctx error) when there is one.
+type notFlushedError struct {
+	acked, last int64
+	cause       error
+}
+
+func (e *notFlushedError) Error() string {
+	return fmt.Sprintf("stream: stream was stopped without a final flush with records unacknowledged "+
+		"(acknowledged through offset %d, last offset %d)", e.acked, e.last)
+}
+
+func (e *notFlushedError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{errClosed}
+	}
+	return []error{errClosed, e.cause}
 }
 
 // ErrStreamStillActive is returned by GetUnacked when called before the stream

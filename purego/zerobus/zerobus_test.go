@@ -479,6 +479,9 @@ type echoServer struct {
 	rejectCode codes.Code
 	// createCount counts create-stream requests received, including rejected ones.
 	createCount atomic.Int64
+	// failAfterIngest, when not codes.OK, ends the stream with it after the
+	// first ingest request, and after its ack unless noAcks is set.
+	failAfterIngest codes.Code
 }
 
 func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamServer) error {
@@ -548,17 +551,19 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 		if s.ingests != nil {
 			s.ingests <- proto.Clone(req).(*zerobuspb.EphemeralStreamRequest)
 		}
-		if s.noAcks {
-			continue
-		}
-		if err := stream.Send(&zerobuspb.EphemeralStreamResponse{
-			Payload: &zerobuspb.EphemeralStreamResponse_IngestRecordResponse{
-				IngestRecordResponse: &zerobuspb.IngestRecordResponse{
-					DurabilityAckUpToOffset: offset,
+		if !s.noAcks {
+			if err := stream.Send(&zerobuspb.EphemeralStreamResponse{
+				Payload: &zerobuspb.EphemeralStreamResponse_IngestRecordResponse{
+					IngestRecordResponse: &zerobuspb.IngestRecordResponse{
+						DurabilityAckUpToOffset: offset,
+					},
 				},
-			},
-		}); err != nil {
-			return err
+			}); err != nil {
+				return err
+			}
+		}
+		if s.failAfterIngest != codes.OK {
+			return status.Error(s.failAfterIngest, "stream failed by test server")
 		}
 	}
 }
@@ -1495,17 +1500,24 @@ func (c *stallingCloser) Close() error {
 func TestCloseContextDuringConnectionClose(t *testing.T) {
 	errConnClose := errors.New("connection close failed")
 	tests := []struct {
-		name       string
-		ctxEnds    bool
+		name    string
+		ctxEnds bool
+		// unacked queues a record the server never acknowledges.
+		unacked    bool
 		closeErr   error
+		wantFirst  error
 		wantSecond error
 	}{
 		{name: "ctx ended", ctxEnds: true, wantSecond: context.Canceled},
-		{name: "live ctx gets the close result", closeErr: errConnClose, wantSecond: errConnClose},
+		// Every record was acknowledged, so a connection close error does not
+		// turn the result into an error.
+		{name: "acked close ignores the connection error", closeErr: errConnClose},
+		{name: "unacked close joins the connection error", unacked: true, closeErr: errConnClose,
+			wantFirst: errConnClose, wantSecond: errConnClose},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			conn := dialEcho(t, &echoServer{streamID: "stream-conn-close"})
+			conn := dialEcho(t, &echoServer{streamID: "stream-conn-close", noAcks: tc.unacked})
 			sdk, err := zerobus.NewWithDial(func() (*transport.Conn, error) { return conn, nil },
 				"https://ws.zerobus.databricks.com", "https://ws.databricks.com",
 				zerobus.WithConnectionPerStream(true))
@@ -1515,9 +1527,14 @@ func TestCloseContextDuringConnectionClose(t *testing.T) {
 			t.Cleanup(func() { _ = sdk.Close() })
 			st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
 				zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
-				zerobus.WithJSON())
+				zerobus.WithJSON(), zerobus.WithFlushTimeout(50*time.Millisecond))
 			if err != nil {
 				t.Fatalf("CreateStreamWithProvider: %v", err)
+			}
+			if tc.unacked {
+				if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+					t.Fatalf("IngestJSONOffset: %v", err)
+				}
 			}
 			closer := &stallingCloser{stream: st, closing: make(chan struct{}), release: make(chan struct{}), result: tc.closeErr}
 			zerobus.WrapStreamConn(st, func(c io.Closer) io.Closer { closer.Closer = c; return closer })
@@ -1554,13 +1571,22 @@ func TestCloseContextDuringConnectionClose(t *testing.T) {
 				}
 			}
 			release()
-			if err := <-first; !errors.Is(err, tc.closeErr) {
-				t.Fatalf("first close = %v, want %v", err, tc.closeErr)
-			}
-			if !tc.ctxEnds {
-				if err := <-second; !errors.Is(err, tc.wantSecond) {
-					t.Fatalf("second close = %v, want %v", err, tc.wantSecond)
+			checkClose := func(which string, err, want error) {
+				t.Helper()
+				if want == nil {
+					if err != nil {
+						t.Fatalf("%s close = %v, want nil", which, err)
+					}
+					return
 				}
+				if !errors.Is(err, want) || zerobus.Retryable(err) ||
+					!strings.Contains(err.Error(), "stopped without a final flush") {
+					t.Fatalf("%s close = %v, want a non-retryable not-flushed error with %v", which, err, want)
+				}
+			}
+			checkClose("first", <-first, tc.wantFirst)
+			if !tc.ctxEnds {
+				checkClose("second", <-second, tc.wantSecond)
 			}
 			if n := closer.calls.Load(); n != 1 {
 				t.Fatalf("connection Close calls = %d, want 1", n)
@@ -2286,13 +2312,105 @@ func TestStreamCloseAfterSDKClose(t *testing.T) {
 				return
 			}
 			if err == nil || zerobus.Retryable(err) ||
-				!strings.Contains(err.Error(), "stream was aborted with records unacknowledged") {
-				t.Fatalf("Close = %v, want a non-retryable aborted error", err)
+				!strings.Contains(err.Error(), "stream was stopped without a final flush with records unacknowledged") {
+				t.Fatalf("Close = %v, want a non-retryable not-flushed error", err)
 			}
 			if again := st.Close(); again == nil || again.Error() != err.Error() {
 				t.Fatalf("second Close = %v, want %v", again, err)
 			}
 		})
+	}
+}
+
+// Every Close after teardown follows one rule, whether Close or SDK.Close ran
+// teardown: nil when every record was acknowledged, else the stream's own
+// failure with its own classification, else a non-retryable not-flushed error.
+func TestStreamCloseResultRule(t *testing.T) {
+	const notFlushed = "stream was stopped without a final flush with records unacknowledged"
+	tests := []struct {
+		name string
+		// noAcks, noReady and failAfterIngest set the echoServer fields.
+		noAcks, noReady bool
+		failAfterIngest codes.Code
+		opts            []zerobus.StreamOption
+		// flush waits for the ack before the close.
+		flush bool
+		// fails waits for the stream to fail before the close.
+		fails bool
+		// wantText is a substring of the Close error; empty means nil.
+		wantText string
+	}{
+		{name: "healthy acked", flush: true},
+		{name: "healthy unacked", noAcks: true, wantText: notFlushed},
+		{name: "failed acked", failAfterIngest: codes.PermissionDenied, flush: true, fails: true},
+		{name: "failed unacked", noAcks: true, failAfterIngest: codes.PermissionDenied,
+			fails: true, wantText: "stream failed by test server"},
+		{name: "failed first open", noReady: true,
+			opts:  []zerobus.StreamOption{zerobus.WithRecoveryTimeout(25 * time.Millisecond), zerobus.WithCreateRetries(0)},
+			fails: true, wantText: "first open failed after"},
+	}
+	for _, tc := range tests {
+		for _, sdkFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/sdkFirst=%t", tc.name, sdkFirst), func(t *testing.T) {
+				conn := dialEcho(t, &echoServer{streamID: "stream-close-rule", noAcks: tc.noAcks,
+					noReady: tc.noReady, failAfterIngest: tc.failAfterIngest})
+				sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+				t.Cleanup(func() { _ = sdk.Close() })
+				opts := append([]zerobus.StreamOption{zerobus.WithJSON(), zerobus.WithFlushTimeout(50 * time.Millisecond)}, tc.opts...)
+				st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+					zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}), opts...)
+				if err != nil {
+					t.Fatalf("CreateStreamWithProvider: %v", err)
+				}
+				if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+					t.Fatalf("IngestJSONOffset: %v", err)
+				}
+				if tc.flush {
+					if err := st.Flush(); err != nil {
+						t.Fatalf("Flush: %v", err)
+					}
+				}
+				// failure is the stream's own failure, as Flush reports it.
+				var failure error
+				if tc.fails {
+					waitFor(t, st.IsClosed, "stream to fail")
+					if !tc.flush {
+						failure = st.Flush()
+					}
+				}
+
+				var results []error
+				if sdkFirst {
+					_ = sdk.Close()
+				} else {
+					results = append(results, st.Close())
+					_ = sdk.Close()
+				}
+				results = append(results, st.Close(), st.Close())
+				for i, err := range results {
+					if tc.wantText == "" {
+						if err != nil {
+							t.Fatalf("Close %d = %v, want nil", i, err)
+						}
+						continue
+					}
+					if err == nil || !strings.Contains(err.Error(), tc.wantText) {
+						t.Fatalf("Close %d = %v, want an error with %q", i, err, tc.wantText)
+					}
+					if failure == nil {
+						if zerobus.Retryable(err) {
+							t.Fatalf("Close %d = %v, want non-retryable", i, err)
+						}
+					} else if zerobus.Retryable(err) != zerobus.Retryable(failure) {
+						t.Fatalf("Close %d retryable = %t, want %t as the failure %v",
+							i, zerobus.Retryable(err), zerobus.Retryable(failure), failure)
+					}
+					if err.Error() != results[0].Error() {
+						t.Fatalf("Close %d = %v, want the same result as %v", i, err, results[0])
+					}
+				}
+			})
+		}
 	}
 }
 

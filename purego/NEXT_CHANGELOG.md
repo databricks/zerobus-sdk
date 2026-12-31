@@ -6,10 +6,14 @@
 
 ### Bug Fixes
 
-- `Close` returns nil when the last acknowledgments arrive during teardown, also
-  after `WithFlushTimeout` ended the flush wait or the stream failed later. When
-  the flush wait ends first and the stream has failed, `Close` returns the
-  stream's failure instead of the timeout error.
+- Every `Stream.Close` after teardown follows one rule, whether `Close` or
+  `SDK.Close` ran teardown: nil when every record was acknowledged, also when
+  the last acknowledgments arrive during teardown or the stream failed later;
+  else the stream's own failure, instead of a timeout error; else a
+  non-retryable error that the records were not flushed. Before, `Close` after
+  `SDK.Close` returned nil while records were unacknowledged, or the stream's
+  failure when every record was acknowledged. Get the unacknowledged records
+  with `GetUnackedRecords`.
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
   next retry dials a new one. Previously every retry reused a connection that had
@@ -17,9 +21,6 @@
   recovery failed after all retries. An attempt that times out while still fetching
   headers, or on a connection that is still being dialed or only came up during the
   attempt, keeps the connection, so the retry reuses it or continues the dial.
-- `Stream.Close` after `SDK.Close` no longer returns nil while records are
-  unacknowledged. `SDK.Close` does not wait for acks, so `Close` now returns a
-  non-retryable error. Get the records with `GetUnackedRecords`.
 
 ### Documentation
 

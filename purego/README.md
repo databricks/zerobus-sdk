@@ -401,12 +401,14 @@ Streams reconnect automatically on recoverable failures (default 4 retries).
 Disable with `WithRecovery(zerobus.RecoveryDisabled)`.
 After close/failure, use `GetUnackedRecords` / `GetUnackedBatches` to replay
 records without an acknowledgement. Replay can duplicate a record if its
-acknowledgement was lost. `SDK.Close` does not flush open streams: a later
-`Close` returns nil only when every record was acknowledged, else a
-non-retryable error, and `GetUnackedRecords` returns the other records. For proto streams, records queued through `IngestJSON*`
-are returned as converted protobuf bytes. Replay them through
-`IngestRecordOffsetContext` / `IngestRecordsOffsetContext` with `ProtoRecord` /
-`ProtoBatch`, not through the `IngestJSON*` methods.
+acknowledgement was lost. `SDK.Close` does not flush open streams. After
+teardown, every `Close` returns the same result, whether `Close` or `SDK.Close`
+ran it: nil when every record was acknowledged; else the stream's own failure;
+else a non-retryable error that the records were not flushed. For proto
+streams, records queued through `IngestJSON*` are returned as converted protobuf
+bytes. Replay them through `IngestRecordOffsetContext` /
+`IngestRecordsOffsetContext` with `ProtoRecord` / `ProtoBatch`, not through the
+`IngestJSON*` methods.
 
 The first-open retry limit and reconnect limit can be set separately. By default
 both follow the recovery setting: a retryable first-open failure is retried up

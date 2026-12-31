@@ -23,11 +23,11 @@ type Stream struct {
 	maxBufferedPayloadBytes int64
 	streamConn              io.Closer
 	// closeOnce picks the one caller of CloseContext or terminate that owns
-	// teardown. closeDone is closed when that owner has finished; closeErr is
-	// its result.
+	// teardown. closeDone is closed when that owner has finished; connErr is
+	// the error from closing streamConn.
 	closeOnce sync.Once
 	closeDone chan struct{}
-	closeErr  error
+	connErr   error
 	// sdk is the SDK that created this stream. Close deregisters from it so a
 	// long-lived SDK does not retain streams the caller has already closed.
 	sdk *SDK
@@ -132,14 +132,15 @@ func (s *Stream) Close() error {
 
 // CloseContext is Close with a ctx that bounds the final flush wait. If ctx
 // ends first, teardown still runs: the drain takes up to 500 ms, and closing
-// the dedicated connection can take longer. It returns nil when every record
-// was acknowledged, else the stream's failure or the ctx error; unacknowledged
-// records stay in GetUnackedRecords. Later closes return the same result. One
-// exception: a close that runs during another close returns the ctx error if
-// ctx ends before that close finishes, even when every record is already
-// durable. After SDK.Close, Close does not flush: it returns nil only when
-// every record was acknowledged, else a non-retryable error; GetUnackedRecords
-// returns the other records.
+// the dedicated connection can take longer. After SDK.Close, Close does not
+// flush. Once teardown has ended, every Close returns the same result, whether
+// Close or SDK.Close ran teardown: nil when every record was acknowledged, even
+// if the stream failed later; else the stream's own failure, with its own
+// classification; else a non-retryable error that the records were not
+// flushed, which also wraps the ctx error when ctx ended the flush wait.
+// Unacknowledged records stay in GetUnackedRecords. One exception: a close
+// that runs during another close returns the ctx error if ctx ends before that
+// close finishes, even when every record is already durable.
 func (s *Stream) CloseContext(ctx context.Context) error {
 	return s.shutdown(ctx, func() error { return s.core.CloseContext(ctx) })
 }
@@ -151,25 +152,23 @@ func (s *Stream) terminate() error {
 
 // shutdown runs teardown once. The first caller owns it: it stops the core
 // with stop, then closes the dedicated connection, so a recovery cannot dial a
-// new connection after the close. Every other caller waits for the owner's
-// result or for its own ctx, and never closes the connection itself. When the
-// owner's result is nil, a later caller asks the stopped core again, so a
-// Close after SDK.Close reports records that are still unacknowledged.
+// new connection after the close. Every other caller waits for the owner or
+// for its own ctx, and never closes the connection itself. Every caller then
+// asks the stopped core for its result, so all closes follow one rule
+// whichever call ran teardown.
 func (s *Stream) shutdown(ctx context.Context, stop func() error) error {
 	owner := false
 	s.closeOnce.Do(func() { owner = true })
 	if owner {
 		err := stop()
 		if s.streamConn != nil {
-			err = errors.Join(err, s.streamConn.Close())
+			s.connErr = s.streamConn.Close()
 		}
-		// Wrap once, so callers share the result without writing to it.
-		s.closeErr = wrapErr("Close", err)
 		if s.sdk != nil {
 			s.sdk.forget(s)
 		}
 		close(s.closeDone)
-		return s.closeErr
+		return s.closeResult(err)
 	}
 	select {
 	case <-s.closeDone:
@@ -181,10 +180,17 @@ func (s *Stream) shutdown(ctx context.Context, stop func() error) error {
 			return wrapErr("Close", ctx.Err())
 		}
 	}
-	if s.closeErr != nil {
-		return s.closeErr
+	return s.closeResult(stop())
+}
+
+// closeResult wraps a core close result. A connection close error joins a
+// failed result and keeps that result's classification. It does not turn a
+// nil result, where every record was acknowledged, into an error.
+func (s *Stream) closeResult(err error) error {
+	if err == nil || s.connErr == nil {
+		return wrapErr("Close", err)
 	}
-	return wrapErr("Close", stop())
+	return &Error{Op: "Close", cause: errors.Join(err, s.connErr), retryable: Retryable(err)}
 }
 
 // IsClosed reports whether the stream has been closed or has failed terminally.

@@ -378,8 +378,9 @@ func TestCoreStreamCloseMemoizesFlushError(t *testing.T) {
 	if !errors.Is(firstErr, context.DeadlineExceeded) {
 		t.Fatalf("first Close error = %v, want DeadlineExceeded", firstErr)
 	}
-	if secondErr := cs.Close(); secondErr != firstErr {
-		t.Fatalf("second Close error = %v, want memoized %v", secondErr, firstErr)
+	if secondErr := cs.Close(); secondErr == nil || secondErr.Error() != firstErr.Error() ||
+		!errors.Is(secondErr, context.DeadlineExceeded) {
+		t.Fatalf("second Close error = %v, want the same result %v", secondErr, firstErr)
 	}
 }
 
