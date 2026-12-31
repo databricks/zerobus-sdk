@@ -435,12 +435,13 @@ func (m nullMask) parentNull(slot int64) bool {
 // hold a null under a null struct slot, and a fixed-size list child under a
 // null list slot. A list, large list or map child may not hold a null in any
 // slot from the first offset to the last, as the IPC writer sends them. List
-// view, union, dictionary and run-end children are not checked. A top-level
-// Null-type column has no null, as arrow-rs counts its physical nulls; a
-// nested Null-type array is null in every slot, as arrow-rs counts its
-// logical nulls there. It returns an error for list offsets that do not
-// rise. Other invalid lengths or offsets are not checked here.
-func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, mask nullMask, nested bool, path string) (string, bool, error) {
+// view, union, dictionary and run-end children are not checked. A Null-type
+// struct child is null in every slot, as arrow-rs counts its logical nulls
+// there. A Null-type column, list element or fixed-size list element has no
+// null, as arrow-rs counts its physical nulls there. It returns an error for
+// list offsets that do not rise. Other invalid lengths or offsets are not
+// checked here.
+func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, mask nullMask, structChild bool, path string) (string, bool, error) {
 	if lo >= hi || !hasNonNullableField(field) {
 		return "", false, nil
 	}
@@ -456,7 +457,7 @@ func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, ma
 	if data.NullN() != 0 && len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
 		bitmap = data.Buffers()[0].Bytes()
 	}
-	allNull := nested && typ.ID() == arrow.NULL
+	allNull := structChild && typ.ID() == arrow.NULL
 	if !field.Nullable && (bitmap != nil || allNull) {
 		for slot := lo; slot < hi; slot++ {
 			if mask.parentNull(slot) {
@@ -497,7 +498,7 @@ func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, ma
 			childMask = nullMask{bitmap: bitmap, div: int64(fixed.Len())}
 		}
 		elem := t.ElemField()
-		return nullInNonNullable(elem, children[0], childLo, childHi, childMask, true, path+"."+elem.Name)
+		return nullInNonNullable(elem, children[0], childLo, childHi, childMask, false, path+"."+elem.Name)
 	}
 	return "", false, nil
 }
@@ -551,7 +552,9 @@ func listChildRange(typ arrow.DataType, data arrow.ArrayData, lo, hi int64, path
 		width = 8
 	}
 	raw := buffers[1].Bytes()
-	if offset+lo < 0 || (offset+hi+1)*width > int64(len(raw)) {
+	// Compare indexes: a byte count of a huge declared length overflows.
+	start, end := offset+lo, offset+hi
+	if start < 0 || end < start || end >= int64(len(raw))/width {
 		return 0, 0, false, nil
 	}
 	read := func(index int64) int64 {
@@ -560,9 +563,9 @@ func listChildRange(typ arrow.DataType, data arrow.ArrayData, lo, hi int64, path
 		}
 		return int64(int32(binary.NativeEndian.Uint32(raw[index*4:])))
 	}
-	childLo = read(offset + lo)
+	childLo = read(start)
 	previous := childLo
-	for index := offset + lo + 1; index <= offset+hi; index++ {
+	for index := start + 1; index <= end; index++ {
 		next := read(index)
 		if next < previous {
 			return 0, 0, false, fmt.Errorf("field %q has list offset %d below the offset %d before it",

@@ -1450,6 +1450,17 @@ func TestNonNullableNullTypeField(t *testing.T) {
 		defer storage.Release()
 		return array.NewExtensionArrayWithStorage(registerNullExtension(t), storage)
 	}
+	// nullElements returns one list of typ with two Null-type elements.
+	nullElements := func(typ arrow.DataType) func() arrow.Array {
+		return func() arrow.Array {
+			builder := array.NewBuilder(memory.DefaultAllocator, typ)
+			defer builder.Release()
+			list := builder.(array.ListLikeBuilder)
+			list.Append(true)
+			list.ValueBuilder().(*array.NullBuilder).AppendEmptyValues(2)
+			return builder.NewArray()
+		}
+	}
 	for _, tc := range []struct {
 		name     string
 		column   func() arrow.Array
@@ -1460,6 +1471,8 @@ func TestNonNullableNullTypeField(t *testing.T) {
 		{name: "struct child under valid slots", column: nullStruct(true, true), nullable: true,
 			want: `arrow protocol: column 0 ("v") field "v.n" is non-nullable but has a null`},
 		{name: "struct child under null slots", column: nullStruct(false, false), nullable: true},
+		{name: "list elements", column: nullElements(arrow.ListOfNonNullable(arrow.Null)), nullable: true},
+		{name: "fixed-size list elements", column: nullElements(arrow.FixedSizeListOfNonNullable(2, arrow.Null)), nullable: true},
 		{name: "dictionary values", column: nullDictionary},
 		{name: "extension storage", column: nullExtension},
 	} {
@@ -1660,6 +1673,24 @@ func nestedStructUnderNullSlot() arrow.Array {
 func listUnderNullStructSlot() arrow.Array {
 	return nullSlotStruct(arrow.Field{Name: "l", Type: arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32), Nullable: true},
 		listData([]int32{0, 1}, true))
+}
+
+// A list that declares more rows than its offsets hold is rejected, not a
+// panic, also when (rows+1)*4 wraps to a small byte count.
+func TestListOffsetsShorterThanDeclaredLength(t *testing.T) {
+	short := listData([]int32{0, 1}, false)
+	defer short.Release()
+	const rows = 1 << 62
+	data := array.NewData(short.DataType(), rows, short.Buffers(), short.Children(), 0, 0)
+	defer data.Release()
+	column := array.MakeFromData(data)
+	defer column.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: true}}, nil)
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+	defer record.Release()
+	if _, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record); err == nil {
+		t.Fatal("EncodeRecordBatch accepted a list with a short offsets buffer")
+	}
 }
 
 // fallingListOffsets returns list<int32 not null> with offsets 0, 2, 1, 3.
