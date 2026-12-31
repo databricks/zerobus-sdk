@@ -8,11 +8,11 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
-// unionCodeSlackBytes is how far past its length the arrow-go IPC writer can
-// read a union type-codes buffer. For a sliced union it reads the codes from
-// the offset to a 64-byte padded length, and it caps that length at the whole
-// buffer length, not at the bytes left after the offset. So a slice that ends
-// near the buffer end reads up to 63 bytes past it.
+// unionCodeSlackBytes is how far past its length the arrow-go v18.7.0 IPC
+// writer can read a union type-codes buffer. For a sliced union it reads the
+// codes from the offset to a 64-byte padded length, and it caps that length at
+// the whole buffer length, not at the bytes left after the offset. So a slice
+// that ends near the buffer end reads up to 63 bytes past it.
 const unionCodeSlackBytes = 64
 
 // schemaHasSparseUnion reports whether any field, at any depth, is a sparse
@@ -37,16 +37,18 @@ func typeHasSparseUnion(typ arrow.DataType) bool {
 	return false
 }
 
-// padUnionCodes returns nil when batch is safe to write, or a copy whose
-// sliced sparse-union type codes have unionCodeSlackBytes of spare capacity.
-// The caller releases the copy. It runs only for schemas with a sparse union.
+// padUnionCodes returns nil when batch is safe to write, or a copy in which
+// each sparse-union type-codes buffer that the writer would read past is
+// copied into a buffer with unionCodeSlackBytes of spare capacity. The copy
+// keeps the batch metadata, and the caller releases it. It runs only for
+// schemas with a sparse union.
 func (p *Protocol) padUnionCodes(batch arrow.RecordBatch) arrow.RecordBatch {
 	if !p.hasSparseUnion {
 		return nil
 	}
 	var columns []arrow.Array
 	for index, column := range batch.Columns() {
-		data := padUnionData(column.Data(), false)
+		data := p.padUnionData(column.Data(), 0, int64(column.Len()), true)
 		if data == nil {
 			continue
 		}
@@ -60,30 +62,45 @@ func (p *Protocol) padUnionCodes(batch arrow.RecordBatch) arrow.RecordBatch {
 	if columns == nil {
 		return nil
 	}
+	if annotated, ok := batch.(arrow.RecordBatchWithMetadata); ok {
+		return array.NewRecordBatchWithMetadata(
+			batch.Schema(), columns, batch.NumRows(), annotated.Metadata(),
+		)
+	}
 	return array.NewRecordBatch(batch.Schema(), columns, batch.NumRows())
 }
 
 // padUnionData returns nil when data needs no copy, or new data that shares
-// every buffer except the padded type codes. sliced is true when an ancestor
-// may give data a non-zero offset at write time. Only struct and sparse-union
-// parents pass their offset on as is; other parents count as sliced.
-func padUnionData(data arrow.ArrayData, sliced bool) *array.Data {
+// every buffer except the padded type codes.
+//
+// base is the offset that the ancestors add when the writer visits data,
+// length is the row count the writer visits, and exact says that both are
+// known. A struct or sparse-union parent slices each child to its own offset
+// and length, so they stay exact. A list-like parent
+// slices its child by value offsets, so below it every sliced union is
+// copied when its codes have less than unionCodeSlackBytes to spare. An
+// extension node follows the rule of its storage type.
+func (p *Protocol) padUnionData(data arrow.ArrayData, base, length int64, exact bool) *array.Data {
+	typ := data.DataType()
+	if extension, ok := typ.(arrow.ExtensionType); ok {
+		typ = extension.StorageType()
+	}
 	// New rejects union dictionary values, and the dictionary is not a child.
-	if data.DataType().ID() == arrow.DICTIONARY {
+	if typ.ID() == arrow.DICTIONARY {
 		return nil
 	}
-	sliced = sliced || data.Offset() != 0
-	childSliced := sliced
-	switch data.DataType().ID() {
-	case arrow.STRUCT, arrow.SPARSE_UNION, arrow.EXTENSION:
+	offset := base + int64(data.Offset())
+	childExact := exact
+	switch typ.ID() {
+	case arrow.STRUCT, arrow.SPARSE_UNION:
 	default:
-		childSliced = true
+		childExact = false
 	}
 
 	children := data.Children()
 	var newChildren []arrow.ArrayData
 	for index, child := range children {
-		padded := padUnionData(child, childSliced)
+		padded := p.padUnionData(child, offset, length, childExact)
 		if padded == nil {
 			continue
 		}
@@ -96,12 +113,12 @@ func padUnionData(data arrow.ArrayData, sliced bool) *array.Data {
 
 	buffers := data.Buffers()
 	var newBuffers []*memory.Buffer
-	if data.DataType().ID() == arrow.SPARSE_UNION && sliced &&
-		len(buffers) > 1 && buffers[1] != nil &&
-		cap(buffers[1].Bytes())-buffers[1].Len() < unionCodeSlackBytes {
-		codes := make([]byte, buffers[1].Len(), buffers[1].Len()+unionCodeSlackBytes)
-		copy(codes, buffers[1].Bytes())
-		padded := memory.NewBufferBytes(codes)
+	if typ.ID() == arrow.SPARSE_UNION && len(buffers) > 1 && buffers[1] != nil &&
+		codesOverrun(buffers[1], offset, length, exact) {
+		padded := memory.NewResizableBuffer(p.allocator)
+		padded.Reserve(buffers[1].Len() + unionCodeSlackBytes)
+		padded.Resize(buffers[1].Len())
+		copy(padded.Bytes(), buffers[1].Bytes())
 		defer padded.Release()
 		newBuffers = slices.Clone(buffers)
 		newBuffers[1] = padded
@@ -119,4 +136,24 @@ func padUnionData(data arrow.ArrayData, sliced bool) *array.Data {
 	return array.NewData(
 		data.DataType(), data.Len(), newBuffers, newChildren, data.NullN(), data.Offset(),
 	)
+}
+
+// codesOverrun reports whether the writer can read codes past its capacity.
+// With an exact offset it reads [offset, offset+min(padded length, Len)).
+// Otherwise any non-zero offset is possible, so it needs the full slack.
+func codesOverrun(codes *memory.Buffer, offset, length int64, exact bool) bool {
+	capacity := int64(cap(codes.Bytes()))
+	if !exact {
+		return capacity-int64(codes.Len()) < unionCodeSlackBytes
+	}
+	if offset == 0 {
+		return false
+	}
+	end := offset + min(paddedTo64(length), int64(codes.Len()))
+	return end > capacity
+}
+
+// paddedTo64 rounds length up to a multiple of 64, as the writer pads.
+func paddedTo64(length int64) int64 {
+	return (length + 63) &^ 63
 }
