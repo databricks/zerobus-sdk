@@ -37,9 +37,6 @@ func checkNotRetryable(t *testing.T, err error) {
 	}
 }
 
-// Payload, active stream, offset, watermark and header retry classification
-// still need separate correction.
-
 func TestPublicStreamErrorValues(t *testing.T) {
 	sdk := zerobus.NewWithConn(dialEcho(t, &echoServer{streamID: "s"}), "https://example.com", "https://example.com")
 	t.Cleanup(func() { _ = sdk.Close() })
@@ -73,6 +70,8 @@ func TestPublicStreamErrorValues(t *testing.T) {
 type invalidCase struct {
 	name string
 	run  func(*zerobus.SDK) error
+	want error  // ErrInvalidArgument when nil
+	text string // a part of the message, when set
 }
 
 var extraInvalidArgumentCases []invalidCase
@@ -109,101 +108,102 @@ func TestPublicInvalidArgumentValues(t *testing.T) {
 		return err
 	}
 	cases := []invalidCase{
-		{"empty endpoint", func(*zerobus.SDK) error { _, err := zerobus.New("", ""); return err }},
+		{"empty endpoint", func(*zerobus.SDK) error { _, err := zerobus.New("", ""); return err }, nil, ""},
 		{"invalid producer", func(*zerobus.SDK) error {
 			_, err := zerobus.New("example.com", "", zerobus.WithProducerID("bad id"))
 			return err
-		}},
+		}, nil, ""},
 		{"stream provider", func(s *zerobus.SDK) error {
 			_, err := s.CreateStreamWithProvider(ctxT(t), "main.sales.orders", nil, zerobus.WithJSON())
 			return err
-		}},
+		}, nil, ""},
 		{"stream table", func(s *zerobus.SDK) error {
 			_, err := s.CreateStreamWithProvider(ctxT(t), "", provider, zerobus.WithJSON())
 			return err
-		}},
+		}, nil, ""},
 		{"stream descriptor", func(s *zerobus.SDK) error {
 			_, err := s.CreateStreamWithProvider(ctxT(t), "main.sales.orders", provider)
 			return err
-		}},
-		{"header key", func(*zerobus.SDK) error { return headerError(map[string]string{"bad key": "v"}) }},
-		{"closed before ready", func(*zerobus.SDK) error { return closedBeforeReadyError(t) }},
-		{"proto JSON single", func(*zerobus.SDK) error { _, err := protoStream.IngestJSONOffset([]byte(`{bad`)); return err }},
+		}, nil, ""},
+		{"header key", func(*zerobus.SDK) error { return headerError(map[string]string{"bad key": "v"}) }, nil, ""},
+		{name: "closed before ready", run: func(*zerobus.SDK) error { return closedBeforeReadyError(t) },
+			want: zerobus.ErrClosed, text: "first open"},
+		{"proto JSON single", func(*zerobus.SDK) error { _, err := protoStream.IngestJSONOffset([]byte(`{bad`)); return err }, nil, ""},
 		{"proto JSON batch", func(*zerobus.SDK) error {
 			_, err := protoStream.IngestJSONRecordsOffset([][]byte{[]byte(`{bad`)})
 			return err
-		}},
-		{"proto JSON descriptor", func(*zerobus.SDK) error { _, err := badDescriptorStream.IngestJSONOffset([]byte(`{}`)); return err }},
-		{"columns descriptor", func(*zerobus.SDK) error { _, err := zerobus.ColumnsFromDescriptor([]byte{0xff}); return err }},
+		}, nil, ""},
+		{"proto JSON descriptor", func(*zerobus.SDK) error { _, err := badDescriptorStream.IngestJSONOffset([]byte(`{}`)); return err }, nil, ""},
+		{"columns descriptor", func(*zerobus.SDK) error { _, err := zerobus.ColumnsFromDescriptor([]byte{0xff}); return err }, nil, ""},
 		{"token credentials", func(*zerobus.SDK) error {
 			_, err := zerobus.GetToken(ctxT(t), "https://example.com", "main.sales.orders", "", "secret", "ws")
 			return err
-		}},
+		}, nil, ""},
 		{"OAuth stream", func(s *zerobus.SDK) error {
 			_, err := s.CreateStream(ctxT(t), "main.sales.orders", "", "secret", zerobus.WithJSON())
 			return err
-		}},
+		}, nil, ""},
 		{"OAuth unary", func(s *zerobus.SDK) error {
 			_, err := s.NewUnaryClient("main.sales.orders", "", "secret", zerobus.WithUnaryJSON())
 			return err
-		}},
-		{"recreate nil", func(s *zerobus.SDK) error { _, err := s.RecreateStream(ctxT(t), nil); return err }},
+		}, nil, ""},
+		{"recreate nil", func(s *zerobus.SDK) error { _, err := s.RecreateStream(ctxT(t), nil); return err }, nil, ""},
 		{"UC table empty", func(s *zerobus.SDK) error {
 			_, err := s.FetchProtoDescriptorFromUC(ctxT(t), "", "id", "secret")
 			return err
-		}},
+		}, nil, ""},
 		{"UC client ID", func(s *zerobus.SDK) error {
 			_, err := s.FetchProtoDescriptorFromUC(ctxT(t), "main.sales.orders", "", "secret")
 			return err
-		}},
+		}, nil, ""},
 		{"UC client secret", func(s *zerobus.SDK) error {
 			_, err := s.FetchProtoDescriptorFromUC(ctxT(t), "main.sales.orders", "id", "")
 			return err
-		}},
+		}, nil, ""},
 		{"UC table format", func(s *zerobus.SDK) error {
 			_, err := s.FetchProtoDescriptorFromUC(ctxT(t), "bad", "id", "secret")
 			return err
-		}},
+		}, nil, ""},
 		{"UC config", func(*zerobus.SDK) error {
 			s := zerobus.NewWithConn(nil, "https://example.com", "")
 			defer s.Close()
 			_, err := s.FetchProtoDescriptorFromUC(ctxT(t), "main.sales.orders", "id", "secret")
 			return err
-		}},
+		}, nil, ""},
 		{"unary provider", func(s *zerobus.SDK) error {
 			_, err := s.NewUnaryClientWithProvider("main.sales.orders", nil, zerobus.WithUnaryJSON())
 			return err
-		}},
+		}, nil, ""},
 		{"unary table empty", func(s *zerobus.SDK) error {
 			_, err := s.NewUnaryClientWithProvider("", provider, zerobus.WithUnaryJSON())
 			return err
-		}},
+		}, nil, ""},
 		{"unary table format", func(s *zerobus.SDK) error {
 			_, err := s.NewUnaryClientWithProvider("bad", provider, zerobus.WithUnaryJSON())
 			return err
-		}},
+		}, nil, ""},
 		{"unary format", func(s *zerobus.SDK) error {
 			_, err := s.NewUnaryClientWithProvider("main.sales.orders", provider)
 			return err
-		}},
-		{"unary invalid JSON", func(*zerobus.SDK) error { _, err := client.IngestRecord(ctxT(t), []byte(`x`)); return err }},
-		{"unary invalid UTF-8", func(*zerobus.SDK) error { _, err := client.IngestRecord(ctxT(t), []byte{0xff}); return err }},
-		{"header value", func(*zerobus.SDK) error { return headerError(map[string]string{"x-value": "bad\nvalue"}) }},
-		{"header duplicate", func(*zerobus.SDK) error { return headerError(map[string]string{"x-key": "a", "X-Key": "b"}) }},
+		}, nil, ""},
+		{"unary invalid JSON", func(*zerobus.SDK) error { _, err := client.IngestRecord(ctxT(t), []byte(`x`)); return err }, nil, ""},
+		{"unary invalid UTF-8", func(*zerobus.SDK) error { _, err := client.IngestRecord(ctxT(t), []byte{0xff}); return err }, nil, ""},
+		{"header value", func(*zerobus.SDK) error { return headerError(map[string]string{"x-value": "bad\nvalue"}) }, nil, ""},
+		{"header duplicate", func(*zerobus.SDK) error { return headerError(map[string]string{"x-key": "a", "X-Key": "b"}) }, nil, ""},
 	}
 	cases = append(cases, extraInvalidArgumentCases...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.run(sdk)
-			want := zerobus.ErrInvalidArgument
-			if tc.name == "closed before ready" {
-				want = zerobus.ErrClosed
+			want := tc.want
+			if want == nil {
+				want = zerobus.ErrInvalidArgument
 			}
 			if !errors.Is(err, want) {
 				t.Fatalf("error = %v, want %v", err, want)
 			}
-			if tc.name == "closed before ready" && !strings.Contains(err.Error(), "first open") {
-				t.Fatalf("error = %v, want close before first open", err)
+			if !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("error = %v, want text %q", err, tc.text)
 			}
 			for _, other := range []error{zerobus.ErrInvalidArgument, zerobus.ErrClosed, zerobus.ErrPayloadTooLarge, zerobus.ErrStreamStillActive, zerobus.ErrOffsetExhausted} {
 				if other != want && errors.Is(err, other) {

@@ -286,7 +286,8 @@ func (s *SDK) CreateStreamWithProvider(
 // flush and returns the error. old still returns the same records from
 // GetUnackedBatches, so a later RecreateStream can try again. Records that the
 // new stream sent before the failure may already be durable, so a replay can
-// write them twice.
+// write them twice. Replay is at-least-once: a record that was not
+// acknowledged may already be durable.
 func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) {
 	const op = "RecreateStream"
 	if old == nil || old.core == nil {
@@ -303,19 +304,22 @@ func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) 
 		return nil, err
 	}
 	for i, batch := range batches {
-		var err error
+		var ingestErr error
 		if len(batch) == 1 {
-			_, err = st.core.Ingest(ctx, batch[0])
+			_, ingestErr = st.core.Ingest(ctx, batch[0])
 		} else {
-			_, err = st.core.IngestBatch(ctx, batch)
+			_, ingestErr = st.core.IngestBatch(ctx, batch)
 		}
-		if err != nil {
-			_ = st.terminate()
-			if terminal := st.core.Terminate(); terminal != nil {
-				err = terminal
-			}
+		if ingestErr != nil {
+			terminal := st.core.Terminate()
+			_ = st.closeStreamConn()
 			s.forget(st)
-			return nil, wrapErr(op, err)
+			// A buffer closed under the replay hides why the new stream
+			// failed. Other errors, such as the caller's ctx, stay as they are.
+			if terminal != nil && errors.Is(ingestErr, ErrClosed) {
+				ingestErr = terminal
+			}
+			return nil, wrapErr(op, ingestErr)
 		}
 		batches[i] = nil
 	}

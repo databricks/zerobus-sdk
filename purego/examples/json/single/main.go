@@ -1,7 +1,7 @@
 // Single-record JSON ingestion example.
 //
 // Queues records with IngestRecordOffset and lets Close flush them.
-// On terminal failure, replays unacknowledged records on a fresh stream.
+// If Close fails, replays the unacknowledged records with RecreateStream.
 //
 // Set these environment variables before running:
 //
@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 
 	"github.com/databricks/zerobus-sdk/purego/examples/config"
@@ -31,21 +32,27 @@ func openStream(sdk *zerobus.SDK, cfg config.Settings) (*zerobus.Stream, error) 
 }
 
 func main() {
-	cfg := config.Load()
+	// run returns instead of exiting, so its deferred Close calls run.
+	if err := run(config.Load()); err != nil {
+		log.Fatal(err)
+	}
+	log.Println("All records acknowledged.")
+}
 
+func run(cfg config.Settings) error {
 	// 1. Create SDK.
 	sdk, err := zerobus.New(cfg.ServerEndpoint, cfg.WorkspaceURL,
 		zerobus.WithProducerID("orders-writer"),
 		zerobus.WithApplicationName("json-single"))
 	if err != nil {
-		log.Fatalf("create SDK: %v", err)
+		return fmt.Errorf("create SDK: %w", err)
 	}
 	defer sdk.Close()
 
 	// 2. Open JSON stream.
 	stream, err := openStream(sdk, cfg)
 	if err != nil {
-		log.Fatalf("create stream: %v", err)
+		return fmt.Errorf("create stream: %w", err)
 	}
 
 	now := exampleutil.NowMicros()
@@ -59,7 +66,7 @@ func main() {
 	for i, rec := range records {
 		offset, err := stream.IngestRecordOffset([]byte(rec))
 		if err != nil {
-			log.Fatalf("ingest record %d: %v", i+1, err)
+			return fmt.Errorf("ingest record %d: %w", i+1, err)
 		}
 		log.Printf("Record %d queued with offset ID: %d", i+1, offset)
 	}
@@ -69,12 +76,12 @@ func main() {
 		log.Printf("close failed: %v", err)
 		retry, err := sdk.RecreateStream(context.Background(), stream)
 		if err != nil {
-			log.Fatalf("recreate stream: %v", err)
+			return fmt.Errorf("recreate stream: %w", err)
 		}
 		defer retry.Close()
 		if err := retry.Flush(); err != nil {
-			log.Fatalf("flush replayed records: %v", err)
+			return fmt.Errorf("flush replayed records: %w", err)
 		}
 	}
-	log.Println("All records acknowledged.")
+	return nil
 }

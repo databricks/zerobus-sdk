@@ -33,4 +33,5 @@
   inspect a server gRPC status through an SDK error.
 - Add `SDK.RecreateStream`, which opens a new stream with the table, headers
   provider and options of a closed or failed stream and queues its
-  unacknowledged records.
+  unacknowledged records. Replay is at-least-once: a record that was not
+  acknowledged may already be durable.

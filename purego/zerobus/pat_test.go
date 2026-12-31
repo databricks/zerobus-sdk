@@ -25,11 +25,11 @@ func init() {
 		invalidCase{"PAT provider", func(*zerobus.SDK) error {
 			_, err := zerobus.NewPersonalAccessTokenHeadersProvider("")
 			return err
-		}},
+		}, nil, ""},
 		invalidCase{"PAT stream", func(s *zerobus.SDK) error {
 			_, err := s.CreateStreamWithPersonalAccessToken(context.Background(), "main.sales.orders", "", zerobus.WithJSON())
 			return err
-		}},
+		}, nil, ""},
 	)
 }
 
