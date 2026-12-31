@@ -997,7 +997,9 @@ typedef uint32_t CStreamAuthKind;
  * the last callback has returned, so `user_data` and the callbacks must then
  * stay valid for the life of the process.
  * Callbacks and the free hook may run on internal threads, must be thread-safe,
- * and must not unwind across the C boundary.
+ * and must not unwind across the C boundary. The free hook may run on an FFI
+ * runtime thread, including inside the create call, so it must only release
+ * `user_data` and must not call any blocking `zerobus_*` function.
  * Strings and the struct need only remain valid until the create call returns.
  */
 typedef struct CStreamAuth {
@@ -1189,6 +1191,26 @@ typedef struct CLogRecord {
  * Called with a log record and the registered user data.
  */
 typedef void (*CLogCallback)(const struct CLogRecord*, void*);
+
+/**
+ * Opaque handle for a multiplexed stream (Beta). Created by
+ * `zerobus_sdk_create_multiplexed_stream` and released by
+ * `zerobus_multiplexed_stream_free`.
+ *
+ * Calls on one handle are safe from any thread, except `_free`.
+ * Call `_free` after close and every other call on the handle return. Do not
+ * start a call while `_free` is running. A free racing close is not supported.
+ * Ack callbacks still pending when their gates close are skipped. Free waits
+ * for callbacks already running.
+ *
+ * Ack and headers callbacks run on internal SDK threads. They must not block
+ * on a thread that is inside a call which waits for callbacks to drain. Ack
+ * callbacks from different sub-streams can run concurrently; each lane keeps
+ * its own callback order.
+ */
+typedef struct CZerobusMultiplexedStream {
+  uint8_t _private[0];
+} CZerobusMultiplexedStream;
 
 #ifdef __cplusplus
 extern "C" {
@@ -3444,6 +3466,136 @@ uint64_t zerobus_ffi_features(void);
  * other call.
  */
 uintptr_t zerobus_ffi_struct_size(int32_t kind);
+
+/**
+ * Create a multiplexed stream (Beta).
+ *
+ * Opens `stream_count` sub-streams (1 to 64) to the same table and routes
+ * records round-robin across them. Use it when one stream is the throughput
+ * bottleneck and global ordering is not required: order is preserved only
+ * within each sub-stream. Construction is all-or-nothing; if any sub-stream
+ * fails to open, the opened ones are closed and NULL is returned. Sub-stream
+ * opens are staggered by a random delay of up to 1 second each, so creation
+ * takes up to that much longer than a single stream.
+ *
+ * `descriptor_proto_bytes` is a protobuf-encoded DescriptorProto, required
+ * for protobuf streams. `options` may be NULL for defaults, which select
+ * protobuf records; for JSON, pass options with
+ * `record_type = ZEROBUS_RECORD_TYPE_JSON` and a NULL
+ * descriptor. `max_inflight_requests` in `options` is a budget for the whole
+ * mux: each sub-stream gets `max_inflight_requests / stream_count` (any
+ * remainder is unused), so it must be at least `stream_count`. The options
+ * use the sized `CStreamConfigurationOptions` reader and apply create retries
+ * and the payload limit. A set `offset_id_seed` is rejected because it only
+ * applies to persistent streams.
+ *
+ * `auth` selects the authentication and must not be NULL; it is copied
+ * before this returns. The multiplexed create accepts only
+ * `CStreamAuthKind_HEADERS_PROVIDER`. It rejects `CStreamAuthKind_OAUTH`,
+ * `CStreamAuthKind_PAT`, and `CStreamAuthKind_FEDERATED` with
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL `auth` is
+ * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, unknown fields, unknown kind,
+ * or unsupported kind is `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL
+ * `headers_callback` is `ZEROBUS_ERROR_INVALID_POINTER`.
+ *
+ * With `CStreamAuthKind_HEADERS_PROVIDER`, one provider is shared by every
+ * sub-stream. Its out-parameter callback runs on a blocking SDK thread, and
+ * calls are serialized, so it need not be reentrant. Because sub-streams wait
+ * for each other's calls, callback time counts against every sub-stream's
+ * `recovery_timeout_ms` open deadline. With many sub-streams, a slow callback
+ * can make late ones time out and fail the whole create, so keep it fast.
+ *
+ * The FFI owns `auth->user_data` when `auth` is non-NULL and its size is in
+ * range. It calls `auth->free_user_data` once, including when another field
+ * check rejects the struct or the multiplexed create rejects the auth kind.
+ * With a NULL `auth`, or a size below the minimum or above 4096, the FFI does
+ * not take `auth->user_data`. A NULL free hook gives the caller no signal that
+ * the last auth callback has returned, so keep that data valid for the life of
+ * the process. An auth error is reported before other errors, such as a NULL SDK
+ * pointer, so it tells whether the FFI took `auth->user_data`.
+ *
+ * `ack_on_ack` and `ack_on_error` (either may be NULL) receive message IDs,
+ * which are opaque: they can be negative and are not ordered, so do not
+ * compare them. Each sub-stream delivers its callbacks on its own background
+ * task, so callbacks from different sub-streams may run concurrently and in no
+ * global order; `ack_user_data` must tolerate concurrent access.
+ * `error_message` is valid only during the call. `options->ack_on_ack` and
+ * `options->ack_on_error` must be NULL: they carry ordered offsets for
+ * ordinary streams and are rejected here. `options->ack_user_data` is ignored;
+ * pass the `ack_user_data` parameter instead. Close can return while a callback
+ * runs if it exceeds `callback_max_wait_time_ms` (default 5 s; see
+ * `zerobus_multiplexed_stream_close`). Free closes the callback gates, waits for
+ * callbacks already running, and drops callbacks that start after their gate
+ * closes.
+ *
+ * Once this function is called, the FFI owns
+ * `ack_user_data` and invokes `free_ack_user_data` (when set) exactly once,
+ * from any thread, after the last callback returns. The hook can run after this
+ * function returns, even when create fails, and after
+ * `zerobus_multiplexed_stream_free` returns. Never free `ack_user_data`
+ * yourself. With a NULL `free_ack_user_data` the caller keeps ownership, and
+ * `ack_user_data` must stay valid for the rest of the process. The free hooks
+ * (`free_ack_user_data` and `auth->free_user_data`) may run on an FFI runtime
+ * thread, including inside this create call, so they must only release the
+ * data and must not call any blocking `zerobus_*` function.
+ *
+ * Returns NULL on error; see `result` for details. Free the handle with
+ * `zerobus_multiplexed_stream_free`.
+ */
+struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct CZerobusSdk *sdk,
+                                                                        const char *table_name,
+                                                                        const uint8_t *descriptor_proto_bytes,
+                                                                        uintptr_t descriptor_proto_len,
+                                                                        const struct CStreamAuth *auth,
+                                                                        uintptr_t stream_count,
+                                                                        const struct CStreamConfigurationOptions *options,
+                                                                        void (*ack_on_ack)(int64_t message_id,
+                                                                                           void *user_data),
+                                                                        void (*ack_on_error)(int64_t message_id,
+                                                                                             const char *error_message,
+                                                                                             void *user_data),
+                                                                        void *ack_user_data,
+                                                                        void (*free_ack_user_data)(void *user_data),
+                                                                        struct CResult *result);
+
+/**
+ * Free a multiplexed stream handle (Beta).
+ *
+ * Call `zerobus_multiplexed_stream_close` first to flush pending records;
+ * freeing an open stream abandons them. Call free after close and every other
+ * call on the handle return. Do not start another call while free runs. Free
+ * closes the ack callback gates and waits for callbacks already running. A
+ * callback that starts after its gate closes is skipped. Callbacks must not
+ * call `zerobus_multiplexed_stream_*` functions except `_free`. A free called
+ * from a callback returns before that callback ends. The free hook runs once
+ * after the last callback returns.
+ */
+void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
+
+/**
+ * Flush and close every sub-stream (Beta).
+ *
+ * Call free after close and every other call on the handle return. Do not
+ * start a call while free is running. A free racing close is not supported.
+ *
+ * Returns false with `result` set on failure; the mux is closed either way.
+ * All ack callbacks have run when close returns, unless close waited longer
+ * than `callback_max_wait_time_ms` (default 5 s). With
+ * `has_callback_max_wait_time_ms` false there is no limit. After a timeout,
+ * a running callback can outlive close, and queued callbacks can still start
+ * after close returns, until free closes the ack gates. Free waits for a
+ * running callback before returning.
+ */
+bool zerobus_multiplexed_stream_close(struct CZerobusMultiplexedStream *mux,
+                                      struct CResult *result);
+
+/**
+ * Returns whether the mux is closed (Beta): either explicitly or because a
+ * call on it observed a sub-stream failure. A failure that no call has
+ * observed yet does not set it. Also returns true while a close is in
+ * progress and for a null handle.
+ */
+bool zerobus_multiplexed_stream_is_closed(struct CZerobusMultiplexedStream *mux);
 
 #ifdef __cplusplus
 }  // extern "C"
