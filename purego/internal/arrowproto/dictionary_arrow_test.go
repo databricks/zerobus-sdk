@@ -5,6 +5,7 @@ package arrowproto
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -415,8 +416,34 @@ func TestDictionaryIndexIgnoresBitmapWithoutNulls(t *testing.T) {
 	indexData.Release()
 	_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, buildTestArray(values), indices, false)
 	defer batch.Release()
-	_, err := p.EncodeRecordBatch(batch)
+	_, err := p.EstimateRecordBatchRetainedSize(batch)
 	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
+	_, err = p.EncodeRecordBatch(batch)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
+}
+
+// The fast-path bound of a signed index compares as uint64, so a 64-bit
+// index does not wrap to a negative bound.
+func TestSignedIndexFits(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		bits uint
+		want bool
+	}{
+		{127, 8, true},
+		{128, 8, false},
+		{1<<15 - 1, 16, true},
+		{1 << 15, 16, false},
+		{1<<31 - 1, 32, true},
+		{1 << 31, 32, false},
+		{0, 64, true},
+		{math.MaxInt, 64, true},
+		{-1, 64, false},
+	} {
+		if got := signedIndexFits(tc.n, tc.bits); got != tc.want {
+			t.Errorf("signedIndexFits(%d, %d) = %v, want %v", tc.n, tc.bits, got, tc.want)
+		}
+	}
 }
 
 // A dictionary long enough for the signed-index path still checks its values.

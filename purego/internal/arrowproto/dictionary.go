@@ -178,24 +178,33 @@ func dictionaryTypedExpansionWithSizer(
 	if cacheEntrySizes {
 		entrySizes = make([]int64, values.Len())
 	}
-	var largest int64
-	seen := make(map[*memory.Buffer]struct{})
-	for i := 0; i < max(values.Len(), 1); i++ {
-		window := rowWindow{offset: int64(values.Offset()) + int64(i), length: 1}
-		entrySize := sizeEntry(values, window, seen)
-		largest = max(largest, entrySize)
-		if i < len(entrySizes) {
-			entrySizes[i] = entrySize
-		}
-	}
+	// A null row costs the largest entry, or for a list or map only its
+	// validity and two offsets, since nulls have no children.
 	for typ.ID() == arrow.EXTENSION {
 		typ = typ.(arrow.ExtensionType).StorageType()
 	}
+	var largest int64
+	nullCharged := true
 	switch typ.ID() {
 	case arrow.LIST, arrow.MAP:
-		largest = 9 // validity and two offsets; nulls have no children
+		largest = 9
 	case arrow.LARGE_LIST:
 		largest = 17
+	default:
+		nullCharged = false
+	}
+	seen := make(map[*memory.Buffer]struct{})
+	if !nullCharged || cacheEntrySizes {
+		for i := 0; i < max(values.Len(), 1); i++ {
+			window := rowWindow{offset: int64(values.Offset()) + int64(i), length: 1}
+			entrySize := sizeEntry(values, window, seen)
+			if !nullCharged {
+				largest = max(largest, entrySize)
+			}
+			if i < len(entrySizes) {
+				entrySizes[i] = entrySize
+			}
+		}
 	}
 	overhead := saturatingProduct(bufferEntryCount(values), 32)
 	if rows == 0 {
@@ -294,6 +303,13 @@ func validateRecordFull(batch arrow.RecordBatch) error {
 	return nil
 }
 
+// signedIndexFits reports whether every entry of a dictionary of n values has
+// an index below the maximum of a signed index of bits bits. It compares as
+// uint64, so a 64-bit bound does not wrap.
+func signedIndexFits(n int, bits uint) bool {
+	return n >= 0 && uint64(n) < uint64(1)<<(bits-1)
+}
+
 // validateDictionaryColumn checks the layout, the values, and each index in a
 // valid slot. An index under a null slot is never read by take.
 func validateDictionaryColumn(col arrow.Array, dict *arrow.DictionaryType) error {
@@ -308,7 +324,7 @@ func validateDictionaryColumn(col arrow.Array, dict *arrow.DictionaryType) error
 	// With no null slot and a signed bound that cannot wrap, arrow-go's own
 	// check is exact.
 	if data.NullN() == 0 && !absentArrayData(data.Dictionary()) &&
-		(!signed || data.Dictionary().Len() < 1<<(bits-1)) {
+		(!signed || signedIndexFits(data.Dictionary().Len(), bits)) {
 		return array.ValidateFull(col)
 	}
 	if err := array.Validate(col); err != nil {
