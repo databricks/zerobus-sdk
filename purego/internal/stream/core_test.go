@@ -2563,16 +2563,19 @@ func TestCoreStreamPauseZeroCapReconnectsImmediately(t *testing.T) {
 
 // After a close signal, acks that the server sends after the half-close and
 // before EOF are applied, so recovery does not send those records again. This
-// holds when the pause wait is zero and when a positive wait has ended.
+// holds when the pause wait is zero and when a positive wait has ended, and
+// when a second close signal comes before the ack: the drain skips it.
 func TestCoreStreamZeroPauseWaitAppliesAcksBeforeEOF(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		maxWait  *time.Duration
-		duration time.Duration
+		name         string
+		maxWait      *time.Duration
+		duration     time.Duration
+		secondSignal bool
 	}{
 		{name: "zero StreamPausedMaxWait", maxWait: durationPtr(0), duration: time.Hour},
 		{name: "zero server duration", duration: 0},
 		{name: "positive wait that ends", duration: 50 * time.Millisecond},
+		{name: "second close signal before the ack", duration: 0, secondSignal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			first, second := newGracefulFakeRPC(), newFakeRPC()
@@ -2589,6 +2592,9 @@ func TestCoreStreamZeroPauseWaitAppliesAcksBeforeEOF(t *testing.T) {
 			case <-first.closeSent:
 			case <-time.After(time.Second):
 				t.Fatal("rotation did not half-close the request stream")
+			}
+			if tc.secondSignal {
+				first.closeSignalWithDuration(0)
 			}
 			first.ack(offset)
 			first.serverEnd()
