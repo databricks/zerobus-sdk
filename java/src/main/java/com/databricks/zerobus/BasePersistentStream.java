@@ -60,6 +60,12 @@ abstract class BasePersistentStream implements AutoCloseable {
     NativeLoader.ensureLoaded();
   }
 
+  /**
+   * Initializes this class. {@link ZerobusSdk} calls it before any native open, so a failed class
+   * init can't happen after a stream opens and leave its native handle with no owner.
+   */
+  static void initialize() {}
+
   // Native handle to the Rust persistent stream object.
   protected volatile long nativeHandle;
   // Protect isClosed() from a concurrent native handle destruction.
@@ -84,17 +90,9 @@ abstract class BasePersistentStream implements AutoCloseable {
    */
   protected BasePersistentStream(
       long nativeHandle, String tableName, StreamConfigurationOptions options) {
-    String id;
-    long watermark;
-    try {
-      id = nativeStreamId(nativeHandle);
-      watermark = nativeResumeWatermark(nativeHandle);
-    } catch (Throwable t) {
-      // No Java object owns the handle yet, so release it here. The native side can throw a
-      // ZerobusException without a declaration, so catch every Throwable.
-      nativeDestroy(nativeHandle);
-      throw t;
-    }
+    // If a read throws, no Java object owns the handle yet; the SDK's create destroys it.
+    String id = nativeStreamId(nativeHandle);
+    long watermark = nativeResumeWatermark(nativeHandle);
     this.nativeHandle = nativeHandle;
     this.tableName = tableName;
     this.options = options;
@@ -239,6 +237,18 @@ abstract class BasePersistentStream implements AutoCloseable {
   }
 
   /**
+   * Destroys a created stream that the caller's future could no longer deliver and whose close
+   * threw, without flushing it.
+   */
+  final void discardUnreturnedStream() {
+    long handle = nativeHandle;
+    if (handle != 0) {
+      nativeHandle = 0;
+      nativeDestroy(handle);
+    }
+  }
+
+  /**
    * Returns whether the stream is closed or closing, without waiting for stream operations. This
    * method may be called from an {@link AckCallback} or concurrently with another stream operation.
    * It may return true before {@link #close()} returns. Wait for close to return before calling
@@ -304,7 +314,7 @@ abstract class BasePersistentStream implements AutoCloseable {
 
   // ==================== Native methods implemented in Rust ====================
 
-  private static native void nativeDestroy(long handle);
+  static native void nativeDestroy(long handle);
 
   private static native String nativeStreamId(long handle);
 

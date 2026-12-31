@@ -32,13 +32,18 @@
 - A stream create, persistent `build()` or `resume()`, `recreateStream` or
   `recreateArrowStream` whose returned future the caller completed first, for example with
   `cancel` or `orTimeout`, no longer leaks the native stream that the SDK's open retries
-  still open after that. The SDK now closes that stream, or, for a recreate cancelled before
-  the new stream opens, destroys it without replaying the old stream's records. Only
-  completing the returned future itself counts: when a `get(timeout, unit)` times out, call
-  `cancel` on the future so the SDK closes the stream when it opens. If `cancel` returns
-  false, the future already completed: if it holds a stream, close it. The one-recreate entry
-  above says what a later recreate of the old stream does
-  ([#1507](https://github.com/databricks/zerobus-sdk/issues/1507)).
+  still open after that. The SDK now closes that stream, and destroys it if the close throws.
+  For a recreate cancelled before the new stream opens, it destroys the stream without
+  replaying the old stream's records. Only completing the returned future itself counts: when
+  a `get(timeout, unit)` times out, call `cancel` on the future so the SDK closes the stream
+  when it opens. If `cancel` returns false, the future already completed: if it holds a
+  stream, close it. The one-recreate entry above says what a later recreate of the old stream
+  does ([#1507](https://github.com/databricks/zerobus-sdk/issues/1507)).
+- When the Java stream object cannot be built after the native stream opens, for example on an
+  `OutOfMemoryError`, a stream create or `recreateStream` / `recreateArrowStream` now destroys
+  the native stream, and the returned future fails with the error. Before, the native stream and
+  its connection leaked. This covers every stream kind, including Arrow and persistent streams
+  ([#1652](https://github.com/databricks/zerobus-sdk/issues/1652)).
 
 - `isClosed()` returns without waiting for stream operations, reports `true` while the stream is closing, and works from an `AckCallback`. It is safe to call while another thread uses the stream. It can return `true` before `close()` returns. Wait for `close()` to return before recreating the stream or calling `getUnacked*`. Other stream methods are still not thread-safe ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
 

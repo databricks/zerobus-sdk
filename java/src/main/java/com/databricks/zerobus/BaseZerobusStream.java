@@ -47,6 +47,12 @@ abstract class BaseZerobusStream implements AutoCloseable {
     NativeLoader.ensureLoaded();
   }
 
+  /**
+   * Initializes this class. {@link ZerobusSdk} calls it before any native open, so a failed class
+   * init can't happen after a stream opens and leave its native handle with no owner.
+   */
+  static void initialize() {}
+
   // Native handle to the Rust stream object.
   protected volatile long nativeHandle;
   // Protect isClosed() from a concurrent native handle destruction.
@@ -270,7 +276,11 @@ abstract class BaseZerobusStream implements AutoCloseable {
     return recreateGuard.tryClaim();
   }
 
-  /** Destroys a replacement stream whose recovery replay failed, without flushing it again. */
+  /**
+   * Destroys a replacement stream whose recovery replay failed, without flushing it again. Also
+   * destroys a created stream that the caller's future could no longer deliver and whose close
+   * threw.
+   */
   final void discardFailedRecreation() {
     long handle = nativeHandle;
     if (handle != 0) {
