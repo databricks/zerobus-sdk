@@ -1370,6 +1370,29 @@ func TestNonNullableFieldRejectsNulls(t *testing.T) {
 	assertInvalidIPC(t, err, want)
 }
 
+// A non-nullable Null-type field, top level or nested, is accepted: it has no
+// validity buffer, and arrow-rs, which the Rust SDK uses, accepts it.
+func TestNonNullableNullTypeFieldIsAccepted(t *testing.T) {
+	nullField := arrow.Field{Name: "n", Type: arrow.Null}
+	structType := arrow.StructOf(nullField)
+	schema := arrow.NewSchema([]arrow.Field{nullField, {Name: "s", Type: structType}}, nil)
+	top := array.NewNull(2)
+	defer top.Release()
+	builder := array.NewStructBuilder(memory.DefaultAllocator, structType)
+	defer builder.Release()
+	builder.AppendValues([]bool{true, true})
+	builder.FieldBuilder(0).(*array.NullBuilder).AppendEmptyValues(2)
+	nested := builder.NewArray()
+	defer nested.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{top, nested}, 2)
+	defer record.Release()
+	// Typed batches only: arrow-go's IPC reader builds a Null array without
+	// its buffer slot, which ValidateRecordFull rejects before this check.
+	if _, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record); err != nil {
+		t.Fatalf("EncodeRecordBatch: %v", err)
+	}
+}
+
 // A nested non-nullable field may hold a null only under a null parent slot.
 func TestNonNullableNestedFieldRejectsNulls(t *testing.T) {
 	structType := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32})

@@ -348,7 +348,8 @@ type rowRange struct{ lo, hi int64 }
 // under a null parent slot is allowed, as arrow-rs checks it: arrow-go's
 // StructBuilder.AppendNull also appends child nulls. Struct, list, list
 // view, fixed-size list and map children are checked; union, dictionary and
-// run-end children are not. Invalid lengths or offsets are left to
+// run-end children are not. A Null-type array has no validity buffer, so it
+// has no null here, as in arrow-rs. Invalid lengths or offsets are left to
 // ValidateRecordFull.
 func nullInNonNullable(field arrow.Field, data arrow.ArrayData, ranges []rowRange, path string) (string, bool) {
 	if len(ranges) == 0 || !hasNonNullableField(field) {
@@ -362,9 +363,6 @@ func nullInNonNullable(field arrow.Field, data arrow.ArrayData, ranges []rowRang
 	typ := field.Type
 	for typ.ID() == arrow.EXTENSION {
 		typ = typ.(arrow.ExtensionType).StorageType()
-	}
-	if typ.ID() == arrow.NULL {
-		return path, !field.Nullable
 	}
 	var bitmap []byte
 	if data.NullN() != 0 && len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
