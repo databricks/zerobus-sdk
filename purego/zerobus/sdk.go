@@ -185,6 +185,11 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 // with a non-empty batch fail, and an IngestRecords call in flight returns
 // without a retry. Close does not wait for such a call, so its headers
 // provider can still run briefly after Close returns.
+//
+// Close returns each stream's failure and any error from closing a
+// connection. It does not report unacknowledged records, also when a
+// Stream.Close on the same stream is still flushing: check that Close result
+// or GetUnackedRecords.
 func (s *SDK) Close() error {
 	s.mu.Lock()
 	if s.closed {

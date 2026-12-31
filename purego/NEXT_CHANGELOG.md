@@ -13,7 +13,10 @@
   non-retryable error that the records were not flushed. Before, `Close` after
   `SDK.Close` returned nil while records were unacknowledged, or the stream's
   failure when every record was acknowledged. Get the unacknowledged records
-  with `GetUnackedRecords`.
+  with `GetUnackedRecords`. `SDK.Close` returns each stream's failure and any
+  error from closing a connection. It does not report unacknowledged records,
+  also when a `Stream.Close` on the same stream is still flushing: check that
+  `Close` result or `GetUnackedRecords`.
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
   next retry dials a new one. Previously every retry reused a connection that had
