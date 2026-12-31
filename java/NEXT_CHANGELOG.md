@@ -29,6 +29,17 @@
   Migration: recreate the stream that the recreate returned instead of the original
   stream again.
 
+- A stream create, persistent `build()` or `resume()`, `recreateStream` or
+  `recreateArrowStream` whose returned future the caller completed first, for example with
+  `cancel` or `orTimeout`, no longer leaks the native stream that the SDK's open retries
+  still open after that. The SDK now closes that stream, or, for a recreate cancelled before
+  the new stream opens, destroys it without replaying the old stream's records. Only
+  completing the returned future itself counts: when a `get(timeout, unit)` times out, call
+  `cancel` on the future so the SDK closes the stream when it opens. If `cancel` returns
+  false, the future already completed: if it holds a stream, close it. The one-recreate entry
+  above says what a later recreate of the old stream does
+  ([#1507](https://github.com/databricks/zerobus-sdk/issues/1507)).
+
 - `isClosed()` returns without waiting for stream operations, reports `true` while the stream is closing, and works from an `AckCallback`. It is safe to call while another thread uses the stream. It can return `true` before `close()` returns. Wait for `close()` to return before recreating the stream or calling `getUnacked*`. Other stream methods are still not thread-safe ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
 
 - The deprecated `ZerobusStream.ingestRecord()` waits for queue space before returning and no longer waits for the previous record's acknowledgment ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
