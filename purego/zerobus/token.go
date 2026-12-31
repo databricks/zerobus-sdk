@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 )
 
 // OAuthToken is returned by [GetToken]. String and GoString redact AccessToken.
@@ -42,10 +43,14 @@ func GetToken(
 	token, expiresAt, err := auth.MintToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
 	if err != nil {
 		var tokenErr *auth.TokenError
+		isTokenErr := errors.As(err, &tokenErr)
+		if !isTokenErr && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			err = sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument)
+		}
 		return OAuthToken{}, &Error{
 			Op:        "GetToken",
 			cause:     err,
-			retryable: errors.As(err, &tokenErr) && tokenErr.IsRetryable(),
+			retryable: isTokenErr && tokenErr.IsRetryable(),
 		}
 	}
 	return OAuthToken{AccessToken: token, ExpiresAt: expiresAt}, nil

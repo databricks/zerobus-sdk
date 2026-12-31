@@ -23,7 +23,7 @@ import (
 func NewPersonalAccessTokenHeadersProvider(token string) (HeadersProvider, error) {
 	provider, err := auth.NewPersonalAccessTokenHeadersProvider(token)
 	if err != nil {
-		return nil, &Error{Op: "NewPersonalAccessTokenHeadersProvider", cause: err, retryable: false}
+		return nil, invalidArgErr("NewPersonalAccessTokenHeadersProvider", err)
 	}
 	return provider, nil
 }
@@ -57,7 +57,7 @@ func (s *SDK) CreateStreamWithPersonalAccessToken(
 	const op = "CreateStreamWithPersonalAccessToken"
 	provider, err := auth.NewPersonalAccessTokenHeadersProvider(token)
 	if err != nil {
-		return nil, &Error{Op: op, cause: err, retryable: false}
+		return nil, invalidArgErr(op, err)
 	}
 	return s.createStream(ctx, op, tableName, provider, opts...)
 }

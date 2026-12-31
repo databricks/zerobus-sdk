@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -609,22 +610,19 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	build func() (Req, uint64, int64, error),
 ) (int64, error) {
 	if cs.isClosed() {
-		if err := cs.terminalErr(); err != nil {
-			return -1, err
-		}
-		return -1, errClosed
+		return -1, cs.closedErr()
 	}
 	cs.offsetMu.Lock()
 	closing := cs.closing
 	cs.offsetMu.Unlock()
 	if closing {
-		return -1, errClosed
+		return -1, cs.closedErr()
 	}
 	if cs.offsetExhausted.Load() {
 		return -1, ErrOffsetExhausted
 	}
 	if err := cs.buf.reserve(ctx, estimatedWeight); err != nil {
-		return -1, err
+		return -1, cs.closedCause(err)
 	}
 
 	msg, explicitUnits, actualWeight, err := build()
@@ -634,7 +632,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	}
 	if err := cs.buf.reconcileReservation(estimatedWeight, actualWeight); err != nil {
 		cs.buf.release(estimatedWeight)
-		return -1, err
+		return -1, cs.closedCause(err)
 	}
 	weight := actualWeight
 	units := explicitUnits
@@ -663,7 +661,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	if cs.closing {
 		cs.offsetMu.Unlock()
 		cs.buf.release(weight)
-		return -1, errClosed
+		return -1, cs.closedErr()
 	}
 	if cs.offsetExhausted.Load() {
 		cs.offsetMu.Unlock()
@@ -674,7 +672,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	cs.enc.stampOffset(msg, offset)
 	if err := cs.buf.appendUnits(offset, msg, units, weight); err != nil {
 		cs.offsetMu.Unlock()
-		return -1, err
+		return -1, cs.closedCause(err)
 	}
 	if offset == math.MaxInt64 {
 		cs.offsetExhausted.Store(true)
@@ -844,6 +842,23 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 	return cs.closeErr
 }
 
+// WaitFailedTeardown waits, bounded by ctx, until the teardown of a stream
+// that failed terminally ends. A failure wakes Flush and WaitForOffset callers
+// before the teardown ends, so GetUnackedBatches can still report
+// ErrStreamStillActive right after them. It returns nil at once for a stream
+// that has not failed.
+func (cs *CoreStream[Req, Resp]) WaitFailedTeardown(ctx context.Context) error {
+	if cs.terminalErr() == nil {
+		return nil
+	}
+	select {
+	case <-cs.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // IsClosed reports whether the stream has been closed or failed terminally.
 func (cs *CoreStream[Req, Resp]) IsClosed() bool {
 	return cs.isClosed()
@@ -856,6 +871,24 @@ func (cs *CoreStream[Req, Resp]) isClosed() bool {
 	default:
 		return false
 	}
+}
+
+// closedErr is the error for an ingest that a closed stream rejects: the
+// terminal cause marked ErrClosed after a failure, else errClosed.
+func (cs *CoreStream[Req, Resp]) closedErr() error {
+	if err := cs.terminalErr(); err != nil {
+		return sdkerrors.Mark(err, sdkerrors.ErrClosed)
+	}
+	return errClosed
+}
+
+// closedCause is closedErr for a buffer-closed error, else err. A failure
+// closes the buffer after it sets the terminal cause.
+func (cs *CoreStream[Req, Resp]) closedCause(err error) error {
+	if errors.Is(err, errClosed) {
+		return cs.closedErr()
+	}
+	return err
 }
 
 func (cs *CoreStream[Req, Resp]) terminalErr() error {

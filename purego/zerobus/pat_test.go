@@ -20,6 +20,19 @@ import (
 
 const testPAT = "dapi-test-token"
 
+func init() {
+	extraInvalidArgumentCases = append(extraInvalidArgumentCases,
+		invalidCase{"PAT provider", func(*zerobus.SDK) error {
+			_, err := zerobus.NewPersonalAccessTokenHeadersProvider("")
+			return err
+		}, nil, ""},
+		invalidCase{"PAT stream", func(s *zerobus.SDK) error {
+			_, err := s.CreateStreamWithPersonalAccessToken(context.Background(), "main.sales.orders", "", zerobus.WithJSON())
+			return err
+		}, nil, ""},
+	)
+}
+
 // The personal access token entry point shares the table name check.
 func TestCreateStreamWithPersonalAccessTokenRejectsInvalidTableBeforeDialing(t *testing.T) {
 	var dials atomic.Int64

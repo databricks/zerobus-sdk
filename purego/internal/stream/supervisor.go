@@ -223,8 +223,10 @@ superviseLoop:
 
 	// Terminal failure path.
 	cs.signalReady(err)
-	cs.wm.fail(err)
+	// Publish the error before waking Flush callers, so a caller that sees the
+	// failure also sees it in terminalErr.
 	cs.setTerminalErr(err)
+	cs.wm.fail(err)
 
 	if cs.dispatcher != nil {
 		// Retain records and queue one callback range.

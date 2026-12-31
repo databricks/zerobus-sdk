@@ -1273,7 +1273,7 @@ func TestUnaryClientInvalidProviderHeaderSendsNothing(t *testing.T) {
 	client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryRecoveryRetries(2))
 	// Invalid headers have the wrong retry classification; see databricks/zerobus-sdk#1150.
 	// The SDK's own check must reject the header, not gRPC.
-	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err == nil ||
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); !errors.Is(err, zerobus.ErrInvalidArgument) ||
 		!strings.Contains(err.Error(), "contains invalid value characters") {
 		t.Fatalf("got %v, want the SDK's invalid-header rejection", err)
 	}

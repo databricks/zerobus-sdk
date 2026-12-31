@@ -8,19 +8,20 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 )
 
 // errClosed is returned by buffer operations when the buffer has been closed.
-var errClosed = errors.New("stream: buffer closed")
+var errClosed = sdkerrors.Mark(errors.New("stream: buffer closed"), sdkerrors.ErrClosed)
 
 // errWatermarkClosed is returned when a clean Close makes an unacknowledged
 // WaitForOffset target permanently unreachable.
-var errWatermarkClosed = errors.New("stream: closed before offset was acknowledged")
+var errWatermarkClosed = sdkerrors.Mark(errors.New("stream: closed before offset was acknowledged"), sdkerrors.ErrClosed)
 
 // errClosedBeforeReady is returned when teardown happens before any successful
 // open completes.
-var errClosedBeforeReady = errors.New("stream: closed before first open completed")
+var errClosedBeforeReady = sdkerrors.Mark(errors.New("stream: closed before first open completed"), sdkerrors.ErrClosed)
 
 // ErrPayloadTooLarge marks an ingest call whose encoded request exceeds the
 // configured per-message limit.

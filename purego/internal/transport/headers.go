@@ -10,6 +10,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 )
 
 // gRPC metadata keys attached to ingestion streams. They are protocol-agnostic,
@@ -86,7 +88,7 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 		// opaquely, and validating first means a doubled invalid key reports as
 		// invalid rather than misleadingly as a duplicate.
 		if !isUsableAsHeaderKey(k) {
-			return nil, fmt.Errorf("transport: open %q: header key %q is not a valid gRPC metadata key", p.TableName, strings.TrimSpace(k))
+			return nil, sdkerrors.Mark(fmt.Errorf("transport: open %q: header key %q is not a valid gRPC metadata key", p.TableName, strings.TrimSpace(k)), sdkerrors.ErrInvalidArgument)
 		}
 		normalized := normalizeHeaderKey(k)
 		if strings.HasSuffix(normalized, "-bin") {
@@ -94,21 +96,21 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 			value := v
 			// Go's base64 decoder ignores CR and LF; metadata values must not.
 			if strings.ContainsAny(value, "\r\n") {
-				return nil, &invalidBinaryHeader{tableName: p.TableName, key: strings.TrimSpace(k)}
+				return nil, sdkerrors.Mark(&invalidBinaryHeader{tableName: p.TableName, key: strings.TrimSpace(k)}, sdkerrors.ErrInvalidArgument)
 			}
 			decoded, err := base64.StdEncoding.Strict().DecodeString(value)
 			if err != nil {
 				decoded, err = base64.RawStdEncoding.Strict().DecodeString(value)
 			}
 			if err != nil {
-				return nil, &invalidBinaryHeader{tableName: p.TableName, key: strings.TrimSpace(k)}
+				return nil, sdkerrors.Mark(&invalidBinaryHeader{tableName: p.TableName, key: strings.TrimSpace(k)}, sdkerrors.ErrInvalidArgument)
 			}
 			snapshot[k] = string(decoded)
 		} else if !isUsableAsHeaderValue(v) {
-			return nil, fmt.Errorf("transport: open %q: header %q contains invalid value characters", p.TableName, strings.TrimSpace(k))
+			return nil, sdkerrors.Mark(fmt.Errorf("transport: open %q: header %q contains invalid value characters", p.TableName, strings.TrimSpace(k)), sdkerrors.ErrInvalidArgument)
 		}
 		if _, exists := seenNormalizedKeys[normalized]; exists {
-			return nil, fmt.Errorf("transport: open %q: duplicate header key %q after normalization", p.TableName, normalized)
+			return nil, sdkerrors.Mark(fmt.Errorf("transport: open %q: duplicate header key %q after normalization", p.TableName, normalized), sdkerrors.ErrInvalidArgument)
 		}
 		seenNormalizedKeys[normalized] = struct{}{}
 	}

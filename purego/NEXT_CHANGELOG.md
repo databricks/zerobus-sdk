@@ -43,6 +43,10 @@
   `DescriptorProto` with a non-retryable error before it connects. Before, the SDK sent
   them to the server, and the error came from the server or from the first JSON ingest
   ([#1281](https://github.com/databricks/zerobus-sdk/issues/1281)).
+- An ingest that the stream's failure stops while it waits for stream capacity, while
+  it encodes, or at the final append now returns the stream's failure, which matches
+  `ErrClosed` and keeps its gRPC status. `Retryable(err)` follows that failure. Before,
+  it returned a bare "buffer closed" error without the cause.
 
 ### Documentation
 
@@ -61,4 +65,20 @@
 
 ### Deprecations
 
+- `(*Error).Retryable()` is deprecated. Use `zerobus.Retryable(err)`. The method
+  will be removed in v1.0.0.
+
 ### API Changes
+
+- Add error values for use with `errors.Is`: `ErrClosed`,
+  `ErrPayloadTooLarge`, `ErrStreamStillActive`, `ErrOffsetExhausted`, and
+  `ErrInvalidArgument`. Use grpc-go `status.FromError` or `status.Code` to
+  inspect a server gRPC status through an SDK error.
+- Add `SDK.RecreateStream`, which opens a new stream with the table, headers
+  provider and options of a closed or failed stream and queues its
+  unacknowledged records. Replay is at-least-once: a record that was not
+  acknowledged may already be durable. Each stream can be recreated once; a
+  second call returns an error that matches `ErrStreamRecreated`. When the
+  stream failed, `RecreateStream` waits for its teardown to end, bounded by the
+  context.
+- Add `ErrStreamRecreated` for use with `errors.Is`.

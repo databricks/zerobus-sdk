@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -92,7 +93,8 @@ func (s *Stream) encodeJSONRecord(record []byte) ([]byte, error) {
 	if s.jsonConverter == nil {
 		return nil, fmt.Errorf("JSON conversion is unavailable")
 	}
-	return s.jsonConverter.EncodeJSONBytes(record)
+	encoded, err := s.jsonConverter.EncodeJSONBytes(record)
+	return encoded, sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument)
 }
 
 func (s *Stream) encodeJSONBatchContext(ctx context.Context, records [][]byte) ([][]byte, error) {

@@ -23,6 +23,7 @@ import (
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/dynamicproto"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"github.com/databricks/zerobus-sdk/purego/internal/ucschema"
@@ -143,12 +144,12 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 
 	target, err := grpcTarget(zerobusEndpoint)
 	if err != nil {
-		return nil, &Error{Op: "New", cause: err, retryable: false}
+		return nil, invalidArgErr("New", err)
 	}
 
 	ua, err := userAgent(cfg)
 	if err != nil {
-		return nil, &Error{Op: "New", cause: err, retryable: false}
+		return nil, invalidArgErr("New", err)
 	}
 
 	dialOpts := []transport.DialOption{
@@ -249,7 +250,7 @@ func (s *SDK) CreateStream(
 		authOpts...,
 	)
 	if err != nil {
-		return nil, &Error{Op: "CreateStream", cause: err, retryable: false}
+		return nil, invalidArgErr("CreateStream", err)
 	}
 	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
 }
@@ -266,13 +267,96 @@ func (s *SDK) CreateStreamWithProvider(
 	opts ...StreamOption,
 ) (*Stream, error) {
 	if provider == nil {
-		return nil, &Error{
-			Op:        "CreateStreamWithProvider",
-			cause:     fmt.Errorf("headers provider is required"),
-			retryable: false,
-		}
+		return nil, invalidArgErr("CreateStreamWithProvider", fmt.Errorf("headers provider is required"))
 	}
 	return s.createStream(ctx, "CreateStreamWithProvider", tableName, provider, opts...)
+}
+
+// RecreateStream opens a new stream with the table, headers provider and
+// options of old, and queues the records that old did not get acknowledged, in
+// their original batches and order. Use it after old failed, or after its
+// Close returned an error, to replay those records. A record whose ingest
+// returned an error was never queued, so RecreateStream does not replay it.
+// The new stream assigns offsets from 0 again and shares old's ack callback.
+// old's last callbacks can still run while the new stream's callbacks start;
+// the order within one stream is kept. old can call OnError for records that
+// RecreateStream then replays. old must be closed or failed: an open stream
+// returns ErrStreamStillActive and opens nothing.
+//
+// A stream can be recreated once. A RecreateStream of old after one returned a
+// new stream, or while another RecreateStream of old runs, returns
+// ErrStreamRecreated and opens nothing: recreate the newest stream instead.
+// A RecreateStream that returns an error leaves old recreatable. Close old to
+// release its registration and connection. Drop references to old when its
+// retained records are no longer needed.
+//
+// ctx bounds the creation as for CreateStream, the wait for the teardown of a
+// stream that failed, and the wait for stream capacity while the records are
+// queued. RecreateStream does not flush: call
+// Flush on the new stream to wait for the replayed records.
+//
+// If queuing a record fails, RecreateStream stops the new stream without a
+// flush and returns the error. old still returns the same records from
+// GetUnackedBatches, so a later RecreateStream can try again. Records that the
+// new stream sent before the failure may already be durable, so a replay can
+// write them twice. Replay is at-least-once: a record that was not
+// acknowledged may already be durable.
+func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) {
+	const op = "RecreateStream"
+	if old == nil || old.core == nil || old.recreate == nil {
+		return nil, invalidArgErr(op, fmt.Errorf("stream is required"))
+	}
+	// Claim before the snapshot, so two calls cannot both replay old.
+	src := old.recreate
+	if err := src.claim(op); err != nil {
+		return nil, err
+	}
+	recreated := false
+	defer func() {
+		if recreated {
+			src.state.Store(recreateDone)
+		} else {
+			src.state.Store(recreateAvailable)
+		}
+	}()
+	// A failed stream wakes its Flush callers before its teardown ends, so
+	// wait for the teardown, as Close does, before reading its records.
+	if err := old.core.WaitFailedTeardown(ctx); err != nil {
+		return nil, wrapErr(op, err)
+	}
+	batches, err := old.core.GetUnackedBatches()
+	if err != nil {
+		// old is still open, or its records cannot be read back: retrying
+		// does not change either.
+		return nil, &Error{Op: op, cause: err, retryable: false}
+	}
+	st, err := s.createStreamConfigured(ctx, op, src.tableName, src.provider, src.config)
+	if err != nil {
+		return nil, err
+	}
+	for i, batch := range batches {
+		var ingestErr error
+		if len(batch) == 1 {
+			_, ingestErr = st.core.Ingest(ctx, batch[0])
+		} else {
+			_, ingestErr = st.core.IngestBatch(ctx, batch)
+		}
+		if ingestErr != nil {
+			terminal := st.core.Terminate()
+			_ = st.closeStreamConn()
+			s.forget(st)
+			// After a stream failure, the ingest error is that failure
+			// marked ErrClosed. The swap only drops the ErrClosed marker.
+			// Other errors, such as the caller's ctx, stay as they are.
+			if terminal != nil && errors.Is(ingestErr, ErrClosed) {
+				ingestErr = terminal
+			}
+			return nil, wrapErr(op, ingestErr)
+		}
+		batches[i] = nil
+	}
+	recreated = true
+	return st, nil
 }
 
 // FetchProtoDescriptorFromUC returns a protobuf descriptor built from a Unity
@@ -286,7 +370,7 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 	if s.isClosed() {
 		return nil, &Error{
 			Op:        "FetchProtoDescriptorFromUC",
-			cause:     fmt.Errorf("SDK is closed"),
+			cause:     errSDKClosed,
 			retryable: false,
 		}
 	}
@@ -310,7 +394,7 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 func ColumnsFromDescriptor(raw []byte) (map[string]struct{}, error) {
 	columns, err := columnsFromDescriptor(raw)
 	if err != nil {
-		return nil, &Error{Op: "ColumnsFromDescriptor", cause: err, retryable: false}
+		return nil, invalidArgErr("ColumnsFromDescriptor", err)
 	}
 	return columns, nil
 }
@@ -342,7 +426,7 @@ func (s *SDK) createStreamConfigured(
 ) (*Stream, error) {
 	tableName = strings.TrimSpace(tableName)
 	if err := validateStreamArgs(tableName, sc); err != nil {
-		return nil, &Error{Op: op, cause: err, retryable: false}
+		return nil, invalidArgErr(op, err)
 	}
 
 	params := stream.StreamParams{
@@ -374,9 +458,11 @@ func (s *SDK) createStreamConfigured(
 		}
 		return nil, wrapErr(op, err)
 	}
+	sc.descriptor = append([]byte(nil), sc.descriptor...)
 	st := &Stream{
 		core:                    core,
 		sdk:                     s,
+		recreate:                &recreateSource{tableName: tableName, provider: provider, config: sc},
 		recordType:              sc.recordType,
 		maxBatchRecords:         positiveOrDefault(sc.cfg.MaxBatchRecords, stream.DefaultMaxBatchRecords),
 		maxBufferedPayloadBytes: positiveOrDefault64(sc.cfg.MaxBufferedPayloadBytes, stream.DefaultMaxBufferedPayloadBytes),
@@ -386,6 +472,7 @@ func (s *SDK) createStreamConfigured(
 	}
 	if sc.recordType == zerobuspb.RecordType_PROTO {
 		st.jsonConverter, st.jsonConverterErr = dynamicproto.NewFromDescriptorProtoBytes(sc.descriptor)
+		st.jsonConverterErr = sdkerrors.Mark(st.jsonConverterErr, sdkerrors.ErrInvalidArgument)
 		st.conversionGate = make(chan struct{}, 1)
 	}
 	s.mu.Lock()
@@ -393,7 +480,7 @@ func (s *SDK) createStreamConfigured(
 		s.mu.Unlock()
 		// Stop the stream created before Close won the race.
 		_ = st.terminate()
-		return nil, &Error{Op: op, cause: fmt.Errorf("SDK is closed"), retryable: false}
+		return nil, &Error{Op: op, cause: errSDKClosed, retryable: false}
 	}
 	s.streams[st] = struct{}{}
 	s.mu.Unlock()
@@ -413,7 +500,7 @@ func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, false, fmt.Errorf("SDK is closed")
+		return nil, false, errSDKClosed
 	}
 	if !s.connectionPerStream {
 		return s.conn, false, nil
@@ -455,13 +542,13 @@ func (s *SDK) fetchProtoDescriptor(
 ) ([]byte, error) {
 	tableName = strings.TrimSpace(tableName)
 	if tableName == "" {
-		return nil, fmt.Errorf("table name is required")
+		return nil, sdkerrors.Mark(fmt.Errorf("table name is required"), sdkerrors.ErrInvalidArgument)
 	}
 	if strings.TrimSpace(clientID) == "" {
-		return nil, fmt.Errorf("clientID is required")
+		return nil, sdkerrors.Mark(fmt.Errorf("clientID is required"), sdkerrors.ErrInvalidArgument)
 	}
 	if strings.TrimSpace(clientSecret) == "" {
-		return nil, fmt.Errorf("clientSecret is required")
+		return nil, sdkerrors.Mark(fmt.Errorf("clientSecret is required"), sdkerrors.ErrInvalidArgument)
 	}
 
 	fetcher, err := ucschema.New(ucschema.Config{
@@ -472,7 +559,7 @@ func (s *SDK) fetchProtoDescriptor(
 		RequestTimeout:    s.dynamicSchemaFetchTimeout,
 	})
 	if err != nil {
-		return nil, err
+		return nil, sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument)
 	}
 	tableSchema, err := fetcher.FetchTableSchema(ctx, tableName)
 	if err != nil {
