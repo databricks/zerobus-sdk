@@ -214,12 +214,17 @@ func (s *ArrowStream) WaitForOffset(offset int64) error {
 
 // WaitForOffsetContext is WaitForOffset with caller context.
 func (s *ArrowStream) WaitForOffsetContext(ctx context.Context, offset int64) error {
+	if offset < 0 {
+		return &Error{Op: "WaitForOffset", cause: fmt.Errorf("offset %d is negative; offsets start at 0", offset), retryable: false}
+	}
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(ctx, offset))
 }
 
 // GetUnackedBatches returns standalone IPC streams for batches not acknowledged.
-// Call after Close, Abort, or terminal failure. Partial batches contain only the
-// unacknowledged rows. Repeated calls return independent copies for replay.
+// Call after Close, Abort, or terminal failure. After a terminal failure, the
+// call waits for the failed stream's teardown to end. Partial batches contain
+// only the unacknowledged rows. Repeated calls return independent copies for
+// replay.
 // Replay can duplicate a batch whose ack was lost.
 func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
 	batches, err := s.core.GetUnackedBatches()
@@ -229,29 +234,30 @@ func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
 	return batches, wrapErr("GetUnackedBatches", err)
 }
 
-// closeConn closes the dedicated connection once. A later caller waits for
-// that close until ctx ends.
-func (s *ArrowStream) closeConn(ctx context.Context) error {
+// closeConn closes the dedicated connection once. The first caller closes it.
+// A later caller waits for that close until ctx ends; finished is false when
+// ctx ended first.
+func (s *ArrowStream) closeConn(ctx context.Context) (finished bool, err error) {
 	if s.conn == nil {
-		return nil
+		return true, nil
 	}
 	first := false
 	s.connOnce.Do(func() { first = true })
 	if first {
 		s.connErr = s.conn.Close()
 		close(s.connDone)
-		return s.connErr
+		return true, s.connErr
 	}
 	select {
 	case <-s.connDone:
-		return s.connErr
-	default:
-	}
-	select {
-	case <-s.connDone:
-		return s.connErr
+		return true, s.connErr
 	case <-ctx.Done():
-		return ctx.Err()
+		select {
+		case <-s.connDone:
+			return true, s.connErr
+		default:
+			return false, ctx.Err()
+		}
 	}
 }
 
@@ -269,8 +275,8 @@ func (s *ArrowStream) CloseContext(ctx context.Context) error {
 	if !s.core.CloseFinished() {
 		return wrapErr("Close", coreErr) // the running close closes the connection
 	}
-	connErr := s.closeConn(ctx)
-	if connErr != nil && connErr == ctx.Err() {
+	finished, connErr := s.closeConn(ctx)
+	if !finished {
 		return wrapErr("Close", connErr) // the running close closes the connection
 	}
 	s.sdk.forget(s)
@@ -286,7 +292,9 @@ func (s *ArrowStream) Abort() error {
 }
 
 func (s *ArrowStream) terminate() error {
-	return errors.Join(s.core.Terminate(), s.closeConn(context.Background()))
+	coreErr := s.core.Terminate()
+	_, connErr := s.closeConn(context.Background())
+	return errors.Join(coreErr, connErr)
 }
 
 // IsClosed reports whether the stream is closed or has failed terminally.

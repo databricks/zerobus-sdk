@@ -717,9 +717,6 @@ func (cs *CoreStream[Req, Resp]) flushThrough(ctx context.Context, target int64)
 // caller context expires, FlushTimeout expires, or the stream fails. Prefer
 // Flush, which waits for exactly the records ingested so far.
 func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64) error {
-	if offset < 0 {
-		return wrapValidation(fmt.Errorf("offset %d is negative; offsets start at 0", offset))
-	}
 	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
 	defer cancel()
 	return cs.wm.waitFor(boundedCtx, offset)

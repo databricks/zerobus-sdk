@@ -908,106 +908,101 @@ func TestArrowStreamCloseContext(t *testing.T) {
 	}
 }
 
-type countingCloser struct{ closes atomic.Int32 }
-
-func (c *countingCloser) Close() error {
-	c.closes.Add(1)
-	return nil
-}
-
-// A CloseContext while another close flushes a queued batch returns at its
-// ctx and leaves the connection to that close; the first close keeps its own
-// result.
-func TestArrowStreamCloseContextDuringClose(t *testing.T) {
-	sdk, fake, schema := publicArrowSetup(t, false)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, WithWaitForReady(), WithFlushTimeout(500*time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := &countingCloser{}
-	st.conn = conn
-	batch := publicArrowBatch(t, schema)
-	defer batch.Release()
-	if _, err := st.IngestBatchOffset(batch); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-fake.received:
-	case <-time.After(10 * time.Second):
-		t.Fatal("batch not received")
-	}
-	first := make(chan error, 1)
-	go func() { first <- st.Close() }()
-	time.Sleep(50 * time.Millisecond) // let the first close start its flush
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer waitCancel()
-	if err := st.CloseContext(waitCtx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("close during close = %v, want context.DeadlineExceeded", err)
-	}
-	if n := conn.closes.Load(); n != 0 {
-		t.Fatalf("connection closed %d times before the first close ended", n)
-	}
-	if err := <-first; err == nil {
-		t.Fatal("first close succeeded with an unacknowledged batch")
-	}
-	if n := conn.closes.Load(); n != 1 {
-		t.Fatalf("connection closes = %d, want 1", n)
-	}
-}
-
+// stallingCloser wraps the real connection closer. Close blocks until release
+// is closed, then closes the real connection and returns err.
 type stallingCloser struct {
+	inner   io.Closer
+	err     error
+	closes  atomic.Int32
 	closing chan struct{}
 	release chan struct{}
 }
 
 func (c *stallingCloser) Close() error {
-	close(c.closing)
+	if c.closes.Add(1) == 1 {
+		close(c.closing)
+	}
 	<-c.release
-	return nil
+	_ = c.inner.Close()
+	return c.err
 }
 
-// A CloseContext during another close returns at its ctx, also while the first
-// close waits for the connection to close.
+// A CloseContext while another close closes the connection leaves the
+// connection to that close. If its ctx ends first, it returns the ctx error and
+// the stream stays registered. With a live ctx, it returns the result of the
+// connection close. The connection closes once.
 func TestArrowStreamConcurrentCloseContextStopsAtCtx(t *testing.T) {
-	sdk, _, schema := publicArrowSetup(t, true)
-	st := publicArrowCreate(t, sdk, schema)
-	conn := &stallingCloser{closing: make(chan struct{}), release: make(chan struct{})}
-	st.conn = conn
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			close(conn.release)
-		}
-	}
-	defer release()
-	first := make(chan error, 1)
-	go func() { first <- st.Close() }()
-	select {
-	case <-conn.closing:
-	case <-time.After(10 * time.Second):
-		t.Fatal("first close did not reach the connection close")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	second := make(chan error, 1)
-	go func() { second <- st.CloseContext(ctx) }()
-	select {
-	case err := <-second:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("second close = %v, want context.DeadlineExceeded", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("second CloseContext did not stop at its ctx")
-	}
-	release()
-	if err := <-first; err != nil {
-		t.Fatalf("first close = %v", err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatalf("close after the first close = %v", err)
+	closeFailed := errors.New("connection close failed")
+	for _, tc := range []struct {
+		name     string
+		closeErr error
+		ctxEnds  bool
+	}{
+		{name: "ctx ends first", ctxEnds: true},
+		{name: "live ctx gets the close result", closeErr: closeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sdk, _, schema := publicArrowSetup(t, true)
+			st := publicArrowCreate(t, sdk, schema)
+			if st.conn == nil {
+				t.Fatal("stream has no dedicated connection")
+			}
+			conn := &stallingCloser{inner: st.conn, err: tc.closeErr, closing: make(chan struct{}), release: make(chan struct{})}
+			st.conn = conn
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(conn.release) }) }
+			defer release()
+			first := make(chan error, 1)
+			go func() { first <- st.Close() }()
+			select {
+			case <-conn.closing:
+			case <-time.After(10 * time.Second):
+				t.Fatal("first close did not reach the connection close")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			if tc.ctxEnds {
+				ctx, cancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
+			}
+			defer cancel()
+			second := make(chan error, 1)
+			go func() { second <- st.CloseContext(ctx) }()
+			if tc.ctxEnds {
+				select {
+				case err := <-second:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("second close = %v, want context.DeadlineExceeded", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("second CloseContext did not stop at its ctx")
+				}
+				if n := sdk.OpenStreamCount(); n != 1 {
+					t.Fatalf("open streams after the timed-out close = %d, want 1", n)
+				}
+			}
+			release()
+			if err := <-first; !errors.Is(err, tc.closeErr) {
+				t.Fatalf("first close = %v, want %v", err, tc.closeErr)
+			}
+			if !tc.ctxEnds {
+				select {
+				case err := <-second:
+					if !errors.Is(err, closeFailed) {
+						t.Fatalf("second close = %v, want %v", err, closeFailed)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("second CloseContext did not return after the connection close")
+				}
+			}
+			if n := conn.closes.Load(); n != 1 {
+				t.Fatalf("connection closes = %d, want 1", n)
+			}
+			if n := sdk.OpenStreamCount(); n != 0 {
+				t.Fatalf("open streams after close = %d, want 0", n)
+			}
+			if err := st.Close(); !errors.Is(err, tc.closeErr) {
+				t.Fatalf("close after the first close = %v, want %v", err, tc.closeErr)
+			}
+		})
 	}
 }
 
