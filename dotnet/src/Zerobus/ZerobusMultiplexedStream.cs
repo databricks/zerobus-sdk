@@ -232,8 +232,8 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         {
             // Once this thread owns the dispose, an interrupt must not skip the teardown.
             // The lifetime's write lock can also wait, behind a blocking Flush or WaitForMessageId.
-            interrupted = IgnoringInterrupts(() => drained.GetAwaiter().GetResult());
-            interrupted |= IgnoringInterrupts(() => _lifetime.Dispose(true));
+            IgnoringInterrupts(() => drained.GetAwaiter().GetResult(), ref interrupted);
+            IgnoringInterrupts(() => _lifetime.Dispose(true), ref interrupted);
         }
         catch (ZerobusException ex) when (ex.ErrorCode == ZerobusErrorCode.BlockingInAckCallback)
         {
@@ -255,13 +255,12 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         if (interrupted) Thread.CurrentThread.Interrupt();
     }
 
-    // Returns true when an interrupt arrived; the caller re-arms it after teardown.
-    private static bool IgnoringInterrupts(Action wait)
+    // Sets interrupted when an interrupt arrived, also if wait then throws; the caller re-arms it.
+    private static void IgnoringInterrupts(Action wait, ref bool interrupted)
     {
-        var interrupted = false;
         while (true)
         {
-            try { wait(); return interrupted; }
+            try { wait(); return; }
             catch (ThreadInterruptedException) { interrupted = true; }
         }
     }
