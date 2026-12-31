@@ -328,6 +328,14 @@
 
 ### Internal Changes
 
+- The release workflows now install `cargo-zigbuild` 0.25.1 (was 0.23.0). Rust
+  1.101 passes `-mfix-cortex-a53-843419` to the linker for
+  `aarch64-unknown-linux-musl`, and the Zig 0.13 `cc` of the older
+  `cargo-zigbuild` rejected it, so the `linux-musl-aarch64` build failed
+  ([#1661](https://github.com/databricks/zerobus-sdk/issues/1661)). The new
+  `cargo-zigbuild` drops the flag, so the library links as it did for
+  `ffi/v1.9.0`.
+
 - Arrow IPC ingest (blocking and async) decodes from the caller's bytes with no
   full-batch copy; async validates once. `zerobus.h` doc text only; no ABI change.
 
