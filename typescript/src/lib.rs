@@ -2935,9 +2935,10 @@ impl ZerobusSdk {
     ///
     /// # Arguments
     ///
-    /// * `stream` - The terminally failed Arrow stream to recreate. The TypeScript wrapper
-    ///   must not have been closed because `close()` releases its native handle. A stream
-    ///   that failed for good can be recreated even though `isClosed` is `true`.
+    /// * `stream` - The terminally failed Arrow stream to recreate. A stream that failed for
+    ///   good can be recreated even though `isClosed` is `true`. Once `close()` was called
+    ///   on it, the recreate rejects with "Arrow stream has been closed", also while
+    ///   `close()` still runs.
     ///
     /// # Returns
     ///
@@ -2956,6 +2957,11 @@ impl ZerobusSdk {
         &self,
         stream: &ZerobusArrowStream,
     ) -> Result<ZerobusArrowStream> {
+        // `close()` sets the flag in its call, but its future may not hold the mutex yet,
+        // so this recreate could otherwise take it first and replay a closing stream.
+        if stream.closing.load(Ordering::Acquire) {
+            return Err(Error::from_reason("Arrow stream has been closed"));
+        }
         let inner_guard = stream.inner.lock().await;
         let rust_stream = inner_guard
             .as_ref()

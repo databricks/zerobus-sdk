@@ -1136,7 +1136,7 @@ describe('Arrow stream isClosed', () => {
         return Buffer.concat([frame, putResult]);
     }
 
-    it('reports true from the moment close() is called until it returns, and rejects later ingests', { timeout: 30_000 }, async () => {
+    it('reports true from the moment close() is called until it returns, and rejects later ingests and recreates', { timeout: 30_000 }, async () => {
         // The Flight endpoint sends the ready signal, then holds the ack of the first batch
         // until the test releases it, so close() stays in progress while it flushes.
         let releaseResponse!: () => void;
@@ -1182,6 +1182,7 @@ describe('Arrow stream isClosed', () => {
             await assert.rejects(stream.ingestBatch(batch()), /Arrow stream has been closed/);
             await assert.rejects(stream.flush(), /Arrow stream has been closed/);
             await assert.rejects(stream.waitForOffset(offset), /Arrow stream has been closed/);
+            await assert.rejects(sdk.recreateArrowStream(stream), /Arrow stream has been closed/);
             assert.strictEqual(stream.isClosed, true);
             // The endpoint holds the batch's ack, so close() must not have returned.
             const pending = Symbol('pending');
