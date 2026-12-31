@@ -394,6 +394,12 @@ def _block_on_noop(sdk: sync.ZerobusSdk) -> None:
     call does. Present only in a wheel built with ``--features testing``."""
     ...
 
+def _recreate_with_handoff(handoff: Any, stream: Any, *, pending: bool = False) -> Awaitable[Any]:
+    """TESTING ONLY: runs the native async recreate future with ``stream`` as a fake
+    core result, or one that never ends with ``pending``, and ends ``handoff`` the way
+    a real recreate does. Present only in a wheel built with ``--features testing``."""
+    ...
+
 # =============================================================================
 # SYNC SDK
 # =============================================================================
