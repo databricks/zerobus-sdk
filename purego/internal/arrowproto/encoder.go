@@ -5,6 +5,7 @@ package arrowproto
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 
@@ -89,6 +90,7 @@ type Protocol struct {
 	compression        Compression
 	allocator          memory.Allocator
 	admissionBaseBytes int64
+	shape              ipcShape
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -112,6 +114,21 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 	if err != nil {
 		return nil, err
 	}
+	shape := ipcShape{}
+	if shape.schema, err = ipcStreamSchemaSummary(schemaIPC); err != nil {
+		return nil, err
+	}
+	// A stream schema may spell metadata differently from ours, so the walk
+	// gets at least twice the protocol schema's work.
+	shape.schemaWork = 2 * shape.schema.work
+	for _, field := range ownedSchema.Fields() {
+		shape.columns = shape.columns.add(newIPCDemand(field.Type))
+		shape.dictionaries = ipcDictionaryDemands(field.Type, shape.dictionaries)
+	}
+	if len(shape.dictionaries) != len(shape.schema.dictionaryIDs) {
+		return nil, fmt.Errorf("arrow protocol: schema has %d dictionary fields, its IPC form has %d",
+			len(shape.dictionaries), len(shape.schema.dictionaryIDs))
+	}
 	return &Protocol{
 		schema:      ownedSchema,
 		compression: options.Compression,
@@ -119,6 +136,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		// Every payload repeats the schema, and materialization holds a second
 		// copy of it while writing, so both are charged up front.
 		admissionBaseBytes: admissionSlopBytes + 2*int64(len(schemaIPC)),
+		shape:              shape,
 	}, nil
 }
 
@@ -145,7 +163,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 // EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
 // returned payload keeps no reference to data.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
-	expansion, err := preflightIPCExpansion(data)
+	expansion, err := preflightIPCExpansion(data, p.shape)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -172,7 +190,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 // Invalid input is non-retryable, and EncodeIPC does not retain a reference to
 // data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
-	expansion, err := preflightIPCExpansion(data)
+	expansion, err := preflightIPCExpansion(data, p.shape)
 	if err != nil {
 		return 0, err
 	}
@@ -286,10 +304,18 @@ func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
 	return checkColumnRows(batch)
 }
 
-// checkColumnRows rejects a column whose length differs from the batch row
-// count, or a null in a non-nullable top-level field. NewRecordBatch only
-// rejects a column shorter than the batch.
+// checkColumnRows rejects a column count or length that differs from the
+// schema and batch, or a null in a non-nullable field. NewRecordBatch only
+// rejects a column shorter than the batch, and arrow-go ignores
+// Field.Nullable.
 func checkColumnRows(batch arrow.RecordBatch) error {
+	schema := batch.Schema()
+	if len(batch.Columns()) != schema.NumFields() {
+		return invalidIPC(fmt.Errorf(
+			"arrow protocol: RecordBatch column count %d does not match schema field count %d",
+			len(batch.Columns()), schema.NumFields(),
+		))
+	}
 	for index, column := range batch.Columns() {
 		if int64(column.Len()) != batch.NumRows() {
 			return invalidIPC(fmt.Errorf(
@@ -297,14 +323,254 @@ func checkColumnRows(batch arrow.RecordBatch) error {
 				index, column.Len(), batch.NumRows(),
 			))
 		}
-		if field := batch.Schema().Field(index); !field.Nullable && column.NullN() > 0 {
-			return invalidIPC(fmt.Errorf(
-				"arrow protocol: column %d (%q) is non-nullable but has %d nulls",
-				index, field.Name, column.NullN(),
-			))
+		field := schema.Field(index)
+		path, found, err := nullInNonNullable(field, column.Data(), 0, int64(column.Len()),
+			nullMask{}, false, field.Name)
+		if err != nil {
+			return invalidIPC(fmt.Errorf("arrow protocol: column %d (%q): %w", index, field.Name, err))
 		}
+		if !found {
+			continue
+		}
+		if path == field.Name {
+			return invalidIPC(fmt.Errorf(
+				"arrow protocol: column %d (%q) is non-nullable but has a null", index, field.Name))
+		}
+		return invalidIPC(fmt.Errorf(
+			"arrow protocol: column %d (%q) field %q is non-nullable but has a null",
+			index, field.Name, path))
 	}
 	return nil
+}
+
+// withNullSlots returns a copy of batch in which every Null-type array, also
+// under a child, a dictionary or an extension type, has its one buffer slot,
+// or nil when no array lacks it. arrow-go's IPC reader builds a Null array
+// with no buffers, which ValidateRecordFull rejects; arrow-rs accepts it.
+func withNullSlots(batch arrow.RecordBatch) arrow.RecordBatch {
+	var columns []arrow.Array
+	for index, column := range batch.Columns() {
+		data := nullSlots(column.Data())
+		if data == nil {
+			continue
+		}
+		if columns == nil {
+			columns = append([]arrow.Array(nil), batch.Columns()...)
+		}
+		columns[index] = array.MakeFromData(data)
+		data.Release()
+		defer columns[index].Release()
+	}
+	if columns == nil {
+		return nil
+	}
+	return array.NewRecordBatch(batch.Schema(), columns, batch.NumRows())
+}
+
+// nullSlots returns a copy of data with the slot that withNullSlots adds, or
+// nil when data needs none.
+func nullSlots(data arrow.ArrayData) arrow.ArrayData {
+	buffers := data.Buffers()
+	changed := false
+	storage := data.DataType()
+	for ext, ok := storage.(arrow.ExtensionType); ok; ext, ok = storage.(arrow.ExtensionType) {
+		storage = ext.StorageType()
+	}
+	if storage.ID() == arrow.NULL && len(buffers) == 0 {
+		buffers = []*memory.Buffer{nil}
+		changed = true
+	}
+	children := data.Children()
+	copied := false
+	for i, child := range data.Children() {
+		fixed := nullSlots(child)
+		if fixed == nil {
+			continue
+		}
+		if !copied {
+			children = append([]arrow.ArrayData(nil), children...)
+			copied = true
+		}
+		children[i] = fixed
+		defer fixed.Release()
+		changed = true
+	}
+	// Dictionary returns a typed nil when there is no dictionary.
+	dictionary, _ := data.Dictionary().(*array.Data)
+	if dictionary != nil {
+		if fixed := nullSlots(dictionary); fixed != nil {
+			dictionary = fixed.(*array.Data)
+			defer fixed.Release()
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if dictionary != nil {
+		return array.NewDataWithDictionary(data.DataType(), data.Len(), buffers,
+			data.NullN(), data.Offset(), dictionary)
+	}
+	return array.NewData(data.DataType(), data.Len(), buffers, children, data.NullN(), data.Offset())
+}
+
+// nullMask maps a child slot to the validity bit of its immediate parent:
+// bit slot/div of bitmap. A nil bitmap masks no slot.
+type nullMask struct {
+	bitmap []byte
+	div    int64
+}
+
+func (m nullMask) parentNull(slot int64) bool {
+	if m.bitmap == nil {
+		return false
+	}
+	bit := slot / m.div
+	return bit/8 < int64(len(m.bitmap)) && m.bitmap[bit/8]&(1<<(bit%8)) == 0
+}
+
+// nullInNonNullable reports the path of a non-nullable field that has a null
+// in slots [lo, hi) of data. It checks as arrow-rs does when it reads the
+// batch: each level only against its immediate parent. A struct child may
+// hold a null under a null struct slot, and a fixed-size list child under a
+// null list slot. A list, large list or map child may not hold a null in any
+// slot from the first offset to the last, as the IPC writer sends them. List
+// view, union, dictionary and run-end children are not checked. A top-level
+// Null-type column has no null, as arrow-rs counts its physical nulls; a
+// nested Null-type array is null in every slot, as arrow-rs counts its
+// logical nulls there. It returns an error for list offsets that do not
+// rise. Other invalid lengths or offsets are not checked here.
+func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, mask nullMask, nested bool, path string) (string, bool, error) {
+	if lo >= hi || !hasNonNullableField(field) {
+		return "", false, nil
+	}
+	if lo < 0 || hi > int64(data.Len()) {
+		return "", false, nil
+	}
+	typ := field.Type
+	for typ.ID() == arrow.EXTENSION {
+		typ = typ.(arrow.ExtensionType).StorageType()
+	}
+	offset := int64(data.Offset())
+	var bitmap []byte
+	if data.NullN() != 0 && len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
+		bitmap = data.Buffers()[0].Bytes()
+	}
+	allNull := nested && typ.ID() == arrow.NULL
+	if !field.Nullable && (bitmap != nil || allNull) {
+		for slot := lo; slot < hi; slot++ {
+			if mask.parentNull(slot) {
+				continue
+			}
+			bit := offset + slot
+			if allNull || (bit/8 < int64(len(bitmap)) && bitmap[bit/8]&(1<<(bit%8)) == 0) {
+				return path, true, nil
+			}
+		}
+	}
+	children := data.Children()
+	switch t := typ.(type) {
+	case *arrow.StructType:
+		if len(children) != t.NumFields() {
+			return "", false, nil
+		}
+		// Struct children stay parallel to the parent's offset.
+		childMask := nullMask{bitmap: bitmap, div: 1}
+		for i, child := range children {
+			childField := t.Field(i)
+			found, ok, err := nullInNonNullable(childField, child, offset+lo, offset+hi,
+				childMask, true, path+"."+childField.Name)
+			if ok || err != nil {
+				return found, ok, err
+			}
+		}
+	case arrow.ListLikeType:
+		if len(children) != 1 {
+			return "", false, nil
+		}
+		childLo, childHi, ok, err := listChildRange(typ, data, lo, hi, path)
+		if !ok || err != nil {
+			return "", false, err
+		}
+		var childMask nullMask
+		if fixed, isFixed := typ.(*arrow.FixedSizeListType); isFixed {
+			childMask = nullMask{bitmap: bitmap, div: int64(fixed.Len())}
+		}
+		elem := t.ElemField()
+		return nullInNonNullable(elem, children[0], childLo, childHi, childMask, true, path+"."+elem.Name)
+	}
+	return "", false, nil
+}
+
+func hasNonNullableField(field arrow.Field) bool {
+	if !field.Nullable {
+		return true
+	}
+	typ := field.Type
+	for typ.ID() == arrow.EXTENSION {
+		typ = typ.(arrow.ExtensionType).StorageType()
+	}
+	switch t := typ.(type) {
+	case *arrow.StructType:
+		for _, child := range t.Fields() {
+			if hasNonNullableField(child) {
+				return true
+			}
+		}
+	case arrow.ListLikeType:
+		if typ.ID() == arrow.LIST_VIEW || typ.ID() == arrow.LARGE_LIST_VIEW {
+			return false
+		}
+		return hasNonNullableField(t.ElemField())
+	}
+	return false
+}
+
+// listChildRange returns the child slots that list slots [lo, hi) select. A
+// fixed-size list maps them by its size; a list, large list or map maps them
+// to [offsets[lo], offsets[hi]) and returns an error when an offset in that
+// range is below the one before it. ok is false when the range cannot be read.
+func listChildRange(typ arrow.DataType, data arrow.ArrayData, lo, hi int64, path string) (childLo, childHi int64, ok bool, err error) {
+	offset := int64(data.Offset())
+	if fixed, isFixed := typ.(*arrow.FixedSizeListType); isFixed {
+		size := int64(fixed.Len())
+		if size <= 0 {
+			return 0, 0, false, nil
+		}
+		return (offset + lo) * size, (offset + hi) * size, true, nil
+	}
+	if typ.ID() == arrow.LIST_VIEW || typ.ID() == arrow.LARGE_LIST_VIEW {
+		return 0, 0, false, nil
+	}
+	buffers := data.Buffers()
+	if len(buffers) < 2 || buffers[1] == nil {
+		return 0, 0, false, nil
+	}
+	width := int64(4)
+	if typ.ID() == arrow.LARGE_LIST {
+		width = 8
+	}
+	raw := buffers[1].Bytes()
+	if offset+lo < 0 || (offset+hi+1)*width > int64(len(raw)) {
+		return 0, 0, false, nil
+	}
+	read := func(index int64) int64 {
+		if width == 8 {
+			return int64(binary.NativeEndian.Uint64(raw[index*8:]))
+		}
+		return int64(int32(binary.NativeEndian.Uint32(raw[index*4:])))
+	}
+	childLo = read(offset + lo)
+	previous := childLo
+	for index := offset + lo + 1; index <= offset+hi; index++ {
+		next := read(index)
+		if next < previous {
+			return 0, 0, false, fmt.Errorf("field %q has list offset %d below the offset %d before it",
+				path, next, previous)
+		}
+		previous = next
+	}
+	return childLo, previous, true, nil
 }
 
 func exactSchemaEqual(left, right *arrow.Schema) bool {
@@ -687,7 +953,11 @@ func (p *Protocol) decodeIPC(data []byte) (result arrow.RecordBatch, err error) 
 	if err := checkColumnRows(batch); err != nil {
 		return result, err
 	}
-	if err := array.ValidateRecordFull(batch); err != nil {
+	if fixed := withNullSlots(batch); fixed != nil {
+		result.Release()
+		result = fixed
+	}
+	if err := array.ValidateRecordFull(result); err != nil {
 		return result, fmt.Errorf("arrow protocol: IPC RecordBatch is invalid: %w", err)
 	}
 	if reader.Next() {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -788,6 +789,616 @@ func TestRecordBatchRejectsRowMismatch(t *testing.T) {
 	assertInvalidIPC(t, err, "arrow protocol: column 0 has 2 rows, RecordBatch has 1")
 }
 
+// ipcTestFrame is one message of an IPC stream: its byte range and header.
+type ipcTestFrame struct {
+	start, end int64
+	headerType byte
+	header     flatbuffers.Table
+}
+
+// ipcTestFrames splits an IPC stream into its messages, end marker excluded.
+func ipcTestFrames(t *testing.T, data []byte) []ipcTestFrame {
+	t.Helper()
+	var frames []ipcTestFrame
+	position := int64(0)
+	for position < int64(len(data)) {
+		if binary.LittleEndian.Uint32(data[position:position+4]) != ipcContinuationToken {
+			t.Fatal("test stream lacks continuation markers")
+		}
+		metadataLength := int64(binary.LittleEndian.Uint32(data[position+4 : position+8]))
+		if metadataLength == 0 {
+			break
+		}
+		metadata, next, err := takeIPCBytes(data, position+8, metadataLength)
+		if err != nil {
+			t.Fatalf("read IPC metadata: %v", err)
+		}
+		message, err := ipcRootTable(metadata)
+		if err != nil {
+			t.Fatalf("read IPC message table: %v", err)
+		}
+		headerTypePosition, _, err := ipcTableField(message, messageHeaderTypeSlot, 1)
+		if err != nil {
+			t.Fatalf("read IPC header type: %v", err)
+		}
+		var bodyLength int64
+		if bodyPosition, present, err := ipcTableField(message, messageBodyLengthSlot, 8); err != nil {
+			t.Fatalf("read IPC body length: %v", err)
+		} else if present {
+			bodyLength = int64(binary.LittleEndian.Uint64(message.Bytes[bodyPosition : bodyPosition+8]))
+		}
+		header, err := ipcMessageHeader(message)
+		if err != nil {
+			t.Fatalf("read IPC header: %v", err)
+		}
+		frames = append(frames, ipcTestFrame{position, next + bodyLength, message.Bytes[headerTypePosition], header})
+		position = next + bodyLength
+	}
+	return frames
+}
+
+// ipcTestDictionaryHeaders returns the two DictionaryBatch headers in data.
+func ipcTestDictionaryHeaders(t *testing.T, data []byte) []flatbuffers.Table {
+	t.Helper()
+	var headers []flatbuffers.Table
+	for _, frame := range ipcTestFrames(t, data) {
+		if frame.headerType == ipcHeaderDictionaryBatch {
+			headers = append(headers, frame.header)
+		}
+	}
+	if len(headers) != 2 {
+		t.Fatalf("dictionary messages = %d, want 2", len(headers))
+	}
+	return headers
+}
+
+// ipcTestSchemaFields returns the stream's Schema table and its top-level fields.
+func ipcTestSchemaFields(t *testing.T, data []byte) (flatbuffers.Table, []flatbuffers.Table) {
+	t.Helper()
+	schema := ipcTestFrames(t, data)[0].header
+	start, count := ipcTestVector(t, schema, schemaFieldsSlot)
+	fields := make([]flatbuffers.Table, count)
+	for index := range fields {
+		field, err := ipcIndirectTable(schema.Bytes, start+uint64(index)*4)
+		if err != nil {
+			t.Fatalf("schema field %d: %v", index, err)
+		}
+		fields[index] = field
+	}
+	return schema, fields
+}
+
+// ipcTestPointAt points the offset at position to target, both absolute.
+func ipcTestPointAt(table flatbuffers.Table, position, target uint64) {
+	binary.LittleEndian.PutUint32(table.Bytes[position:position+4], uint32(target-position))
+}
+
+// ipcTestSetDictionaryID sets the dictionary id of a dictionary-encoded field
+// whose id the writer stored.
+func ipcTestSetDictionaryID(t *testing.T, field flatbuffers.Table, id int64) {
+	t.Helper()
+	position, _, err := ipcTableField(field, fieldDictionarySlot, 4)
+	if err != nil {
+		t.Fatalf("dictionary encoding: %v", err)
+	}
+	encoding, err := ipcIndirectTable(field.Bytes, position)
+	if err != nil {
+		t.Fatalf("dictionary encoding: %v", err)
+	}
+	idPosition, present, err := ipcTableField(encoding, idSlot, 8)
+	if err != nil || !present {
+		t.Fatalf("dictionary id: present=%t err=%v", present, err)
+	}
+	binary.LittleEndian.PutUint64(encoding.Bytes[idPosition:idPosition+8], uint64(id))
+}
+
+// nullableSchema returns a schema of nullable fields a, b, ... of types.
+func nullableSchema(types ...arrow.DataType) *arrow.Schema {
+	fields := make([]arrow.Field, 0, len(types))
+	for index, dt := range types {
+		fields = append(fields, arrow.Field{Name: string(rune('a' + index)), Type: dt, Nullable: true})
+	}
+	return arrow.NewSchema(fields, nil)
+}
+
+// oneRowBatch returns a one-row batch of schema built by oneRowColumn.
+func oneRowBatch(schema *arrow.Schema) arrow.RecordBatch {
+	columns := make([]arrow.Array, 0, schema.NumFields())
+	for _, field := range schema.Fields() {
+		columns = append(columns, oneRowColumn(field.Type))
+	}
+	record := array.NewRecordBatch(schema, columns, 1)
+	for _, column := range columns {
+		column.Release()
+	}
+	return record
+}
+
+// oneRowColumn returns a one-row column of type dt: a valid row for a
+// dictionary or struct, so their children stay valid, and a null otherwise.
+func oneRowColumn(dt arrow.DataType) arrow.Array {
+	switch t := dt.(type) {
+	case *arrow.DictionaryType:
+		values := oneRowColumn(t.ValueType)
+		defer values.Release()
+		indices := array.NewBuilder(memory.DefaultAllocator, t.IndexType)
+		defer indices.Release()
+		indices.AppendEmptyValue()
+		index := indices.NewArray()
+		defer index.Release()
+		return array.NewDictionaryArray(t, index, values)
+	case *arrow.StructType:
+		children := make([]arrow.Array, 0, t.NumFields())
+		for _, field := range t.Fields() {
+			child := oneRowColumn(field.Type)
+			defer child.Release()
+			children = append(children, child)
+		}
+		column, err := array.NewStructArrayWithFields(children, t.Fields())
+		if err != nil {
+			panic(err)
+		}
+		return column
+	}
+	builder := array.NewBuilder(memory.DefaultAllocator, dt)
+	defer builder.Release()
+	builder.AppendNull()
+	return builder.NewArray()
+}
+
+// testExtension is a registered extension type over 16-byte values.
+type testExtension struct{ arrow.ExtensionBase }
+
+type testExtensionArray struct{ array.ExtensionArrayBase }
+
+func newTestExtension() *testExtension {
+	return &testExtension{arrow.ExtensionBase{Storage: &arrow.FixedSizeBinaryType{ByteWidth: 16}}}
+}
+func (*testExtension) ExtensionName() string { return "zerobus.test" }
+func (*testExtension) Serialize() string     { return "" }
+func (*testExtension) Deserialize(arrow.DataType, string) (arrow.ExtensionType, error) {
+	return newTestExtension(), nil
+}
+func (e *testExtension) ExtensionEquals(other arrow.ExtensionType) bool {
+	return other.ExtensionName() == e.ExtensionName()
+}
+func (*testExtension) ArrayType() reflect.Type { return reflect.TypeOf(testExtensionArray{}) }
+
+func registerTestExtension(t *testing.T) *testExtension {
+	t.Helper()
+	extension := newTestExtension()
+	if err := arrow.RegisterExtensionType(extension); err != nil && arrow.GetExtensionType(extension.ExtensionName()) == nil {
+		t.Fatalf("register extension: %v", err)
+	}
+	return extension
+}
+
+// TestIPCBufferDemandRejectsInconsistentBatch pins that a RecordBatch whose
+// buffer vector, field nodes or variadic counts disagree with the schema is
+// rejected before decode. arrow-go reads buffer entries without a bounds check.
+func TestIPCBufferDemandRejectsInconsistentBatch(t *testing.T) {
+	union := arrow.SparseUnionOf([]arrow.Field{{Name: "i", Type: arrow.PrimitiveTypes.Int32}}, []int8{0})
+	setLength := func(slot uint64, length uint32) func(*testing.T, flatbuffers.Table, flatbuffers.Table) {
+		return func(t *testing.T, _, batch flatbuffers.Table) {
+			start, _ := ipcTestVector(t, batch, slot)
+			binary.LittleEndian.PutUint32(batch.Bytes[start-4:start], length)
+		}
+	}
+	setVariadic := func(count int64) func(*testing.T, flatbuffers.Table, flatbuffers.Table) {
+		return func(t *testing.T, _, batch flatbuffers.Table) {
+			start, _ := ipcTestVector(t, batch, recordBatchVariadicSlot)
+			binary.LittleEndian.PutUint64(batch.Bytes[start:start+8], uint64(count))
+		}
+	}
+	setVersion := func(version int16) func(*testing.T, flatbuffers.Table, flatbuffers.Table) {
+		return func(t *testing.T, message, _ flatbuffers.Table) {
+			position, present, err := ipcTableField(message, messageVersionSlot, 2)
+			if err != nil || !present {
+				t.Fatalf("message version: present=%t err=%v", present, err)
+			}
+			binary.LittleEndian.PutUint16(message.Bytes[position:position+2], uint16(version))
+		}
+	}
+	for _, test := range []struct {
+		name  string
+		dt    arrow.DataType
+		patch func(t *testing.T, message, batch flatbuffers.Table)
+		want  string
+	}{
+		{"short buffer vector", arrow.BinaryTypes.Binary, setLength(recordBatchBuffersSlot, 2),
+			"declares 2 buffer entries, schema needs 3"},
+		{"missing field node", arrow.BinaryTypes.Binary, setLength(recordBatchNodesSlot, 0),
+			"has 0 field nodes, schema needs 1"},
+		{"missing variadic count", arrow.BinaryTypes.StringView, setLength(recordBatchVariadicSlot, 0),
+			"has 0 variadic buffer counts, schema has 1 view columns"},
+		{"negative variadic count", arrow.BinaryTypes.StringView, setVariadic(-1),
+			"variadic buffer count -1 is invalid"},
+		{"variadic count past buffers", arrow.BinaryTypes.StringView, setVariadic(99),
+			"variadic buffer count 99 is invalid"},
+		{"variadic total past buffers", arrow.BinaryTypes.StringView, setVariadic(1),
+			"declares 2 buffer entries, schema needs 3"},
+		// Before metadata V5 a union has a validity slot, so a V5 vector is short.
+		{"pre-V5 union", union, setVersion(int16(ipcMetadataV5) - 1), "declares 3 buffer entries, schema needs 4"},
+		// arrow-go reads the version signed, so -1 predates V5 too.
+		{"version -1 union", union, setVersion(-1), "declares 3 buffer entries, schema needs 4"},
+		// arrow-go loads dictionaries with pre-V5 rules and cannot read this one.
+		{"union dictionary", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: union}, nil,
+			"declares 3 buffer entries, schema needs 4"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			schema := nullableSchema(test.dt)
+			record := oneRowBatch(schema)
+			defer record.Release()
+			protocol := newProtocol(t, schema, Options{Allocator: allocator})
+			data := serializeRecords(t, schema, record)
+			if test.patch != nil {
+				message, batch, _ := ipcBatchParts(t, data)
+				test.patch(t, message, batch)
+			}
+			_, err := protocol.EncodeIPC(data)
+			assertInvalidIPCPrefix(t, err, "arrow protocol:")
+			if !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %q, want substring %q", err, test.want)
+			}
+			allocator.AssertSize(t, 0)
+		})
+	}
+}
+
+// TestIPCMetadataAliasesAreCharged pins that custom metadata is charged per
+// entry. arrow-go copies each entry, so offsets that alias one entry cost more
+// than their wire bytes, in the schema, in a nested field and in a batch.
+func TestIPCMetadataAliasesAreCharged(t *testing.T) {
+	big := strings.Repeat("m", 512<<10)
+	metadata := arrow.NewMetadata([]string{"k", "j"}, []string{big, "x"})
+	longKey := arrow.NewMetadata([]string{big, "j"}, []string{"v", "x"})
+	nested := nullableSchema(arrow.StructOf(arrow.Field{
+		Name: "c", Type: arrow.PrimitiveTypes.Int32, Nullable: true, Metadata: longKey,
+	}))
+	plain := idSchema(nil)
+	// The "schema" case's subtest releases ids.
+	ids := idBatch(t, memory.DefaultAllocator, plain, []int32{1})
+	for _, test := range []struct {
+		name   string
+		schema *arrow.Schema
+		record arrow.RecordBatch
+		vector func(t *testing.T, data []byte) (flatbuffers.Table, uint64)
+	}{
+		{"schema", idSchema(&metadata), ids, func(t *testing.T, data []byte) (flatbuffers.Table, uint64) {
+			schema, _ := ipcTestSchemaFields(t, data)
+			return schema, schemaCustomMetadataSlot
+		}},
+		{"nested field", nested, oneRowBatch(nested), func(t *testing.T, data []byte) (flatbuffers.Table, uint64) {
+			_, fields := ipcTestSchemaFields(t, data)
+			start, _ := ipcTestVector(t, fields[0], fieldChildrenSlot)
+			child, err := ipcIndirectTable(fields[0].Bytes, start)
+			if err != nil {
+				t.Fatalf("child field: %v", err)
+			}
+			return child, fieldCustomMetadataSlot
+		}},
+		{"batch", plain, array.NewRecordBatchWithMetadata(plain, ids.Columns(), 1, metadata),
+			func(t *testing.T, data []byte) (flatbuffers.Table, uint64) {
+				message, _, _ := ipcBatchParts(t, data)
+				return message, messageCustomMetadataSlot
+			}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			defer test.record.Release()
+			input := serializeRecords(t, test.schema, test.record)
+			protocol := newProtocol(t, test.schema, Options{})
+			original := estimateIPC(t, protocol, input)
+			table, slot := test.vector(t, input)
+			start, _ := ipcTestVector(t, table, slot)
+			binary.LittleEndian.PutUint32(table.Bytes[start+4:start+8],
+				binary.LittleEndian.Uint32(table.Bytes[start:start+4])-4)
+			// The second entry now repeats the first: arrow-go allocates big-1
+			// more bytes, and the estimate doubles its input.
+			want := 2 * (int64(len(big)) - 1)
+			if got := estimateIPC(t, protocol, input) - original; got != want {
+				t.Fatalf("aliased metadata raised estimate by %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+// Every metadata entry is charged its key and value bytes plus
+// metadataEntryOverheadBytes, as the typed path charges it, also when entries
+// alias one another: arrow-go builds strings and a slice entry for each one.
+func TestIPCMetadataChargesEachEntry(t *testing.T) {
+	metadata := arrow.NewMetadata([]string{"a", "b", "c"}, []string{"x", "y", "z"})
+	schema := idSchema(&metadata)
+	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1})
+	defer record.Release()
+	table, _ := ipcTestSchemaFields(t, serializeRecords(t, schema, record))
+	want := 3 * (2 + metadataEntryOverheadBytes)
+	for _, aliased := range []bool{false, true} {
+		if aliased {
+			start, _ := ipcTestVector(t, table, schemaCustomMetadataSlot)
+			first := start + uint64(binary.LittleEndian.Uint32(table.Bytes[start:start+4]))
+			for index := uint64(1); index < 3; index++ {
+				ipcTestPointAt(table, start+index*4, first)
+			}
+		}
+		total, entries, err := ipcKeyValueBytes(table, schemaCustomMetadataSlot, math.MaxInt64)
+		if err != nil || total != want || entries != 3 {
+			t.Fatalf("aliased=%t: ipcKeyValueBytes = (%d, %d, %v), want (%d, 3, nil)",
+				aliased, total, entries, err, want)
+		}
+	}
+}
+
+// TestIPCSchemaShapesDecodeEqual pins stream schemas whose IPC form differs
+// from ours but that arrow-go decodes to the protocol schema: a dictionary in
+// a dictionary's values, two fields sharing one dictionary id, and an
+// extension field without its empty extension metadata entry.
+func TestIPCSchemaShapesDecodeEqual(t *testing.T) {
+	extension := registerTestExtension(t)
+	stringDict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
+	nested := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.StructOf(
+		arrow.Field{Name: "child", Type: stringDict, Nullable: true},
+	)}
+	nameOnly := arrow.NewMetadata([]string{ipc.ExtensionTypeKeyName}, []string{extension.ExtensionName()})
+	for _, test := range []struct {
+		name           string
+		protocol, wire *arrow.Schema
+		patch          func(t *testing.T, data []byte) []byte
+	}{
+		{"nested dictionary", nullableSchema(nested), nil, nil},
+		{"shared dictionary id", nullableSchema(stringDict, stringDict), nil, func(t *testing.T, data []byte) []byte {
+			_, fields := ipcTestSchemaFields(t, data)
+			ipcTestSetDictionaryID(t, fields[1], 0)
+			frames := ipcTestFrames(t, data)
+			if id, err := ipcID(frames[2].header); err != nil || id != 1 {
+				t.Fatalf("third message has dictionary id %d (%v), want 1", id, err)
+			}
+			// Both fields now read the first dictionary.
+			return append(data[:frames[2].start:frames[2].start], data[frames[2].end:]...)
+		}},
+		{"extension without empty metadata", nullableSchema(extension), arrow.NewSchema([]arrow.Field{{
+			Name: "a", Type: extension.StorageType(), Nullable: true, Metadata: nameOnly,
+		}}, nil), nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			wire := test.wire
+			if wire == nil {
+				wire = test.protocol
+			}
+			record := oneRowBatch(wire)
+			defer record.Release()
+			data := serializeRecords(t, wire, record)
+			if test.patch != nil {
+				data = test.patch(t, data)
+			}
+			protocol := newProtocol(t, test.protocol, Options{})
+			estimateIPC(t, protocol, data)
+			if _, err := protocol.EncodeIPC(data); err != nil {
+				t.Fatalf("EncodeIPC: %v", err)
+			}
+		})
+	}
+}
+
+// TestIPCSchemaRejectsInconsistentFields pins the stream schema checks that run
+// in EstimateIPCRetainedSize, before arrow-go decodes the schema: field tables or metadata vectors that alias one
+// another, dictionary fields that do not pair with the protocol's, and the
+// nesting limit.
+func TestIPCSchemaRejectsInconsistentFields(t *testing.T) {
+	int32s := arrow.PrimitiveTypes.Int32
+	stringDict := &arrow.DictionaryType{IndexType: int32s, ValueType: arrow.BinaryTypes.String}
+	numberDict := &arrow.DictionaryType{IndexType: int32s, ValueType: arrow.PrimitiveTypes.Int64}
+	entries := func(count int) arrow.Metadata {
+		keys, values := make([]string, count), make([]string, count)
+		for index := range keys {
+			keys[index], values[index] = fmt.Sprint(index), "v"
+		}
+		return arrow.NewMetadata(keys, values)
+	}
+	// The first field has 100 metadata entries, the 99 others one each. When
+	// all share the first one's vector, the walk reads 10,000 entries, more
+	// than one per 4 input bytes.
+	sharedFields := make([]arrow.Field, 100)
+	for index := range sharedFields {
+		sharedFields[index] = arrow.Field{Name: fmt.Sprint("f", index), Type: int32s, Nullable: true, Metadata: entries(1)}
+	}
+	sharedFields[0].Metadata = entries(100)
+	metadataFields := arrow.NewSchema(sharedFields, nil)
+	for _, test := range []struct {
+		name           string
+		protocol, wire *arrow.Schema
+		patch          func(t *testing.T, schema flatbuffers.Table, fields []flatbuffers.Table)
+		want           string
+	}{
+		{"dropped field", nullableSchema(int32s, int32s), nil,
+			func(t *testing.T, schema flatbuffers.Table, _ []flatbuffers.Table) {
+				start, _ := ipcTestVector(t, schema, schemaFieldsSlot)
+				binary.LittleEndian.PutUint32(schema.Bytes[start-4:start], 1)
+			}, "does not exactly match"},
+		{"shared metadata vector", metadataFields, nil,
+			func(t *testing.T, _ flatbuffers.Table, fields []flatbuffers.Table) {
+				first, _, _ := ipcTableField(fields[0], fieldCustomMetadataSlot, 4)
+				vector := first + uint64(binary.LittleEndian.Uint32(fields[0].Bytes[first:first+4]))
+				for _, field := range fields[1:] {
+					position, _, _ := ipcTableField(field, fieldCustomMetadataSlot, 4)
+					ipcTestPointAt(field, position, vector)
+				}
+			}, "too many field or metadata references"},
+		{"fewer dictionary fields", nullableSchema(stringDict, stringDict), nullableSchema(stringDict, arrow.BinaryTypes.String),
+			nil, "has 1 dictionary fields, protocol schema has 2"},
+		{"more dictionary fields", nullableSchema(stringDict, arrow.BinaryTypes.String), nullableSchema(stringDict, stringDict),
+			nil, "has 2 dictionary fields, protocol schema has 1"},
+		{"shared id with another value type", nullableSchema(stringDict, numberDict), nil,
+			func(t *testing.T, _ flatbuffers.Table, fields []flatbuffers.Table) {
+				ipcTestSetDictionaryID(t, fields[1], 0)
+			}, "gives dictionary id 0 two value types"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			wire := test.wire
+			if wire == nil {
+				wire = test.protocol
+			}
+			record := oneRowBatch(wire)
+			defer record.Release()
+			data := serializeRecords(t, wire, record)
+			if test.patch != nil {
+				schema, fields := ipcTestSchemaFields(t, data)
+				test.patch(t, schema, fields)
+			}
+			_, err := newProtocol(t, test.protocol, Options{}).EstimateIPCRetainedSize(data)
+			assertInvalidIPCPrefix(t, err, "arrow protocol:")
+			if !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %q, want substring %q", err, test.want)
+			}
+		})
+	}
+
+	// A field table that aliases another passes the estimate, which charges
+	// each name copy, and fails the schema comparison at decode.
+	aliased := arrow.NewSchema([]arrow.Field{
+		{Name: "a", Type: int32s, Nullable: true}, {Name: "bb", Type: int32s, Nullable: true},
+	}, nil)
+	record := oneRowBatch(aliased)
+	defer record.Release()
+	data := serializeRecords(t, aliased, record)
+	schema, fields := ipcTestSchemaFields(t, data)
+	start, _ := ipcTestVector(t, schema, schemaFieldsSlot)
+	ipcTestPointAt(schema, start+4, uint64(fields[0].Pos))
+	protocol := newProtocol(t, aliased, Options{})
+	if _, err := protocol.EstimateIPCRetainedSize(data); err != nil {
+		t.Fatalf("aliased field table estimate: %v", err)
+	}
+	_, err := protocol.EncodeIPC(data)
+	assertInvalidIPC(t, err, "arrow protocol: IPC schema does not exactly match stream schema")
+
+	nestedType := arrow.DataType(int32s)
+	for depth := 1; depth <= ipcMaxSchemaDepth+1; depth++ {
+		nestedType = arrow.StructOf(arrow.Field{Name: "s", Type: nestedType, Nullable: true})
+		_, err := New(nullableSchema(nestedType), Options{})
+		if (err != nil) != (depth > ipcMaxSchemaDepth) {
+			t.Fatalf("leaf at depth %d: New error = %v", depth, err)
+		}
+	}
+}
+
+// TestIPCDictionaryDemandRejectsInconsistentBatch pins that a dictionary batch
+// is checked against its value type's buffer demand, and that a dictionary id
+// the schema does not declare is rejected. arrow-go loads dictionaries with the
+// same unchecked buffer reads it uses for RecordBatches.
+func TestIPCDictionaryDemandRejectsInconsistentBatch(t *testing.T) {
+	// Two dictionary fields: the writer omits id 0, so the second id is set.
+	dictionaryType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
+	schema := nullableSchema(dictionaryType, dictionaryType)
+	record := oneRowBatch(schema)
+	defer record.Release()
+
+	for _, test := range []struct {
+		name  string
+		patch func(t *testing.T, dictionaries []flatbuffers.Table)
+		want  string
+	}{
+		{"short buffer vector", func(t *testing.T, dictionaries []flatbuffers.Table) {
+			batch, err := ipcDictionaryRecordBatch(dictionaries[0])
+			if err != nil {
+				t.Fatalf("dictionary RecordBatch: %v", err)
+			}
+			start, _ := ipcTestVector(t, batch, recordBatchBuffersSlot)
+			binary.LittleEndian.PutUint32(batch.Bytes[start-4:start], 2)
+		}, "declares 2 buffer entries, schema needs 3"},
+		{"unknown id", func(t *testing.T, dictionaries []flatbuffers.Table) {
+			position, present, err := ipcTableField(dictionaries[1], idSlot, 8)
+			if err != nil || !present {
+				t.Fatalf("dictionary id: present=%t err=%v", present, err)
+			}
+			binary.LittleEndian.PutUint64(dictionaries[1].Bytes[position:position+8], 99)
+		}, "matches no dictionary field"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			protocol := newProtocol(t, schema, Options{Allocator: allocator})
+			data := serializeRecords(t, schema, record)
+			test.patch(t, ipcTestDictionaryHeaders(t, data))
+			_, err := protocol.EncodeIPC(data)
+			assertInvalidIPCPrefix(t, err, "arrow protocol:")
+			if !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %q, want substring %q", err, test.want)
+			}
+			allocator.AssertSize(t, 0)
+		})
+	}
+}
+
+// TestIPCBufferDemandMatchesWriter pins ipcBufferDemand against the buffer
+// entries and variadic counts arrow-go's writer emits for each type. The reader
+// consumes the same slots, so a mismatch means the preflight check is wrong.
+func TestIPCBufferDemandMatchesWriter(t *testing.T) {
+	extension := registerTestExtension(t)
+	union := []arrow.Field{
+		{Name: "i", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "s", Type: arrow.BinaryTypes.StringView},
+	}
+	for _, dt := range []arrow.DataType{
+		arrow.Null,
+		arrow.PrimitiveTypes.Int32,
+		arrow.FixedWidthTypes.Boolean,
+		&arrow.Decimal128Type{Precision: 10, Scale: 2},
+		arrow.BinaryTypes.String,
+		arrow.BinaryTypes.LargeString,
+		arrow.BinaryTypes.BinaryView,
+		arrow.BinaryTypes.StringView,
+		&arrow.FixedSizeBinaryType{ByteWidth: 4},
+		arrow.ListOf(arrow.PrimitiveTypes.Int32),
+		arrow.LargeListOf(arrow.BinaryTypes.StringView),
+		arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Int8),
+		arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32),
+		arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.BinaryTypes.StringView},
+			arrow.Field{Name: "b", Type: arrow.ListOf(arrow.BinaryTypes.String)},
+		),
+		arrow.SparseUnionOf(union, []int8{0, 1}),
+		arrow.DenseUnionOf(union, []int8{0, 1}),
+		arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, arrow.BinaryTypes.StringView),
+		&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String},
+		arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.LargeListViewOf(arrow.BinaryTypes.StringView),
+		extension,
+		arrow.StructOf(arrow.Field{Name: "d", Nullable: true, Type: &arrow.DictionaryType{
+			IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String,
+		}}),
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			schema := nullableSchema(dt)
+			record := oneRowBatch(schema)
+			defer record.Release()
+			data := serializeRecords(t, schema, record)
+			_, batch, _ := ipcBatchParts(t, data)
+
+			entries, views := ipcBufferDemand(dt, false)
+			_, nodes := ipcTestVector(t, batch, recordBatchNodesSlot)
+			if int64(nodes) != ipcNodes(dt) {
+				t.Fatalf("field nodes = %d, demand says %d", nodes, ipcNodes(dt))
+			}
+			_, buffers := ipcTestVector(t, batch, recordBatchBuffersSlot)
+			start, count, _, err := ipcVectorField(batch, recordBatchVariadicSlot, 8)
+			if err != nil {
+				t.Fatalf("variadic counts: %v", err)
+			}
+			var variadic int64
+			for index := range count {
+				variadic += int64(binary.LittleEndian.Uint64(
+					batch.Bytes[start+index*8 : start+index*8+8],
+				))
+			}
+			if int64(count) != views {
+				t.Fatalf("variadic count slots = %d, demand says %d", count, views)
+			}
+			if int64(buffers) != entries+variadic {
+				t.Fatalf("buffer entries = %d, demand says %d", buffers, entries+variadic)
+			}
+		})
+	}
+}
+
 func TestNonNullableFieldRejectsNulls(t *testing.T) {
 	schema := idSchema(nil)
 	builder := array.NewInt32Builder(memory.DefaultAllocator)
@@ -798,12 +1409,424 @@ func TestNonNullableFieldRejectsNulls(t *testing.T) {
 	record := array.NewRecordBatch(schema, []arrow.Array{column}, 2)
 	defer record.Release()
 	protocol := newProtocol(t, schema, Options{})
-	want := `arrow protocol: column 0 ("id") is non-nullable but has 1 nulls`
+	want := `arrow protocol: column 0 ("id") is non-nullable but has a null`
 
 	_, err := protocol.EncodeRecordBatch(record)
 	assertInvalidIPC(t, err, want)
 	_, err = protocol.EncodeIPC(serializeRecords(t, schema, record))
 	assertInvalidIPC(t, err, want)
+}
+
+// A Null-type field counts nulls as arrow-rs counts them. A top-level column
+// has none, also under an extension type or as dictionary values. Under a
+// struct, it is null in every slot, so a valid struct slot over a non-nullable
+// Null child is rejected. Each case also checks that the IPC reader's Null
+// arrays get their buffer slot.
+func TestNonNullableNullTypeField(t *testing.T) {
+	nullField := arrow.Field{Name: "n", Type: arrow.Null}
+	structType := arrow.StructOf(nullField)
+	nullStruct := func(valid ...bool) func() arrow.Array {
+		return func() arrow.Array {
+			builder := array.NewStructBuilder(memory.DefaultAllocator, structType)
+			defer builder.Release()
+			builder.AppendValues(valid)
+			builder.FieldBuilder(0).(*array.NullBuilder).AppendEmptyValues(len(valid))
+			return builder.NewArray()
+		}
+	}
+	nullDictionary := func() arrow.Array {
+		indices := array.NewInt8Builder(memory.DefaultAllocator)
+		defer indices.Release()
+		indices.AppendValues([]int8{0, 0}, nil)
+		index := indices.NewArray()
+		defer index.Release()
+		values := array.NewNull(1)
+		defer values.Release()
+		return array.NewDictionaryArray(
+			&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.Null}, index, values)
+	}
+	nullExtension := func() arrow.Array {
+		storage := array.NewNull(2)
+		defer storage.Release()
+		return array.NewExtensionArrayWithStorage(registerNullExtension(t), storage)
+	}
+	for _, tc := range []struct {
+		name     string
+		column   func() arrow.Array
+		nullable bool
+		want     string
+	}{
+		{name: "top-level column", column: func() arrow.Array { return array.NewNull(2) }},
+		{name: "struct child under valid slots", column: nullStruct(true, true), nullable: true,
+			want: `arrow protocol: column 0 ("v") field "v.n" is non-nullable but has a null`},
+		{name: "struct child under null slots", column: nullStruct(false, false), nullable: true},
+		{name: "dictionary values", column: nullDictionary},
+		{name: "extension storage", column: nullExtension},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			column := tc.column()
+			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: tc.nullable}}, nil)
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(column.Len()))
+			defer record.Release()
+			protocol := newProtocol(t, schema, Options{})
+			_, typedErr := protocol.EncodeRecordBatch(record)
+			_, ipcErr := protocol.EncodeIPC(serializeRecords(t, schema, record))
+			for _, err := range []error{typedErr, ipcErr} {
+				if tc.want == "" && err != nil {
+					t.Fatal(err)
+				} else if tc.want != "" {
+					assertInvalidIPC(t, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// nullExtensionType is a registered extension type over arrow.Null.
+type nullExtensionType struct{ arrow.ExtensionBase }
+
+func (*nullExtensionType) ExtensionName() string { return "zerobus.test.null" }
+func (*nullExtensionType) Serialize() string     { return "" }
+func (*nullExtensionType) Deserialize(arrow.DataType, string) (arrow.ExtensionType, error) {
+	return &nullExtensionType{arrow.ExtensionBase{Storage: arrow.Null}}, nil
+}
+func (e *nullExtensionType) ExtensionEquals(other arrow.ExtensionType) bool {
+	return other.ExtensionName() == e.ExtensionName()
+}
+func (*nullExtensionType) ArrayType() reflect.Type { return reflect.TypeOf(testExtensionArray{}) }
+
+func registerNullExtension(t *testing.T) *nullExtensionType {
+	t.Helper()
+	extension := &nullExtensionType{arrow.ExtensionBase{Storage: arrow.Null}}
+	if err := arrow.RegisterExtensionType(extension); err != nil && arrow.GetExtensionType(extension.ExtensionName()) == nil {
+		t.Fatalf("register extension: %v", err)
+	}
+	return extension
+}
+
+// A nested non-nullable field is checked as arrow-rs checks it. A struct or
+// fixed-size list child may hold a null under a null parent slot. A list,
+// large list or map child may not, and a list view child is not checked.
+func TestNonNullableNestedFieldRejectsNulls(t *testing.T) {
+	int32s := arrow.PrimitiveTypes.Int32
+	structType := arrow.StructOf(arrow.Field{Name: "a", Type: int32s})
+	listType := arrow.ListOfNonNullable(int32s)
+	appendInts := func(b array.Builder, valid ...bool) {
+		for _, ok := range valid {
+			if ok {
+				b.(*array.Int32Builder).Append(1)
+			} else {
+				b.AppendNull()
+			}
+		}
+	}
+	// threeLists fills [1], [null], [1].
+	threeLists := func(b array.Builder) {
+		list := b.(array.ListLikeBuilder)
+		for _, ok := range []bool{true, false, true} {
+			list.Append(true)
+			appendInts(list.ValueBuilder(), ok)
+		}
+	}
+	// threeStructs fills {1}, {null}, {1}.
+	threeStructs := func(b array.Builder) {
+		for _, ok := range []bool{true, false, true} {
+			b.(*array.StructBuilder).Append(true)
+			appendInts(b.(*array.StructBuilder).FieldBuilder(0), ok)
+		}
+	}
+	const listNull = `arrow protocol: column 0 ("v") field "v.item" is non-nullable but has a null`
+	const structNull = `arrow protocol: column 0 ("v") field "v.a" is non-nullable but has a null`
+	for _, tc := range []struct {
+		name   string
+		typ    arrow.DataType
+		fill   func(array.Builder)
+		column func() arrow.Array // when set, used instead of typ and fill
+		slice  [2]int64           // when set, the column is sliced to [lo, hi)
+		want   string
+	}{
+		{name: "struct child under valid slot", typ: structType, fill: func(b array.Builder) {
+			b.(*array.StructBuilder).Append(true)
+			b.(*array.StructBuilder).FieldBuilder(0).AppendNull()
+		}, want: structNull},
+		{name: "struct child under null slot", typ: structType, fill: func(b array.Builder) {
+			b.(*array.StructBuilder).AppendNull() // also appends a child null
+			b.(*array.StructBuilder).Append(true)
+			b.(*array.StructBuilder).FieldBuilder(0).(*array.Int32Builder).Append(1)
+		}},
+		{name: "list item in valid slot", typ: listType, fill: func(b array.Builder) {
+			b.(*array.ListBuilder).Append(true)
+			b.(*array.ListBuilder).ValueBuilder().AppendNull()
+		}, want: listNull},
+		{name: "list item in null slot", typ: listType, fill: func(b array.Builder) {
+			b.(*array.ListBuilder).Append(false)
+			b.(*array.ListBuilder).ValueBuilder().AppendNull()
+			b.(*array.ListBuilder).Append(true)
+			b.(*array.ListBuilder).ValueBuilder().(*array.Int32Builder).Append(1)
+		}, want: listNull},
+		{name: "sliced struct with the null", typ: structType, fill: threeStructs, slice: [2]int64{1, 3}, want: structNull},
+		{name: "sliced struct without the null", typ: structType, fill: threeStructs, slice: [2]int64{2, 3}},
+		{name: "sliced list with the null", typ: listType, fill: threeLists, slice: [2]int64{1, 3}, want: listNull},
+		{name: "sliced list without the null", typ: listType, fill: threeLists, slice: [2]int64{2, 3}},
+		{name: "large list item in valid slot", typ: arrow.LargeListOfNonNullable(int32s), fill: threeLists, want: listNull},
+		{name: "fixed-size list item in valid slot", typ: arrow.FixedSizeListOfNonNullable(1, int32s), fill: threeLists, want: listNull},
+		{name: "fixed-size list item in null slot", typ: arrow.FixedSizeListOfNonNullable(1, int32s), fill: func(b array.Builder) {
+			b.(*array.FixedSizeListBuilder).AppendNull() // also appends a child null
+			b.(*array.FixedSizeListBuilder).Append(true)
+			appendInts(b.(*array.FixedSizeListBuilder).ValueBuilder(), true)
+		}},
+		// arrow-go cannot build a map with a null key (NewMapData panics), so a
+		// non-nullable map value takes its place.
+		{name: "map with a null non-nullable value", column: mapWithNullValue,
+			want: `arrow protocol: column 0 ("v") field "v.entries.value" is non-nullable but has a null`},
+		{name: "overlapping list views with a null", column: overlappingListViews, want: ""},
+		// arrow-rs checks each level only against its immediate parent, so a
+		// null parent slot does not hide a grandchild null.
+		{name: "struct in struct under a null outer slot", column: nestedStructUnderNullSlot,
+			want: `arrow protocol: column 0 ("v") field "v.s.b" is non-nullable but has a null`},
+		{name: "list in struct under a null struct slot", column: listUnderNullStructSlot,
+			want: `arrow protocol: column 0 ("v") field "v.l.item" is non-nullable but has a null`},
+		{name: "list offsets that fall", column: fallingListOffsets,
+			want: `arrow protocol: column 0 ("v"): field "v" has list offset 1 below the offset 2 before it`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var column arrow.Array
+			if tc.column != nil {
+				column = tc.column()
+			} else {
+				builder := array.NewBuilder(memory.DefaultAllocator, tc.typ)
+				defer builder.Release()
+				tc.fill(builder)
+				column = builder.NewArray()
+			}
+			if tc.slice != [2]int64{} {
+				sliced := array.NewSlice(column, tc.slice[0], tc.slice[1])
+				column.Release()
+				column = sliced
+			}
+			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: true}}, nil)
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(column.Len()))
+			defer record.Release()
+			protocol := newProtocol(t, schema, Options{})
+			input := serializeRecords(t, schema, record)
+			_, typedErr := protocol.EncodeRecordBatch(record)
+			_, ipcErr := protocol.EncodeIPC(input)
+			for _, err := range []error{typedErr, ipcErr} {
+				if tc.want == "" && err != nil {
+					t.Fatal(err)
+				} else if tc.want != "" {
+					assertInvalidIPC(t, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// nullInt32Data returns one null int32 slot.
+func nullInt32Data() arrow.ArrayData {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.AppendNull()
+	values := builder.NewArray()
+	defer values.Release()
+	values.Data().Retain()
+	return values.Data()
+}
+
+// nullSlotStruct returns one struct slot that is null, over child.
+func nullSlotStruct(field arrow.Field, child arrow.ArrayData) arrow.Array {
+	defer child.Release()
+	data := array.NewData(arrow.StructOf(field), 1,
+		[]*memory.Buffer{memory.NewBufferBytes([]byte{0})}, []arrow.ArrayData{child}, 1, 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// nestedStructUnderNullSlot returns struct<s: struct<b: int32 not null>> with
+// the outer slot null, the inner slot valid and b null. arrow-go builders
+// cannot build it; IPC from other writers can.
+func nestedStructUnderNullSlot() arrow.Array {
+	b := arrow.Field{Name: "b", Type: arrow.PrimitiveTypes.Int32}
+	bData := nullInt32Data()
+	defer bData.Release()
+	inner := array.NewData(arrow.StructOf(b), 1, []*memory.Buffer{nil}, []arrow.ArrayData{bData}, 0, 0)
+	return nullSlotStruct(arrow.Field{Name: "s", Type: inner.DataType(), Nullable: true}, inner)
+}
+
+// listUnderNullStructSlot returns struct<l: list<int32 not null>> with the
+// struct slot null over the list [null].
+func listUnderNullStructSlot() arrow.Array {
+	return nullSlotStruct(arrow.Field{Name: "l", Type: arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32), Nullable: true},
+		listData([]int32{0, 1}, true))
+}
+
+// fallingListOffsets returns list<int32 not null> with offsets 0, 2, 1, 3.
+func fallingListOffsets() arrow.Array {
+	data := listData([]int32{0, 2, 1, 3}, false)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// listData returns list<int32 not null> data with offsets over as many int32
+// values as the last offset; the first value is null when null is set.
+func listData(offsets []int32, null bool) arrow.ArrayData {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	for index := range offsets[len(offsets)-1] {
+		if null && index == 0 {
+			builder.AppendNull()
+		} else {
+			builder.Append(1)
+		}
+	}
+	values := builder.NewArray()
+	defer values.Release()
+	return array.NewData(arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32), len(offsets)-1,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets))},
+		[]arrow.ArrayData{values.Data()}, 0, 0)
+}
+
+// mapWithNullValue returns one map entry {1: null} whose value field is
+// non-nullable. MapBuilder refuses that null, so the array is built by hand.
+func mapWithNullValue() arrow.Array {
+	int32s := arrow.PrimitiveTypes.Int32
+	typ := arrow.MapOfFields(arrow.Field{Name: "key", Type: int32s}, arrow.Field{Name: "value", Type: int32s})
+	keys := array.NewInt32Builder(memory.DefaultAllocator)
+	defer keys.Release()
+	keys.Append(1)
+	key := keys.NewArray()
+	defer key.Release()
+	values := array.NewInt32Builder(memory.DefaultAllocator)
+	defer values.Release()
+	values.AppendNull()
+	value := values.NewArray()
+	defer value.Release()
+	entries := array.NewData(typ.Elem(), 1, []*memory.Buffer{nil},
+		[]arrow.ArrayData{key.Data(), value.Data()}, 0, 0)
+	defer entries.Release()
+	data := array.NewData(typ, 1,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1}))},
+		[]arrow.ArrayData{entries}, 0, 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// overlappingListViews returns 10,000 list views that all select the same
+// 10,000 child slots, one of them null. arrow-rs does not check list view
+// children, so neither does the encoder; a check would walk 10^8 slots.
+func overlappingListViews() arrow.Array {
+	const rows = 10_000
+	values := array.NewInt32Builder(memory.DefaultAllocator)
+	defer values.Release()
+	for i := range rows {
+		if i == rows/2 {
+			values.AppendNull()
+		} else {
+			values.Append(int32(i))
+		}
+	}
+	child := values.NewArray()
+	defer child.Release()
+	offsets := make([]int32, rows)
+	sizes := make([]int32, rows)
+	for i := range sizes {
+		sizes[i] = rows
+	}
+	data := array.NewData(arrow.ListViewOfNonNullable(arrow.PrimitiveTypes.Int32), rows,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets)),
+			memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(sizes))},
+		[]arrow.ArrayData{child.Data()}, 0, 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// ipcTestShortenName renames every schema field named from to the shorter to,
+// in place: the string length shrinks and the rest of its bytes stay padding.
+func ipcTestShortenName(t *testing.T, data []byte, from, to string) {
+	t.Helper()
+	schema := ipcTestFrames(t, data)[0].header
+	start, count := ipcTestVector(t, schema, schemaFieldsSlot)
+	renamed := 0
+	err := walkIPCFields(schema.Bytes, start, count, 0, func(field flatbuffers.Table) error {
+		position, present, err := ipcTableField(field, fieldNameSlot, 4)
+		if err != nil || !present {
+			return err
+		}
+		str := position + uint64(binary.LittleEndian.Uint32(field.Bytes[position:]))
+		if string(field.Bytes[str+4:str+4+uint64(binary.LittleEndian.Uint32(field.Bytes[str:]))]) != from {
+			return nil
+		}
+		binary.LittleEndian.PutUint32(field.Bytes[str:], uint32(len(to)))
+		copy(field.Bytes[str+4:], to)
+		field.Bytes[str+4+uint64(len(to))] = 0
+		renamed++
+		return nil
+	})
+	if err != nil || renamed == 0 {
+		t.Fatalf("rename %q: renamed %d fields, err %v", from, renamed, err)
+	}
+}
+
+// arrow-go ignores list and fixed-size list child names when it compares
+// types, and its IPC reader renames map children, so IPC with other child
+// names is accepted. arrow-go compares large list child names, so a large list
+// still needs the stream's child name.
+func TestIPCAcceptsOtherNestedChildNames(t *testing.T) {
+	int32s := arrow.PrimitiveTypes.Int32
+	element := arrow.Field{Name: "element", Type: int32s, Nullable: true}
+	for _, tc := range []struct {
+		name           string
+		protocol, wire arrow.DataType
+		rename         [][2]string
+	}{
+		{name: "list child element", protocol: arrow.ListOf(int32s), wire: arrow.ListOfField(element)},
+		{name: "fixed-size list child element", protocol: arrow.FixedSizeListOf(2, int32s), wire: arrow.FixedSizeListOfField(2, element)},
+		{name: "map child names", protocol: arrow.MapOf(int32s, int32s), wire: arrow.MapOf(int32s, int32s),
+			rename: [][2]string{{"entries", "kv"}, {"value", "v"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			protocolSchema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: tc.protocol, Nullable: true}}, nil)
+			wireSchema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: tc.wire, Nullable: true}}, nil)
+			record := oneRowBatch(wireSchema)
+			defer record.Release()
+			data := serializeRecords(t, wireSchema, record)
+			for _, r := range tc.rename {
+				ipcTestShortenName(t, data, r[0], r[1])
+			}
+			protocol := newProtocol(t, protocolSchema, Options{})
+			if _, err := protocol.EstimateIPCRetainedSize(data); err != nil {
+				t.Fatalf("EstimateIPCRetainedSize: %v", err)
+			}
+			encodeIPC(t, protocol, data)
+		})
+	}
+}
+
+// extraColumnBatch returns the stream schema but one more column than it has
+// fields, as a caller's own RecordBatch implementation can.
+type extraColumnBatch struct {
+	arrow.RecordBatch
+	extra arrow.Array
+}
+
+func (b extraColumnBatch) Columns() []arrow.Array {
+	return append(append([]arrow.Array{}, b.RecordBatch.Columns()...), b.extra)
+}
+
+func TestRecordBatchRejectsExtraColumns(t *testing.T) {
+	schema := idSchema(nil)
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.Append(1)
+	column := builder.NewArray()
+	defer column.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+	defer record.Release()
+	protocol := newProtocol(t, schema, Options{})
+	_, err := protocol.EncodeRecordBatch(extraColumnBatch{RecordBatch: record, extra: column})
+	assertInvalidIPC(t, err, "arrow protocol: RecordBatch column count 2 does not match schema field count 1")
 }
 
 func TestIPCRetainedSizeCoversCanonicalPayload(t *testing.T) {
