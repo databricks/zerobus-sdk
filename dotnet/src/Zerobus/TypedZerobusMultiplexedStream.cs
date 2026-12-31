@@ -35,7 +35,8 @@ namespace Databricks.Zerobus;
 /// Other operations fail with <see cref="ObjectDisposedException"/> while or after Dispose runs;
 /// <see cref="IsClosed"/> can still report the state while disposal is in progress.
 /// Do not call any blocking multiplexed method from an SDK callback. From an ack callback,
-/// async methods and async creates may be called, but do not wait for their tasks there.
+/// async methods other than <see cref="DisposeAsync"/> and async creates may be called, but
+/// do not wait for their tasks there.
 /// The SDK rejects the blocking calls from a mux callback before any lock, with
 /// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. The rejected calls are listed in
 /// the remarks of <see cref="IMultiplexedAckCallback"/>. A rejected call leaves the stream
@@ -128,11 +129,14 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
     /// can run after close returns; see <see cref="IMultiplexedAckCallback"/>.
     /// </summary>
     /// <remarks>
-    /// After a close failure, later calls succeed without repeating the native
-    /// close unless the failure occurred before native close ran and the stream
-    /// is still open; then a later call tries again. A later successful close
-    /// does not confirm durability. Do not call Close from any SDK callback. A
-    /// blocking-call rejection leaves the stream open.
+    /// Close and CloseAsync share one close attempt. If the native close runs and fails, one
+    /// caller gets the failure, and a later close succeeds without a new native close unless
+    /// the stream is still open. A failure before the native close started goes to every
+    /// caller, and a later close tries again. A canceled wait, an interrupted Close, or a
+    /// CloseAsync started in an SDK callback (its own task still faults) does not take the
+    /// failure, so a later close reports it.
+    /// A later successful close does not confirm durability. Do not call Close from any SDK
+    /// callback. A blocking-call rejection leaves the stream open.
     /// </remarks>
     /// <exception cref="ZerobusException">The flush or close failed.</exception>
     public void Close() => _inner.Close();
@@ -140,10 +144,13 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
     /// <summary>Flushes and closes every sub-stream asynchronously. The stream stays valid
     /// for <c>GetUnackedRecords()</c> until it is disposed.</summary>
     /// <remarks>
-    /// Close and CloseAsync share one close attempt: after a caller has received a close
-    /// failure, later close calls succeed without repeating the native close, unless the
-    /// failure left the stream open; a wait canceled before the close finished has not
-    /// received the failure, so a later close reports it. CloseAsync waits for calls in progress
+    /// Close and CloseAsync share one close attempt. If the native close runs and fails, one
+    /// caller gets the failure, and a later close succeeds without a new native close unless
+    /// the stream is still open. A failure before the native close started goes to every
+    /// caller, and a later close tries again. A canceled wait, an interrupted Close, or a
+    /// CloseAsync started in an SDK callback (its own task still faults) does not take the
+    /// failure, so a later close reports it.
+    /// CloseAsync waits for calls in progress
     /// and accepted async ingests. It takes no managed lock; calls started afterward can still
     /// be accepted until the native close starts. You may start CloseAsync in an SDK callback,
     /// but do not await it there. A callback can run

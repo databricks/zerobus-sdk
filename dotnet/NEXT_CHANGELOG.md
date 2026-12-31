@@ -522,6 +522,10 @@
   interrupted while it waits for a running close or in-flight async calls.
   `Dispose()` now finishes the close and free, then keeps the interrupt pending
   for the thread's next blocking call.
+- `Close()` on a stream no longer loses a close failure when its thread is
+  interrupted while it waits for a close that another call started. A later
+  `Close()` or `CloseAsync()` now reports the failure, so the caller knows to
+  read `GetUnackedRecords()`.
 
 ### Documentation
 

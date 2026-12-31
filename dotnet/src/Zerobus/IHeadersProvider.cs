@@ -35,11 +35,10 @@ namespace Databricks.Zerobus;
 /// <see cref="GetHeadersAsync"/> either. The SDK checks this while its headers provider
 /// runs, including after an <c>await</c> in it:
 /// every blocking multiplexed call from it fails at once with a non-retryable
-/// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>) —
-/// the sync creates, ingest, batch ingest, <c>WaitForMessageId</c>, <c>Flush</c>,
-/// <c>Close</c>, <c>GetUnackedRecords</c> and <c>Dispose</c>. A rejected Dispose
-/// leaves the stream open. The ordinary <see cref="IAckCallback"/> methods reject the
-/// same calls. The SDK does not check them from a federated token supplier, but they
+/// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+/// The remarks of <see cref="IMultiplexedAckCallback"/> list each rejected call, including
+/// <c>DisposeAsync</c>. A rejected Dispose or DisposeAsync leaves the stream open.
+/// The ordinary <see cref="IAckCallback"/> methods reject the same calls. The SDK does not check them from a federated token supplier, but they
 /// must not be made there. Call Close or Flush outside callbacks.
 /// </para>
 /// <para>

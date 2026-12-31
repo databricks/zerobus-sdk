@@ -199,7 +199,8 @@ internal sealed class StreamLifetime
     {
         // Check on the caller's thread before the first await. A mux close started in an
         // SDK callback leaves its failure unclaimed so a later close can still report it.
-        var claim = _reportEachJoinedClose || !MultiplexedCallbackScope.InCallback;
+        var claim = _reportEachJoinedClose
+            || !(MultiplexedCallbackScope.InCallback || Native.NativeCallbackScope.IsActive);
         try
         {
             try { await WithCancellation(attempt.Done, token).ConfigureAwait(false); }
@@ -339,6 +340,14 @@ internal sealed class StreamLifetime
             ClosePublishedForTest?.Invoke();
 #endif
             RunClose(ptr, election.Attempt, election.Retry, election.PreviousAdmitted);
+        }
+        // A sync joiner waits on its own thread before its observer exists, so the observer
+        // then claims inline. An interrupted joiner claims nothing, and a later close reports it.
+        if (synchronous && !election.Winner)
+        {
+            try { election.Attempt.Done.Wait(); }
+            catch (AggregateException) { /* The observer claims it below. */ }
+            catch (ThreadInterruptedException) { election.Handoff.TrySetResult(); throw; }
         }
         var wait = ObserveCloseAsync(election.Attempt, election.Handoff, cancellationToken, election.ReportEach);
         if (election.Winner && !synchronous)
@@ -657,7 +666,8 @@ internal sealed class StreamLifetime
     {
         RemoveMetrics();
         // The write lock is the barrier: calls that hold the read lock finish before the
-        // dispose starts. The async dispose takes this lock on a pool thread (see the mux wrapper).
+        // dispose starts. A mux DisposeAsync takes this lock on a pool thread (see the mux
+        // wrapper); ordinary and Arrow DisposeAsync take it on the caller's thread.
         _lifetimeLock.EnterWriteLock();
         try
         {

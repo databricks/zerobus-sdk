@@ -546,10 +546,11 @@ public class MultiplexedStreamTests
         finally { release.TrySetResult(); stream.Dispose(); ClearMuxHooks(); }
     }
 
-    // A CloseAsync started from a mux ack callback does not claim the close failure, so the
-    // later main-path close still reports it, once.
+    // A CloseAsync started from a mux ack callback, or from a federated token supplier (native
+    // callback scope only), does not claim the close failure, so the later main-path close
+    // still reports it, once.
     [Test]
-    public async Task CloseAsyncFromAckCallback_LeavesFailureForLaterClose()
+    public async Task CloseAsyncFromSdkCallback_LeavesFailureForLaterClose([Values] bool tokenSupplier)
     {
         var closes = 0;
         var freed = 0;
@@ -569,7 +570,11 @@ public class MultiplexedStreamTests
         callback.Hook = () => fromCallback = stream.CloseAsync(CancellationToken.None);
         try
         {
-            Marshal.GetDelegateForFunctionPointer<AckDelegate>(native.OnAck)(1, native.UserData);
+            if (tokenSupplier)
+            {
+                using (new NativeCallbackScope()) callback.Hook!();
+            }
+            else Marshal.GetDelegateForFunctionPointer<AckDelegate>(native.OnAck)(1, native.UserData);
             Assert.That(fromCallback, Is.Not.Null, "the callback did not start a close");
             Assert.That(async () => await fromCallback!.WaitAsync(TimeSpan.FromSeconds(5)),
                 Throws.InstanceOf<ZerobusException>(), "the callback's close must see its failure");

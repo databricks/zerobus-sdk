@@ -462,6 +462,59 @@ public class StreamLifetimeTests
         finally { release.TrySetResult(); }
     }
 
+    // An interrupted sync Close that joined a running close must not claim its failure: the
+    // starter's wait was canceled, so only a later close can still report it.
+    [Test]
+    public void Close_InterruptedJoiner_LeavesFailureForLaterClose([Values] bool reportEach)
+    {
+        var native = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = false;
+        var error = new ZerobusException("close failed", isRetryable: false);
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => Volatile.Read(ref closed), _ => { },
+            async _ =>
+            {
+                try { await native.Task; }
+                finally { Volatile.Write(ref closed, true); }
+            },
+            _ => { }, closeAlreadyClosed: false, reportEachJoinedClose: reportEach);
+        using var cancel = new CancellationTokenSource();
+        var starter = lifetime.CloseAsync(cancel.Token);
+        try
+        {
+            Exception? joinError = null;
+            var joiner = new Thread(() =>
+            {
+                try { lifetime.Close(); }
+                catch (Exception e) { joinError = e; }
+            });
+            joiner.Start();
+            Assert.That(SpinWait.SpinUntil(
+                () => lifetime.CloseHandoffCountForTest == 2 &&
+                    joiner.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(5)), Is.True);
+            joiner.Interrupt();
+            Assert.That(joiner.Join(TimeSpan.FromSeconds(5)), Is.True);
+            Assert.That(joinError, Is.InstanceOf<ThreadInterruptedException>());
+            cancel.Cancel();
+            Assert.That(async () => await starter, Throws.InstanceOf<OperationCanceledException>());
+
+            native.SetException(error);
+            // Every observer of the attempt has finished, so none can claim the failure later.
+            var attempt = typeof(StreamLifetime).GetField("_attempt", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(lifetime)!;
+            var handoffs = (List<Task>)attempt.GetType().GetField("Handoffs", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(attempt)!;
+            Assert.That(Task.WhenAll(handoffs.ToArray()).Wait(TimeSpan.FromSeconds(5)), Is.True);
+            Assert.That(() => lifetime.Close(), Throws.Exception.SameAs(error));
+            Assert.That(() => lifetime.Close(), Throws.Nothing);
+        }
+        finally
+        {
+            native.TrySetResult();
+            lifetime.Dispose(true);
+        }
+    }
+
     private static ReaderWriterLockSlim LockOf(object stream) => (ReaderWriterLockSlim)typeof(StreamLifetime)
         .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(LifetimeOf(stream))!;
 
