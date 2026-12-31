@@ -4,7 +4,19 @@
 
 ### New Features and Improvements
 
+- Add a Beta Arrow Flight stream behind the `zerobus_arrow` build tag. Create it with
+  `CreateArrowStream` or `CreateArrowStreamWithProvider`, then ingest arrow-go
+  record batches or Arrow IPC streams. A batch larger than `WithMaxPayloadBytes` is
+  split by rows. After a failure or close, `GetUnackedBatches` returns the batches to
+  replay.
+
 ### Bug Fixes
+
+- `GetUnackedRecords` and `GetUnackedBatches` called right after a `Flush` that failed
+  with the stream's failure no longer return the "active stream" error. They wait
+  for the failed stream's teardown to end, which takes a short time.
+- `Stream.WaitForOffset` rejects a negative offset with a non-retryable error. Before,
+  it returned nil at once, though no record has a negative offset.
 
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the

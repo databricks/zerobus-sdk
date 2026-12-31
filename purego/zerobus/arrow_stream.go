@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -45,10 +46,13 @@ func arrowStreamConfig(opts []StreamOption) (stream.Config, arrowproto.Options, 
 			opt(&sc)
 		}
 	}
-	if len(sc.unsupportedArrowOptions) > 0 {
-		name := sc.unsupportedArrowOptions[0]
+	if names := slices.Compact(slices.Sorted(slices.Values(sc.unsupportedArrowOptions))); len(names) > 0 {
+		verb := "is"
+		if len(names) > 1 {
+			verb = "are"
+		}
 		return sc.cfg, arrowproto.Options{}, false, nil,
-			fmt.Errorf("%s is not supported for Arrow streams", name)
+			fmt.Errorf("%s %s not supported for Arrow streams", strings.Join(names, ", "), verb)
 	}
 	if sc.cfg.MaxInflight <= 0 {
 		sc.cfg.MaxInflight = 1000
@@ -86,6 +90,7 @@ type ArrowStream struct {
 	sdk      *SDK
 	conn     io.Closer
 	connOnce sync.Once
+	connDone chan struct{} // closed when conn.Close returns
 	connErr  error
 }
 
@@ -150,7 +155,7 @@ func (s *SDK) createArrowStream(ctx context.Context, op, tableName string, provi
 		}
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	st := &ArrowStream{core: core, sdk: s, conn: closer}
+	st := &ArrowStream{core: core, sdk: s, conn: closer, connDone: make(chan struct{})}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -209,9 +214,6 @@ func (s *ArrowStream) WaitForOffset(offset int64) error {
 
 // WaitForOffsetContext is WaitForOffset with caller context.
 func (s *ArrowStream) WaitForOffsetContext(ctx context.Context, offset int64) error {
-	if offset < 0 {
-		return &Error{Op: "WaitForOffset", cause: fmt.Errorf("offset %d is negative; offsets start at 0", offset), retryable: false}
-	}
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(ctx, offset))
 }
 
@@ -227,12 +229,30 @@ func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
 	return batches, wrapErr("GetUnackedBatches", err)
 }
 
-func (s *ArrowStream) closeConn() error {
+// closeConn closes the dedicated connection once. A later caller waits for
+// that close until ctx ends.
+func (s *ArrowStream) closeConn(ctx context.Context) error {
 	if s.conn == nil {
 		return nil
 	}
-	s.connOnce.Do(func() { s.connErr = s.conn.Close() })
-	return s.connErr
+	first := false
+	s.connOnce.Do(func() { first = true })
+	if first {
+		s.connErr = s.conn.Close()
+		close(s.connDone)
+		return s.connErr
+	}
+	select {
+	case <-s.connDone:
+		return s.connErr
+	default:
+	}
+	select {
+	case <-s.connDone:
+		return s.connErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Close flushes and closes the stream. It is idempotent.
@@ -249,9 +269,12 @@ func (s *ArrowStream) CloseContext(ctx context.Context) error {
 	if !s.core.CloseFinished() {
 		return wrapErr("Close", coreErr) // the running close closes the connection
 	}
-	err := errors.Join(coreErr, s.closeConn())
+	connErr := s.closeConn(ctx)
+	if connErr != nil && connErr == ctx.Err() {
+		return wrapErr("Close", connErr) // the running close closes the connection
+	}
 	s.sdk.forget(s)
-	return wrapErr("Close", err)
+	return wrapErr("Close", errors.Join(coreErr, connErr))
 }
 
 // Abort closes without waiting for durability. Retrieve remaining rows with
@@ -262,7 +285,9 @@ func (s *ArrowStream) Abort() error {
 	return wrapErr("Abort", err)
 }
 
-func (s *ArrowStream) terminate() error { return errors.Join(s.core.Terminate(), s.closeConn()) }
+func (s *ArrowStream) terminate() error {
+	return errors.Join(s.core.Terminate(), s.closeConn(context.Background()))
+}
 
 // IsClosed reports whether the stream is closed or has failed terminally.
 func (s *ArrowStream) IsClosed() bool { return s.core.IsClosed() }

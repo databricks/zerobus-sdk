@@ -284,9 +284,10 @@ func WithFlushTimeout(d time.Duration) StreamOption {
 
 // WithMaxPayloadBytes caps the encoded size of a single proto/JSON ingest
 // request. For Arrow streams, it caps each Flight message and a batch is split
-// by rows to fit. A positive Arrow value must be at least 129 bytes to account
-// for Flight frame overhead. If one row alone exceeds the limit, ingest returns
-// a payload-too-large error. A non-positive value keeps the default
+// by rows to fit. The schema frame that opens each Arrow Flight stream is not
+// capped. A positive Arrow value must be at least 129 bytes to account for
+// Flight frame overhead. If one row alone exceeds the limit, ingest returns a
+// payload-too-large error. A non-positive value keeps the default
 // (10 MiB - 64 KiB).
 func WithMaxPayloadBytes(n int) StreamOption {
 	return func(c *streamConfig) { c.cfg.MaxPayloadBytes = n }

@@ -642,6 +642,57 @@ func TestCoreStreamIsClosed(t *testing.T) {
 	}
 }
 
+// A failed Flush wakes before the stream's teardown ends; GetUnacked right
+// after it must see a failed stream, not an active one. Holding the callback
+// queue lock keeps the teardown from ending until the test lets it.
+func TestCoreStreamGetUnackedAfterFailedFlush(t *testing.T) {
+	rpc := newBlockedSendTerminalRPC()
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	cs := newCoreForTest(testParams(), cfg, &blockedSendTerminalOpener{rpc: rpc}, &recordingCallback{})
+	t.Cleanup(func() { cs.Close() })
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	<-rpc.started
+	cs.dispatcher.mu.Lock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			cs.dispatcher.mu.Unlock()
+		}
+	}
+	defer unlock()
+	rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
+	if err := cs.Flush(context.Background()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Flush = %v, want PermissionDenied", err)
+	}
+	type result struct {
+		n   int
+		err error
+	}
+	got := make(chan result, 1)
+	go func() {
+		unacked, err := cs.GetUnacked()
+		got <- result{len(unacked), err}
+	}()
+	select {
+	case r := <-got:
+		t.Fatalf("GetUnacked before the teardown ended = %d, %v; want it to wait", r.n, r.err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case r := <-got:
+		if r.err != nil || r.n != 1 {
+			t.Fatalf("GetUnacked = %d, %v; want 1 record", r.n, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("GetUnacked did not return after the teardown")
+	}
+}
+
 func TestCoreStreamGetUnackedReturnsItems(t *testing.T) {
 	rpc := newFakeRPC()
 	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), nil)

@@ -1303,6 +1303,11 @@ func TestStreamIngestFlushClose(t *testing.T) {
 	if err := stream.WaitForOffset(last); err != nil {
 		t.Fatalf("WaitForOffset(%d): %v", last, err)
 	}
+	// A negative offset was never assigned, so the wait rejects it.
+	const negative = "zerobus: WaitForOffset: offset -1 is negative; offsets start at 0"
+	if err := stream.WaitForOffset(-1); err == nil || zerobus.Retryable(err) || err.Error() != negative {
+		t.Fatalf("WaitForOffset(-1) = %v, want %q", err, negative)
+	}
 	if err := stream.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}

@@ -647,6 +647,7 @@ func TestArrowStreamInvalidOptions(t *testing.T) {
 		{"WithJSON", schema, []StreamOption{WithJSON()}, "WithJSON is not supported for Arrow streams"},
 		{"WithProto", schema, []StreamOption{WithProto(nil)}, "WithProto is not supported for Arrow streams"},
 		{"WithMaxBatchRecords", schema, []StreamOption{WithMaxBatchRecords(4)}, "WithMaxBatchRecords is not supported for Arrow streams"},
+		{"all rejected options", schema, []StreamOption{WithMaxBatchRecords(4), WithJSON(), WithJSON()}, "WithJSON, WithMaxBatchRecords are not supported for Arrow streams"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -904,6 +905,109 @@ func TestArrowStreamCloseContext(t *testing.T) {
 				t.Fatalf("second close = %v; first = %v", again, err)
 			}
 		})
+	}
+}
+
+type countingCloser struct{ closes atomic.Int32 }
+
+func (c *countingCloser) Close() error {
+	c.closes.Add(1)
+	return nil
+}
+
+// A CloseContext while another close flushes a queued batch returns at its
+// ctx and leaves the connection to that close; the first close keeps its own
+// result.
+func TestArrowStreamCloseContextDuringClose(t *testing.T) {
+	sdk, fake, schema := publicArrowSetup(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, WithWaitForReady(), WithFlushTimeout(500*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &countingCloser{}
+	st.conn = conn
+	batch := publicArrowBatch(t, schema)
+	defer batch.Release()
+	if _, err := st.IngestBatchOffset(batch); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fake.received:
+	case <-time.After(10 * time.Second):
+		t.Fatal("batch not received")
+	}
+	first := make(chan error, 1)
+	go func() { first <- st.Close() }()
+	time.Sleep(50 * time.Millisecond) // let the first close start its flush
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer waitCancel()
+	if err := st.CloseContext(waitCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("close during close = %v, want context.DeadlineExceeded", err)
+	}
+	if n := conn.closes.Load(); n != 0 {
+		t.Fatalf("connection closed %d times before the first close ended", n)
+	}
+	if err := <-first; err == nil {
+		t.Fatal("first close succeeded with an unacknowledged batch")
+	}
+	if n := conn.closes.Load(); n != 1 {
+		t.Fatalf("connection closes = %d, want 1", n)
+	}
+}
+
+type stallingCloser struct {
+	closing chan struct{}
+	release chan struct{}
+}
+
+func (c *stallingCloser) Close() error {
+	close(c.closing)
+	<-c.release
+	return nil
+}
+
+// A CloseContext during another close returns at its ctx, also while the first
+// close waits for the connection to close.
+func TestArrowStreamConcurrentCloseContextStopsAtCtx(t *testing.T) {
+	sdk, _, schema := publicArrowSetup(t, true)
+	st := publicArrowCreate(t, sdk, schema)
+	conn := &stallingCloser{closing: make(chan struct{}), release: make(chan struct{})}
+	st.conn = conn
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(conn.release)
+		}
+	}
+	defer release()
+	first := make(chan error, 1)
+	go func() { first <- st.Close() }()
+	select {
+	case <-conn.closing:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first close did not reach the connection close")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	second := make(chan error, 1)
+	go func() { second <- st.CloseContext(ctx) }()
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("second close = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second CloseContext did not stop at its ctx")
+	}
+	release()
+	if err := <-first; err != nil {
+		t.Fatalf("first close = %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close after the first close = %v", err)
 	}
 }
 

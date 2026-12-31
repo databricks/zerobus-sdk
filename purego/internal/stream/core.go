@@ -717,6 +717,9 @@ func (cs *CoreStream[Req, Resp]) flushThrough(ctx context.Context, target int64)
 // caller context expires, FlushTimeout expires, or the stream fails. Prefer
 // Flush, which waits for exactly the records ingested so far.
 func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64) error {
+	if offset < 0 {
+		return wrapValidation(fmt.Errorf("offset %d is negative; offsets start at 0", offset))
+	}
 	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
 	defer cancel()
 	return cs.wm.waitFor(boundedCtx, offset)
@@ -735,10 +738,15 @@ func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64
 // and mutating the returned bytes never corrupts the retained payloads.
 //
 // Calling this on an active stream returns ErrStreamStillActive; callers must
-// close or wait for terminal failure first.
+// close or wait for terminal failure first. A stream that failed is not
+// active: the call waits for its teardown, which a failed Flush can return
+// before.
 func (cs *CoreStream[Req, Resp]) GetUnackedBatches() ([][][]byte, error) {
 	if !cs.isClosed() {
-		return nil, ErrStreamStillActive
+		if cs.terminalErr() == nil {
+			return nil, ErrStreamStillActive
+		}
+		<-cs.done
 	}
 	items := cs.consolidateUnacked()
 	out := make([][][]byte, 0, len(items))
@@ -791,12 +799,12 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // bounded by DrainTimeout) so the server observes an orderly END_STREAM rather
 // than an abrupt reset; see gracefulTeardown.
 func (cs *CoreStream[Req, Resp]) Close() error {
-	return cs.close(context.Background(), false)
+	return cs.close(context.Background())
 }
 
 // CloseContext limits the final flush wait with ctx, then completes teardown.
 func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
-	return cs.close(ctx, true)
+	return cs.close(ctx)
 }
 
 // runClose runs teardown if the caller is the first close.
@@ -819,7 +827,7 @@ func (cs *CoreStream[Req, Resp]) CloseFinished() bool {
 	}
 }
 
-func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bool) error {
+func (cs *CoreStream[Req, Resp]) close(ctx context.Context) error {
 	if !cs.runClose(func() {
 		// Publish closing under the same lock used for the final admission
 		// check. Every successful Ingest is therefore either included in target
@@ -834,7 +842,7 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bo
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
-		if recheckDurability && target >= 0 && callerErr != nil &&
+		if target >= 0 && callerErr != nil &&
 			cs.closeErr == callerErr && cs.terminalErr() == nil &&
 			cs.wm.current() >= target {
 			cs.closeErr = nil
