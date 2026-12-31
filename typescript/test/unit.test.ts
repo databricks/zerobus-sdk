@@ -1176,7 +1176,8 @@ describe('Arrow stream isClosed', () => {
             const offset = await stream.ingestBatch(batch());
 
             const closing = stream.close();
-            // Started before any await, so close()'s future cannot hold the mutex yet.
+            // Called right after close(), whose future may or may not hold the mutex yet;
+            // the recreate must reject either way.
             const recreating = sdk.recreateArrowStream(stream);
             // An early assertion failure must not leave these rejections unhandled.
             closing.catch(() => {});
