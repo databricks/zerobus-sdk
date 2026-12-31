@@ -1840,7 +1840,8 @@ func TestStreamCloseAfterSDKClose(t *testing.T) {
 				return
 			}
 			if err == nil || zerobus.Retryable(err) ||
-				!strings.Contains(err.Error(), "stream was stopped without a final flush with records unacknowledged") {
+				!strings.Contains(err.Error(), "closed with records unacknowledged") ||
+				!strings.Contains(err.Error(), "stopped without a final flush") {
 				t.Fatalf("Close = %v, want a non-retryable aborted error", err)
 			}
 			if again := st.Close(); again == nil || again.Error() != err.Error() {

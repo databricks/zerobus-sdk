@@ -84,12 +84,13 @@ if err := stream.Flush(); err != nil {
 Batch-level custom metadata is not sent; schema metadata is, as in the Rust SDK.
 `WaitForOffset` waits for one offset. `Close` flushes and releases the stream.
 `CloseContext` bounds the final flush wait and still closes the stream if the
-context ends. `Abort` stops without flushing and returns the stream's failure,
-or nil. After teardown, every `Close` returns the same result, whether `Close`
-or `Abort` ran it: nil when every batch was acknowledged; else the stream's own
-failure; else a non-retryable error that the batches were not flushed, which
-also wraps the context error when the context ended the flush wait. After
-terminal failure, close, or abort, `GetUnackedBatches` returns standalone IPC
+context ends. `Abort` stops without flushing and returns the stream's failure
+or the error from closing its connection, or nil. After teardown, every `Close`
+returns the same result, whether `Close` or `Abort` ran it: nil when every batch
+was acknowledged; else the stream's own failure; else a non-retryable error
+that the batches were not flushed, which also wraps the context error when the
+context ended the flush wait. After terminal failure, close, or abort,
+`GetUnackedBatches` returns standalone IPC
 batches for replay. It keeps only the unacknowledged suffix of a partly
 acknowledged batch. Replay can duplicate a batch whose ack was lost. Repeated
 calls return independent copies.

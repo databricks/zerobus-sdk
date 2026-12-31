@@ -37,15 +37,20 @@ func (*bufferShortfall) IsRetryable() bool { return true }
 // notFlushedError is the Close result after teardown when records are still
 // unacknowledged and the stream did not fail: Terminate ran first, or the final
 // flush wait ended first. It wraps errClosed, so it is not retryable, and the
-// flush wait's error (a ctx error) when there is one.
+// flush wait's error (a ctx error) when there is one. The text names that error,
+// so a flush that ended at its timeout is not reported as a missing flush.
 type notFlushedError struct {
 	acked, last int64
 	cause       error
 }
 
 func (e *notFlushedError) Error() string {
-	return fmt.Sprintf("stream: stream was stopped without a final flush with records unacknowledged "+
-		"(acknowledged through offset %d, last offset %d)", e.acked, e.last)
+	msg := fmt.Sprintf("stream: closed with records unacknowledged (acknowledged through offset %d, last offset %d)",
+		e.acked, e.last)
+	if e.cause != nil {
+		return msg + ": final flush: " + e.cause.Error()
+	}
+	return msg + ": stopped without a final flush"
 }
 
 func (e *notFlushedError) Unwrap() []error {

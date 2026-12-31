@@ -257,11 +257,12 @@ func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()
 // can duplicate a batch whose ack was lost. A CloseContext during another close
 // returns the ctx error if ctx ends before that close finishes.
 func (s *ArrowStream) CloseContext(ctx context.Context) error {
-	return s.shutdown(ctx, "Close", func() error { return s.core.CloseContext(ctx) })
+	return s.shutdown(ctx, "Close", func() error { return s.core.CloseContext(ctx) }, false)
 }
 
 // Abort closes without waiting for durability. Retrieve remaining rows with
-// GetUnackedBatches. It is idempotent and returns the stream's failure, or nil.
+// GetUnackedBatches. It is idempotent and returns the stream's failure joined
+// with any error from closing its connection, or nil.
 // If a Close is already flushing, Abort does not stop that flush: it waits for
 // the Close to end, up to the flush timeout.
 func (s *ArrowStream) Abort() error {
@@ -269,7 +270,7 @@ func (s *ArrowStream) Abort() error {
 }
 
 func (s *ArrowStream) terminate() error {
-	return s.shutdown(context.Background(), "Abort", s.core.Terminate)
+	return s.shutdown(context.Background(), "Abort", s.core.Terminate, true)
 }
 
 // shutdown runs teardown once. The first caller owns it: it stops the core
@@ -277,8 +278,8 @@ func (s *ArrowStream) terminate() error {
 // new connection after the close. Every other caller waits for the owner or
 // for its own ctx, and never closes the connection itself. Every caller then
 // asks the stopped core for its result, so all closes follow one rule
-// whichever call ran teardown.
-func (s *ArrowStream) shutdown(ctx context.Context, op string, stop func() error) error {
+// whichever call ran teardown. terminate sets alwaysConnErr; see withConnErr.
+func (s *ArrowStream) shutdown(ctx context.Context, op string, stop func() error, alwaysConnErr bool) error {
 	owner := false
 	s.closeOnce.Do(func() { owner = true })
 	if owner {
@@ -288,7 +289,7 @@ func (s *ArrowStream) shutdown(ctx context.Context, op string, stop func() error
 		}
 		s.sdk.forget(s)
 		close(s.closeDone)
-		return s.closeResult(op, err)
+		return s.withConnErr(op, err, alwaysConnErr)
 	}
 	select {
 	case <-s.closeDone:
@@ -300,15 +301,22 @@ func (s *ArrowStream) shutdown(ctx context.Context, op string, stop func() error
 			return wrapErr(op, ctx.Err())
 		}
 	}
-	return s.closeResult(op, stop())
+	return s.withConnErr(op, stop(), alwaysConnErr)
 }
 
-// closeResult wraps a core close result. A connection close error joins a
-// failed result and keeps that result's classification. It does not turn a
-// nil result, where every batch was acknowledged, into an error.
-func (s *ArrowStream) closeResult(op string, err error) error {
-	if err == nil || s.connErr == nil {
+// withConnErr wraps the core result of Close or Abort and adds the error from
+// closing the dedicated connection. A failed core result keeps its own
+// classification. For Close (alwaysConnErr false), a nil core result means
+// every batch was acknowledged, so the connection error does not turn it into
+// an error. For Abort and SDK.Close (alwaysConnErr true), a nil core result
+// only means the stream did not fail, so they still report the connection
+// error.
+func (s *ArrowStream) withConnErr(op string, err error, alwaysConnErr bool) error {
+	if s.connErr == nil || (err == nil && !alwaysConnErr) {
 		return wrapErr(op, err)
+	}
+	if err == nil {
+		return wrapErr(op, s.connErr)
 	}
 	return &Error{Op: op, cause: errors.Join(err, s.connErr), retryable: Retryable(err)}
 }

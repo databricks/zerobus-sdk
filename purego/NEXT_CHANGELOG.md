@@ -51,6 +51,7 @@
   `*arrow.Schema` and `arrow.RecordBatch` types and supports replay with
   `GetUnackedBatches`. `ArrowStream.CloseContext` bounds the final flush wait.
   `ArrowStream.Close` follows the same result rule as `Stream.Close`, whether
-  `Close` or `Abort` ran teardown. `Abort` returns the stream's failure, or nil.
+  `Close` or `Abort` ran teardown. `Abort` returns the stream's failure
+  or the error from closing its connection, or nil.
   Configure streams with `StreamOption` values, including `WithArrowCompression`
   and `ArrowCompression`.
