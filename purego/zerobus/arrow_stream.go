@@ -245,13 +245,16 @@ func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()
 // durable during teardown. GetUnackedBatches returns batches not acknowledged.
 // Replay can duplicate a batch whose ack was lost. Later Close or CloseContext
 // calls return the first close result. A CloseContext during another close
-// returns the ctx error if ctx ends before that close finishes.
+// returns the ctx error if ctx ends before that close finishes. After Abort,
+// Close returns a non-retryable error while batches are unacknowledged.
 func (s *ArrowStream) CloseContext(ctx context.Context) error {
 	return wrapErr("Close", s.shutdown(ctx, func() error { return s.core.CloseContext(ctx) }))
 }
 
 // Abort closes without waiting for durability. Retrieve remaining rows with
-// GetUnackedBatches. It is idempotent and shares its result with Close.
+// GetUnackedBatches. It is idempotent and shares its result with Close. If a
+// Close is already flushing, Abort does not stop that flush: it waits for the
+// Close to end, up to the flush timeout, and returns its result.
 func (s *ArrowStream) Abort() error {
 	return wrapErr("Abort", s.terminate())
 }
@@ -263,7 +266,9 @@ func (s *ArrowStream) terminate() error {
 // shutdown runs teardown once. The first caller owns it: it stops the core
 // with stop, then closes the dedicated connection, so a recovery cannot dial a
 // new connection after the close. Every other caller waits for the owner's
-// result or for its own ctx, and never closes the connection itself.
+// result or for its own ctx, and never closes the connection itself. When the
+// owner's result is nil, a later caller asks the stopped core again, so a
+// Close after Abort reports batches that are still unacknowledged.
 func (s *ArrowStream) shutdown(ctx context.Context, stop func() error) error {
 	owner := false
 	s.closeOnce.Do(func() { owner = true })
@@ -286,7 +291,10 @@ func (s *ArrowStream) shutdown(ctx context.Context, stop func() error) error {
 			return ctx.Err() // the owner is still tearing the stream down
 		}
 	}
-	return s.closeErr
+	if s.closeErr != nil {
+		return s.closeErr
+	}
+	return stop()
 }
 
 // IsClosed reports whether the stream is closed or has failed terminally.

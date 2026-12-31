@@ -345,6 +345,8 @@ type CoreStream[Req, Resp any] struct {
 	closeStarted atomic.Bool
 	closeDone    chan struct{}
 	closeErr     error
+	// aborted is set by Terminate's teardown, before closeDone closes.
+	aborted bool
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
 }
@@ -852,6 +854,13 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context) error {
 				return ctx.Err()
 			}
 		}
+		// Terminate does not wait for acks, so its nil result does not mean the
+		// records are durable. Do not report a clean Close after it.
+		if cs.aborted && cs.closeErr == nil {
+			if acked, last := cs.wm.current(), cs.lastEnqueued.Load(); acked < last {
+				return errAbortedUnacked(acked, last)
+			}
+		}
 	}
 	return cs.closeErr
 }
@@ -864,7 +873,9 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context) error {
 //
 // It is idempotent, blocks until lifecycle teardown completes, and shares its
 // once-guard with Close, so whichever call runs first decides the result both
-// report. It returns any terminal stream failure, nil otherwise.
+// report. It returns any terminal stream failure, nil otherwise. A Close after
+// Terminate does not report nil while records are unacknowledged: it returns an
+// error that wraps errClosed.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.runClose(func() {
 		cs.offsetMu.Lock()
@@ -875,6 +886,7 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
 		cs.closeErr = cs.terminalErr()
+		cs.aborted = true
 	})
 	<-cs.closeDone
 	return cs.closeErr

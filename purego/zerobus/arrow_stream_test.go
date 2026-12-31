@@ -371,6 +371,52 @@ func TestArrowStreamClosedBeforePreflight(t *testing.T) {
 	}
 }
 
+// Abort does not wait for acks, so a later Close must not report success
+// while batches are unacknowledged.
+func TestArrowStreamCloseAfterAbort(t *testing.T) {
+	tests := []struct {
+		name    string
+		ack     bool
+		wantErr bool
+	}{
+		{name: "unacknowledged", ack: false, wantErr: true},
+		{name: "acknowledged", ack: true, wantErr: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sdk, _, schema := publicArrowSetup(t, tc.ack)
+			st := publicArrowCreate(t, sdk, schema)
+			batch := publicArrowBatch(t, schema)
+			defer batch.Release()
+			if _, err := st.IngestBatchOffset(batch); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ack {
+				if err := st.Flush(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := st.Abort(); err != nil {
+				t.Fatalf("Abort = %v", err)
+			}
+			err := st.Close()
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("Close = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || Retryable(err) ||
+				!strings.Contains(err.Error(), "stream was aborted with records unacknowledged") {
+				t.Fatalf("Close = %v, want a non-retryable aborted error", err)
+			}
+			if err := st.Abort(); err != nil {
+				t.Fatalf("second Abort = %v, want nil", err)
+			}
+		})
+	}
+}
+
 func TestArrowStreamAbortAndReplay(t *testing.T) {
 	sdk, fake, schema := publicArrowSetup(t, false)
 	st := publicArrowCreate(t, sdk, schema)

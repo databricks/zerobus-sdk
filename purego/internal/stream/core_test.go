@@ -1569,6 +1569,7 @@ func TestIsRetryable(t *testing.T) {
 		{name: "nil", err: nil, want: false},
 		{name: "validation", err: wrapValidation(errors.New("invalid")), want: false},
 		{name: "closed", err: errClosed, want: false},
+		{name: "aborted with records unacknowledged", err: errAbortedUnacked(-1, 0), want: false},
 		// An over-limit payload fails the same way on every attempt.
 		{name: "payload too large", err: fmt.Errorf("%w: 9 bytes", ErrPayloadTooLarge), want: false},
 		// A shortfall depends on buffer occupancy and can fit after acks.
