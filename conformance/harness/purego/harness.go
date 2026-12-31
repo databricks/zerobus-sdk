@@ -232,16 +232,16 @@ func (h *harnessService) IngestRecord(_ context.Context, req *pb.IngestRecordReq
 		return nil, err
 	}
 
-	var payload []byte
+	var record zerobus.Record
 	if e.format == pb.RecordFormat_RECORD_FORMAT_JSON {
-		payload = jsonRecordPayload(req.GetRecordJson())
+		record = zerobus.JSONRecord(jsonRecordPayload(req.GetRecordJson()))
 	} else {
 		// Pure-Go proto ingest takes only pre-encoded wire bytes: the orchestrator encodes and
 		// sends them in record_bytes; the harness forwards them unchanged.
-		payload = req.GetRecordBytes()
+		record = zerobus.ProtoRecord(req.GetRecordBytes())
 	}
 
-	offset, err := e.stream.IngestRecordOffsetContext(sdkCtx(), payload)
+	offset, err := e.stream.IngestRecordOffsetContext(sdkCtx(), record)
 	if err != nil {
 		return &pb.IngestRecordResponse{Error: sdkError(err)}, nil
 	}
@@ -258,24 +258,25 @@ func (h *harnessService) IngestRecords(_ context.Context, req *pb.IngestRecordsR
 
 	// An empty batch returns no offset (ok == false) and no error. The harness
 	// rejects empty requests above instead of accepting that result.
-	var payloads [][]byte
+	var batch zerobus.Batch
 	if e.format == pb.RecordFormat_RECORD_FORMAT_JSON {
 		if len(req.GetRecordJson()) == 0 {
 			return nil, status.Error(codes.InvalidArgument, "record_json must not be empty")
 		}
-		payloads = make([][]byte, 0, len(req.GetRecordJson()))
+		payloads := make([][]byte, 0, len(req.GetRecordJson()))
 		for _, rj := range req.GetRecordJson() {
 			payloads = append(payloads, jsonRecordPayload(rj))
 		}
+		batch = zerobus.JSONBatch(payloads)
 	} else {
 		// Proto: the records arrive pre-encoded in record_bytes; the harness forwards them unchanged.
 		if len(req.GetRecordBytes()) == 0 {
 			return nil, status.Error(codes.InvalidArgument, "record_bytes must not be empty")
 		}
-		payloads = req.GetRecordBytes()
+		batch = zerobus.ProtoBatch(req.GetRecordBytes())
 	}
 
-	offset, _, err := e.stream.IngestRecordsOffsetContext(sdkCtx(), payloads)
+	offset, _, err := e.stream.IngestRecordsOffsetContext(sdkCtx(), batch)
 	if err != nil {
 		return &pb.IngestRecordsResponse{Error: sdkError(err)}, nil
 	}
