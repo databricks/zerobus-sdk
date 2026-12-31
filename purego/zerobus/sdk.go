@@ -22,6 +22,7 @@ import (
 
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/dynamicproto"
+	"github.com/databricks/zerobus-sdk/purego/internal/proxy"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
@@ -73,8 +74,8 @@ type SDK struct {
 	conn                *transport.Conn
 	connectionPerStream bool
 	dialConn            func() (*transport.Conn, error)
-	// dialUnaryConn dials the connection shared by unary clients. It differs from
-	// dialConn only in keepalive settings.
+	// dialUnaryConn dials the connection shared by unary clients. New sets it to
+	// dialConn; tests may inject a separate dialer.
 	dialUnaryConn func() (*transport.Conn, error)
 	// unaryConn is shared by every unary client, dialed on first use and never
 	// used by streams. Guarded by mu.
@@ -122,15 +123,33 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 //
 // zerobusEndpoint is the Zerobus gRPC endpoint. ucEndpoint is the Databricks
 // workspace URL used to mint OAuth tokens and fetch Unity Catalog schemas.
-// Streams created with CreateStreamWithPersonalAccessToken (zerobus_pat build
-// tag) do not use it, so it may be empty when only PAT streams are created;
-// CreateStream and FetchProtoDescriptorFromUC still need it. See the
-// [connection URL table] for cloud-specific formats.
+// OAuth streams and OAuth unary clients derive a workspace ID from the
+// Zerobus host. Custom headers and streams created with
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag) do not use it.
+// The workspace URL may be empty for custom-header or PAT streams. OAuth and
+// FetchProtoDescriptorFromUC need it. See the [connection URL table] for
+// cloud-specific formats.
 //
-// TLS uses host root CAs unless overridden by WithTLSConfig.
-// Network dialing is lazy and happens on the first stream open or unary call.
+// New validates both endpoint shapes and returns a non-retryable error for
+// invalid values. A port must be from 1 to 65535. A non-empty workspace URL
+// must use https. The http scheme is allowed only for loopback hosts. The URL
+// must not include userinfo, a query, or a fragment.
+// These checks also apply to PAT and custom-header SDKs. Pass an https://
+// workspace URL, or an empty string for PAT and custom-header SDKs. TLS uses
+// host root CAs unless overridden by WithTLSConfig.
+// Network dialing is lazy. It starts on the first stream open or unary call.
+// Open streams send an HTTP/2 keepalive ping after 30 seconds without received
+// traffic. They close the connection if no reply arrives within 10 seconds.
 // By default each stream has a dedicated connection;
 // WithConnectionPerStream(false) shares one.
+//
+// gRPC uses the proxy chosen when New runs. SDK-managed HTTP requests read the
+// proxy environment variables again on each request, in gRPC's precedence
+// order. A request on an open HTTP/2 connection reuses that connection and is
+// not routed again. An HTTP client passed with WithHTTPClient keeps its proxy
+// settings.
+// See the README's Proxies and keepalive section and the top-level README's
+// HTTP Proxy Support section.
 //
 // [connection URL table]: https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id
 func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
@@ -145,14 +164,57 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	if err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
+	// DNS resolver targets have no URL host, so use the parsed target host for
+	// proxy setup and pass it to OAuth providers when a stream is created.
+	targetEndpoint := strings.TrimPrefix(target, "dns:///")
+	authEndpoint := strings.Replace(targetEndpoint, "%25", "%", 1)
+	if strings.TrimSpace(ucEndpoint) != "" {
+		if err := auth.ValidateWorkspaceEndpoint(ucEndpoint); err != nil {
+			return nil, &Error{Op: "New", cause: err, retryable: false}
+		}
+	}
 
 	ua, err := userAgent(cfg)
 	if err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
+	if cfg.httpClient == nil {
+		cfg.httpClient = defaultHTTPClient(30 * time.Second)
+	}
+	proxyHost, _, splitErr := net.SplitHostPort(authEndpoint)
+	if splitErr != nil {
+		proxyHost = authEndpoint
+	}
+	proxyURL, err := proxy.FromEnvironment(proxyHost)
+	if err != nil {
+		return nil, &Error{Op: "New", cause: err, retryable: false}
+	}
+	// Check the workspace proxy only when SDK-managed HTTP requests select it.
+	// A WithHTTPClient client, or a replaced http.DefaultTransport that is not
+	// an *http.Transport, keeps its own proxy settings.
+	if proxy.SelectsProxy(cfg.httpClient) && strings.TrimSpace(ucEndpoint) != "" {
+		workspaceURL, err := url.Parse(strings.TrimSpace(ucEndpoint))
+		if err != nil {
+			return nil, &Error{Op: "New", cause: err, retryable: false}
+		}
+		if _, err := proxy.FromEnvironment(workspaceURL.Hostname()); err != nil {
+			return nil, &Error{Op: "New", cause: err, retryable: false}
+		}
+	}
 
+	grpcOpts := []grpc.DialOption{grpc.WithUserAgent(ua)}
+	if proxyURL == nil {
+		// Do not let grpc-go apply a different set of proxy variables.
+		grpcOpts = append(grpcOpts, grpc.WithNoProxy())
+	} else {
+		// The proxy must resolve the endpoint. A DNS resolver would resolve it
+		// locally before the dialer can send CONNECT.
+		target = "passthrough:///" + targetEndpoint
+		grpcOpts = append(grpcOpts, grpc.WithContextDialer(proxy.Dialer(proxyURL)))
+	}
 	dialOpts := []transport.DialOption{
-		transport.WithGRPCDialOptions(grpc.WithUserAgent(ua)),
+		transport.WithKeepalive(),
+		transport.WithGRPCDialOptions(grpcOpts...),
 	}
 	if cfg.tlsConfig != nil {
 		dialOpts = append(dialOpts, transport.WithTLSConfig(cfg.tlsConfig))
@@ -173,12 +235,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 			return nil, &Error{Op: "New", cause: err, retryable: false}
 		}
 	}
-	sdk := newSDK(conn, zerobusEndpoint, ucEndpoint, cfg)
+	sdk := newSDK(conn, authEndpoint, ucEndpoint, cfg)
 	sdk.dialConn = dialConn
-	unaryDialOpts := append(append([]transport.DialOption(nil), dialOpts...), transport.WithUnaryKeepalive())
-	sdk.dialUnaryConn = func() (*transport.Conn, error) {
-		return transport.Dial(target, unaryDialOpts...)
-	}
+	sdk.dialUnaryConn = dialConn
 	return sdk, nil
 }
 
@@ -597,6 +656,10 @@ func (s *SDK) isClosed() bool {
 	return s.closed
 }
 
+// defaultHTTPClient builds the HTTP client for SDK-managed requests when
+// WithHTTPClient is not set. Tests replace it.
+var defaultHTTPClient = proxy.DefaultHTTPClient
+
 // grpcTarget converts endpoint input to a grpc.NewClient target.
 func grpcTarget(endpoint string) (string, error) {
 	endpoint = strings.TrimSpace(endpoint)
@@ -604,22 +667,22 @@ func grpcTarget(endpoint string) (string, error) {
 		return "", fmt.Errorf("zerobusEndpoint is required")
 	}
 	lower := strings.ToLower(endpoint)
-	if strings.HasPrefix(lower, "http://") {
-		return "", fmt.Errorf("zerobusEndpoint must use HTTPS")
+	if strings.HasPrefix(lower, "unix:") ||
+		(strings.Contains(endpoint, "://") &&
+			!strings.HasPrefix(lower, "https://") &&
+			!strings.HasPrefix(lower, "dns:///")) {
+		return "", fmt.Errorf("zerobusEndpoint must use an https:// URL or dns:/// target")
 	}
-	if !strings.HasPrefix(lower, "https://") {
-		// A gRPC resolver target (scheme://... other than HTTPS) is passed
-		// through; a bare host gets the default TLS port.
-		if strings.Contains(endpoint, "://") {
-			return endpoint, nil
-		}
-		if ip := net.ParseIP(strings.Trim(endpoint, "[]")); ip != nil {
-			return net.JoinHostPort(ip.String(), "443"), nil
-		}
-		if host, port, err := net.SplitHostPort(endpoint); err == nil {
-			return net.JoinHostPort(host, port), nil
-		}
-		return net.JoinHostPort(endpoint, "443"), nil
+	prefix := ""
+	if strings.HasPrefix(lower, "dns:///") {
+		prefix = "dns:///"
+		endpoint = endpoint[len(prefix):]
+	}
+	if ip := net.ParseIP(strings.Trim(endpoint, "[]")); ip != nil {
+		return prefix + net.JoinHostPort(ip.String(), "443"), nil
+	}
+	if !strings.HasPrefix(strings.ToLower(endpoint), "https://") {
+		endpoint = "https://" + endpoint
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil {
@@ -629,9 +692,20 @@ func grpcTarget(endpoint string) (string, error) {
 	if host == "" {
 		return "", fmt.Errorf("zerobusEndpoint has no host: %q", endpoint)
 	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("zerobusEndpoint must contain only a host and port")
+	}
+	if !proxy.ValidHost(u.Host) {
+		return "", fmt.Errorf("zerobusEndpoint must have one host and at most one port")
+	}
 	port := u.Port()
 	if port == "" {
 		port = "443"
+	} else if !proxy.ValidPort(port) {
+		return "", fmt.Errorf("zerobusEndpoint port must be between 1 and 65535")
 	}
-	return net.JoinHostPort(host, port), nil
+	// url.Parse decodes an IPv6 zone ("%25eth0" to "%eth0"). grpc.NewClient
+	// parses the target as a URL again, so keep the zone escaped.
+	host = strings.Replace(host, "%", "%25", 1)
+	return prefix + net.JoinHostPort(host, port), nil
 }

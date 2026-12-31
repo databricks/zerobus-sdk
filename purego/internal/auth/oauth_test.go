@@ -1,12 +1,16 @@
 package auth
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +19,7 @@ import (
 	"time"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
+	"github.com/databricks/zerobus-sdk/purego/internal/proxy"
 )
 
 // tokenServer is a minimal OAuth 2.0 token endpoint stub.
@@ -105,6 +110,112 @@ func newTestProvider(t *testing.T, srv *tokenServer) (*OAuthTokenProvider, *http
 		t.Fatalf("NewOAuthTokenProvider: %v", err)
 	}
 	return p, ts
+}
+
+func TestOAuthTokenProviderUsesGRPCProxy(t *testing.T) {
+	for _, name := range []string{
+		"grpc_proxy", "GRPC_PROXY", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
+		"no_grpc_proxy", "NO_GRPC_PROXY", "no_proxy", "NO_PROXY",
+	} {
+		t.Setenv(name, "")
+	}
+
+	tokenServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"access_token":"token","expires_in":3600}`)
+	}))
+	defer tokenServer.Close()
+	_, port, err := net.SplitHostPort(tokenServer.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := "workspace.example.com:" + port
+
+	serverTransport := tokenServer.Client().Transport.(*http.Transport).Clone()
+	serverTransport.Proxy = proxy.HTTPProxy
+	serverTransport.TLSClientConfig.ServerName = "127.0.0.1"
+	client := &http.Client{Transport: serverTransport, Timeout: defaultHTTPTimeout}
+	t.Cleanup(client.CloseIdleConnections)
+
+	proxyListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyListener.Close()
+	t.Setenv("grpc_proxy", "http://"+proxyListener.Addr().String())
+	requestSeen := make(chan string, 1)
+	proxyErr := make(chan error, 1)
+	go func() {
+		client, err := proxyListener.Accept()
+		if err != nil {
+			proxyErr <- err
+			return
+		}
+		defer client.Close()
+		reader := bufio.NewReader(client)
+		request, err := http.ReadRequest(reader)
+		if err != nil {
+			proxyErr <- err
+			return
+		}
+		requestSeen <- request.Host
+		upstream, err := net.Dial("tcp", tokenServer.Listener.Addr().String())
+		if err != nil {
+			proxyErr <- err
+			return
+		}
+		defer upstream.Close()
+		if _, err := io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			proxyErr <- err
+			return
+		}
+		go func() { _, _ = io.Copy(upstream, reader) }()
+		_, err = io.Copy(client, upstream)
+		proxyErr <- err
+	}()
+
+	provider, err := NewOAuthTokenProvider("id", "secret", "https://ws123.zerobus.databricks.com",
+		"https://"+target, WithHTTPClient(client))
+	if err != nil {
+		t.Fatalf("NewOAuthTokenProvider: %v", err)
+	}
+	got, err := provider.Token(context.Background(), "cat.sch.tbl")
+	if err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if got != "token" {
+		t.Fatalf("token = %q, want token", got)
+	}
+	select {
+	case got := <-requestSeen:
+		if got != target {
+			t.Errorf("CONNECT target = %q, want %q", got, target)
+		}
+	case err := <-proxyErr:
+		t.Fatalf("proxy: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("proxy received no CONNECT request")
+	}
+}
+
+func TestNewOAuthTokenProviderUsesProxyAwareDefaultClient(t *testing.T) {
+	p, err := NewOAuthTokenProvider("id", "secret", "https://ws123.zerobus.databricks.com",
+		"https://workspace.example.com")
+	if err != nil {
+		t.Fatalf("NewOAuthTokenProvider: %v", err)
+	}
+	if p.client.Timeout != defaultHTTPTimeout {
+		t.Errorf("client timeout = %v, want %v", p.client.Timeout, defaultHTTPTimeout)
+	}
+	if want := proxy.DefaultHTTPClient(defaultHTTPTimeout).Transport; p.client.Transport != want {
+		t.Fatalf("client transport = %T, want the shared proxy-aware transport", p.client.Transport)
+	}
+	httpTransport, ok := p.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("client transport = %T, want *http.Transport", p.client.Transport)
+	}
+	if reflect.ValueOf(httpTransport.Proxy).Pointer() != reflect.ValueOf(proxy.HTTPProxy).Pointer() {
+		t.Error("client transport does not select its proxy with proxy.HTTPProxy")
+	}
 }
 
 func TestOAuthTokenProviderHappyPath(t *testing.T) {
@@ -1190,9 +1301,12 @@ func TestValidateEndpoint(t *testing.T) {
 	ok := []string{
 		"https://workspace.databricks.com",
 		"http://localhost:8080",
-		"http://LOCALHOST:8080", // hostnames are case-insensitive
+		"http://LOCALHOST:8080",  // hostnames are case-insensitive
+		"http://localhost.:8080", // a trailing dot is ignored for loopback hosts
 		"http://127.0.0.1:1234",
 		"http://[::1]:9000",
+		"https://workspace.databricks.com:1",
+		"https://workspace.databricks.com:65535",
 	}
 	for _, e := range ok {
 		if err := validateEndpoint(e); err != nil {
@@ -1209,6 +1323,13 @@ func TestValidateEndpoint(t *testing.T) {
 		"https://workspace.databricks.com?tenant=x",  // query would swallow the /oidc/v1/token suffix
 		"https://workspace.databricks.com#frag",      // fragment would drop the suffix
 		"https://user:pass@workspace.databricks.com", // userinfo would collide with basic-auth creds
+		"https://workspace.databricks.com:0",         // port 0 is not a usable TCP port
+		"https://workspace.databricks.com:65536",     // port above the TCP range
+		"http://localhost:65536",                     // the range applies to loopback too
+		"https://workspace.databricks.com:1:443",     // url.Parse reads host "workspace.databricks.com:1"
+		"https://workspace.databricks.com:1]:443",    // a ']' without '[' does not end a bracketed host
+		"https://workspace.databricks.com]:443",      // net.SplitHostPort rejects a stray ']'
+		"https://work[space.databricks.com:443",      // a stray '['; Go 1.25 url.Parse accepts it
 	}
 	for _, e := range bad {
 		if err := validateEndpoint(e); err == nil {

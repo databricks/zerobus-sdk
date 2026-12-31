@@ -31,7 +31,9 @@ func (t OAuthToken) GoString() string {
 
 // GetToken fetches the table-scoped OAuth token the SDK uses for its streams,
 // e.g. for a Kafka client's SASL/OAUTHBEARER. Every call mints a new token.
-// The request is bounded by ctx and a 30-second timeout.
+// The request is bounded by ctx and a 30-second timeout. It uses the proxy
+// environment variables in the README; a selected proxy URL that is not http:// or
+// https:// returns a non-retryable error.
 //
 // The error is an *Error. A dropped connection or interrupted response body is
 // retryable; invalid input, caller cancellation, 4xx, and malformed JSON are not.

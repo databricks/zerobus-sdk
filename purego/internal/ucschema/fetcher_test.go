@@ -6,10 +6,34 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/proxy"
 )
+
+func TestNewDefaultClientUsesProxyAwareTransport(t *testing.T) {
+	f, err := New(Config{
+		WorkspaceEndpoint: "https://workspace.example.com",
+		ClientID:          "id",
+		ClientSecret:      "secret",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if want := proxy.DefaultHTTPClient(defaultHTTPTimeout).Transport; f.client.Transport != want {
+		t.Fatalf("client transport = %T, want the shared proxy-aware transport", f.client.Transport)
+	}
+	httpTransport, ok := f.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("client transport = %T, want *http.Transport", f.client.Transport)
+	}
+	if reflect.ValueOf(httpTransport.Proxy).Pointer() != reflect.ValueOf(proxy.HTTPProxy).Pointer() {
+		t.Error("client transport does not select its proxy with proxy.HTTPProxy")
+	}
+}
 
 func newUCServer(t *testing.T, tokenStatus, schemaStatus int) *httptest.Server {
 	t.Helper()

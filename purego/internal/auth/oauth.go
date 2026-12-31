@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
+	"github.com/databricks/zerobus-sdk/purego/internal/proxy"
 )
 
 // OAuthTokenProvider obtains Unity Catalog OAuth 2.0 tokens using the client
@@ -131,8 +132,8 @@ func WithLogger(l *slog.Logger) OAuthOption {
 // NewOAuthTokenProvider creates a provider that mints UC OAuth tokens using the
 // client credentials flow.
 //
-// zerobusEndpoint is the Zerobus service URL. The workspace ID used in OAuth
-// resource audience is derived from its host prefix.
+// zerobusEndpoint is the Zerobus service URL. This OAuth provider derives the
+// workspace ID in the resource audience from its host prefix.
 // ucEndpoint is the Databricks workspace URL.
 func NewOAuthTokenProvider(
 	clientID, clientSecret, zerobusEndpoint, ucEndpoint string,
@@ -153,7 +154,7 @@ func NewOAuthTokenProvider(
 			clientSecret: clientSecret,
 			workspaceID:  workspaceID,
 			ucEndpoint:   ucEndpoint,
-			client:       &http.Client{Timeout: defaultHTTPTimeout},
+			client:       proxy.DefaultHTTPClient(defaultHTTPTimeout),
 		},
 		logger: slog.New(slog.DiscardHandler),
 	}
@@ -258,7 +259,7 @@ func MintToken(
 		clientSecret: clientSecret,
 		workspaceID:  workspaceID,
 		ucEndpoint:   ucEndpoint,
-		client:       &http.Client{Timeout: defaultHTTPTimeout},
+		client:       proxy.DefaultHTTPClient(defaultHTTPTimeout),
 	}
 	sentAt := time.Now()
 	fetched, err := c.fetchToken(ctx, tableName)
@@ -675,6 +676,11 @@ func validateClientCredentials(ucEndpoint, clientID, clientSecret string) (strin
 	return ucEndpoint, nil
 }
 
+// ValidateWorkspaceEndpoint checks the workspace URL used for OAuth.
+func ValidateWorkspaceEndpoint(endpoint string) error {
+	return validateEndpoint(strings.TrimSpace(endpoint))
+}
+
 // validateEndpoint requires an https UC endpoint so client credentials never
 // go over plaintext; plain http is allowed only for loopback hosts (local dev).
 func validateEndpoint(endpoint string) error {
@@ -704,11 +710,17 @@ func validateEndpoint(endpoint string) error {
 	if u.Fragment != "" {
 		return fmt.Errorf("ucEndpoint must not contain a fragment: %q", endpoint)
 	}
+	if !proxy.ValidHost(u.Host) {
+		return fmt.Errorf("ucEndpoint must have one host and at most one port: %q", endpoint)
+	}
+	if port := u.Port(); port != "" && !proxy.ValidPort(port) {
+		return fmt.Errorf("ucEndpoint port must be between 1 and 65535: %q", endpoint)
+	}
 	switch u.Scheme {
 	case "https":
 		return nil
 	case "http":
-		if isLoopbackHost(u.Hostname()) {
+		if proxy.IsLoopbackHost(u.Hostname()) {
 			return nil
 		}
 		return fmt.Errorf("ucEndpoint must use https (got plaintext http for non-loopback host %q); "+
@@ -716,18 +728,6 @@ func validateEndpoint(endpoint string) error {
 	default:
 		return fmt.Errorf("ucEndpoint must be an https URL, got scheme %q", u.Scheme)
 	}
-}
-
-// isLoopbackHost reports whether host is "localhost" or a loopback IP.
-// The "localhost" match is case-insensitive since DNS hostnames are.
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
 }
 
 // deriveWorkspaceIDFromEndpoint extracts workspace ID from Zerobus endpoint
@@ -757,7 +757,7 @@ func deriveWorkspaceIDFromEndpoint(endpoint string) (workspaceID string, err err
 	// subdomain — almost always the workspace URL passed by mistake — and would
 	// otherwise yield a syntactically valid but wrong audience whose every mint
 	// 401s with an opaque error. Reject it here so the misconfig fails fast.
-	if !strings.Contains(host, ".") && !isLoopbackHost(host) {
+	if !strings.Contains(host, ".") && !proxy.IsLoopbackHost(host) {
 		return "", fmt.Errorf("zerobusEndpoint host %q has no workspace subdomain", host)
 	}
 	workspaceID, _, _ = strings.Cut(host, ".")

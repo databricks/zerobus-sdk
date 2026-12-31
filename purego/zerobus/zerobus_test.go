@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -37,23 +38,38 @@ import (
 
 func TestGRPCTarget(t *testing.T) {
 	tests := []struct {
-		name     string
-		endpoint string
-		want     string
-		wantErr  bool
+		name      string
+		endpoint  string
+		want      string
+		wantErr   bool
+		wantError string
 	}{
 		{name: "https URL", endpoint: "https://ws.zerobus.databricks.com", want: "ws.zerobus.databricks.com:443"},
 		{name: "https URL with port", endpoint: "https://ws.zerobus.databricks.com:8443", want: "ws.zerobus.databricks.com:8443"},
-		{name: "http URL rejected", endpoint: "http://localhost:8080", wantErr: true},
+		{name: "http URL rejected", endpoint: "http://localhost:8080", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
 		{name: "bare host", endpoint: "ws.zerobus.databricks.com", want: "ws.zerobus.databricks.com:443"},
 		{name: "host:port", endpoint: "ws.zerobus.databricks.com:9000", want: "ws.zerobus.databricks.com:9000"},
 		{name: "IPv6 URL", endpoint: "https://[::1]", want: "[::1]:443"},
 		{name: "IPv6 URL with port", endpoint: "https://[::1]:8443", want: "[::1]:8443"},
 		{name: "bare IPv6", endpoint: "::1", want: "[::1]:443"},
 		{name: "bracketed IPv6 with port", endpoint: "[::1]:8443", want: "[::1]:8443"},
-		{name: "resolver target passthrough", endpoint: "passthrough:///bufnet", want: "passthrough:///bufnet"},
+		{name: "scoped IPv6 URL", endpoint: "https://[fe80::1%25eth0]:8443", want: "[fe80::1%25eth0]:8443"},
+		{name: "scoped IPv6 dns target", endpoint: "dns:///[fe80::1%25eth0]:443", want: "dns:///[fe80::1%25eth0]:443"},
+		{name: "resolver target passthrough", endpoint: "passthrough:///bufnet", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
+		{name: "dns authority rejected", endpoint: "dns://authority/workspace.example.com", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
+		{name: "unix resolver rejected", endpoint: "unix:///tmp/zerobus.sock", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
+		{name: "unix URI rejected", endpoint: "unix:/tmp/zerobus.sock", wantErr: true, wantError: "zerobusEndpoint must use an https:// URL or dns:/// target"},
 		{name: "dns target", endpoint: "dns:///ws.zerobus.databricks.com:443", want: "dns:///ws.zerobus.databricks.com:443"},
 		{name: "trims whitespace", endpoint: "  https://ws.databricks.com  ", want: "ws.databricks.com:443"},
+		{name: "port 0 rejected", endpoint: "ws.zerobus.databricks.com:0", wantErr: true, wantError: "zerobusEndpoint port must be between 1 and 65535"},
+		{name: "port 65536 rejected", endpoint: "https://ws.zerobus.databricks.com:65536", wantErr: true, wantError: "zerobusEndpoint port must be between 1 and 65535"},
+		{name: "two ports rejected", endpoint: "https://ws.zerobus.databricks.com:1:443", wantErr: true, wantError: "zerobusEndpoint must have one host and at most one port"},
+		{name: "stray bracket rejected", endpoint: "https://ws.zerobus.databricks.com:1]:443", wantErr: true, wantError: "zerobusEndpoint must have one host and at most one port"},
+		{name: "stray close bracket rejected", endpoint: "https://ws.zerobus.databricks.com]:443", wantErr: true, wantError: "zerobusEndpoint must have one host and at most one port"},
+		// Go 1.25 url.Parse accepts a stray '['; later versions reject it first.
+		{name: "stray open bracket rejected", endpoint: "https://ws.zero[bus.databricks.com:443", wantErr: true},
+		{name: "port 1 accepted", endpoint: "ws.zerobus.databricks.com:1", want: "ws.zerobus.databricks.com:1"},
+		{name: "port 65535 accepted", endpoint: "https://ws.zerobus.databricks.com:65535", want: "ws.zerobus.databricks.com:65535"},
 		{name: "empty", endpoint: "", wantErr: true},
 		{name: "empty host", endpoint: "https://", wantErr: true},
 	}
@@ -64,6 +80,9 @@ func TestGRPCTarget(t *testing.T) {
 				if err == nil {
 					t.Fatalf("GRPCTarget(%q) = %q, want error", tc.endpoint, got)
 				}
+				if tc.wantError != "" && err.Error() != tc.wantError {
+					t.Errorf("GRPCTarget(%q) error = %q, want %q", tc.endpoint, err, tc.wantError)
+				}
 				return
 			}
 			if err != nil {
@@ -73,6 +92,315 @@ func TestGRPCTarget(t *testing.T) {
 				t.Errorf("GRPCTarget(%q) = %q, want %q", tc.endpoint, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNewAcceptsEndpointForms(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint string
+	}{
+		{name: "dns resolver target", endpoint: "dns:///workspace.example.com:443"},
+		{name: "bare host", endpoint: "workspace.example.com"},
+		{name: "host and port", endpoint: "workspace.example.com:9000"},
+		{name: "uppercase HTTPS scheme", endpoint: "HTTPS://workspace.example.com"},
+		{name: "scoped IPv6 URL", endpoint: "https://[fe80::1%25eth0]:443"},
+		{name: "scoped IPv6 dns target", endpoint: "dns:///[fe80::1%25eth0]:443"},
+	}
+	for _, tc := range tests {
+		// A shared connection builds the gRPC client in New, so New also
+		// checks that grpc-go accepts the target.
+		for _, perStream := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/per stream %v", tc.name, perStream), func(t *testing.T) {
+				clearProxyEnvironment(t)
+				sdk, err := zerobus.New(tc.endpoint, "https://workspace.example.com",
+					zerobus.WithConnectionPerStream(perStream))
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				if err := sdk.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestOAuthRequiresWorkspaceIDAtStreamCreation(t *testing.T) {
+	clearProxyEnvironment(t)
+
+	endpoint := "https://single-label"
+	sdk, err := zerobus.New(endpoint, "https://workspace.example.com")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sdk.Close()
+
+	_, err = sdk.CreateStream(
+		context.Background(), "main.sales.orders", "id", "secret", zerobus.WithJSON())
+	if err == nil {
+		t.Fatal("CreateStream succeeded, want a missing workspace ID error")
+	}
+	want := "zerobus: CreateStream: auth: oauth: " +
+		`zerobusEndpoint host "single-label" has no workspace subdomain`
+	if got := err.Error(); got != want {
+		t.Errorf("CreateStream error = %q, want %q", got, want)
+	}
+	if zerobus.Retryable(err) {
+		t.Errorf("error %v is retryable, want permanent", err)
+	}
+}
+
+func TestCustomHeadersAcceptHostWithoutWorkspaceID(t *testing.T) {
+	clearProxyEnvironment(t)
+	endpoint := "https://single-label"
+	sdk, err := zerobus.New(endpoint, "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	conn := dialEcho(t, &echoServer{streamID: "custom-headers"})
+	sdk = zerobus.NewWithConn(conn, endpoint, "")
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{
+		"authorization": "Bearer test-token",
+	})
+	stream, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Errorf("Stream.Close: %v", err)
+	}
+}
+
+func clearProxyEnvironment(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"grpc_proxy", "GRPC_PROXY", "https_proxy", "HTTPS_PROXY",
+		"http_proxy", "HTTP_PROXY", "no_grpc_proxy", "NO_GRPC_PROXY",
+		"no_proxy", "NO_PROXY",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestNewRejectsMalformedEndpoints(t *testing.T) {
+	tests := []struct {
+		name         string
+		endpoint     string
+		workspaceURL string
+		wantError    string
+	}{
+		{
+			name:         "empty Zerobus host",
+			endpoint:     "https://",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    `zerobus: New: zerobusEndpoint has no host: "https://"`,
+		},
+		{
+			name:         "unsupported resolver scheme",
+			endpoint:     "passthrough:///workspace.example.com",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint must use an https:// URL or dns:/// target",
+		},
+		{
+			name:         "dns resolver authority",
+			endpoint:     "dns://authority/workspace.example.com",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint must use an https:// URL or dns:/// target",
+		},
+		{
+			name:         "unix resolver target",
+			endpoint:     "unix:/tmp/zerobus.sock",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint must use an https:// URL or dns:/// target",
+		},
+		{
+			name:         "Zerobus port 0",
+			endpoint:     "https://workspace.example.com:0",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint port must be between 1 and 65535",
+		},
+		{
+			name:         "workspace port 65536",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://workspace.example.com:65536",
+			wantError:    `zerobus: New: ucEndpoint port must be between 1 and 65535: "https://workspace.example.com:65536"`,
+		},
+		{
+			name:         "workspace with two ports",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://workspace.example.com:1:443",
+			wantError:    `zerobus: New: ucEndpoint must have one host and at most one port: "https://workspace.example.com:1:443"`,
+		},
+		{
+			name:         "workspace with a stray bracket",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://workspace.example.com:1]:443",
+			wantError:    `zerobus: New: ucEndpoint must have one host and at most one port: "https://workspace.example.com:1]:443"`,
+		},
+		{
+			name:         "workspace with a stray close bracket",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://workspace.example.com]:443",
+			wantError:    `zerobus: New: ucEndpoint must have one host and at most one port: "https://workspace.example.com]:443"`,
+		},
+		{
+			name:         "empty workspace host",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://",
+			wantError:    `zerobus: New: ucEndpoint has no host: "https://"`,
+		},
+		{
+			name:         "workspace query",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://workspace.example.com?x=1",
+			wantError:    `zerobus: New: ucEndpoint must not contain a query string: "https://workspace.example.com?x=1"`,
+		},
+		{
+			name:         "Zerobus path",
+			endpoint:     "https://workspace.example.com/path",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint must contain only a host and port",
+		},
+		{
+			name:         "Zerobus query",
+			endpoint:     "https://workspace.example.com?x=1",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint must contain only a host and port",
+		},
+		{
+			name:         "Zerobus fragment",
+			endpoint:     "https://workspace.example.com#part",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint must contain only a host and port",
+		},
+		{
+			name:         "Zerobus userinfo",
+			endpoint:     "https://user@workspace.example.com",
+			workspaceURL: "https://workspace.example.com",
+			wantError:    "zerobus: New: zerobusEndpoint must contain only a host and port",
+		},
+		{
+			name:         "workspace fragment",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://workspace.example.com#part",
+			wantError:    `zerobus: New: ucEndpoint must not contain a fragment: "https://workspace.example.com#part"`,
+		},
+		{
+			name:         "workspace userinfo",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://user@workspace.example.com",
+			wantError:    `zerobus: New: ucEndpoint must not contain userinfo: "https://user@workspace.example.com"`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := zerobus.New(tc.endpoint, tc.workspaceURL)
+			if err == nil {
+				t.Fatal("New succeeded, want a configuration error")
+			}
+			if got := err.Error(); got != tc.wantError {
+				t.Errorf("New error = %q, want %q", got, tc.wantError)
+			}
+			if zerobus.Retryable(err) {
+				t.Errorf("error %v is retryable, want permanent", err)
+			}
+		})
+	}
+}
+
+func TestNewRejectsInvalidProxyConfiguration(t *testing.T) {
+	t.Run("unsupported scheme", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		t.Setenv("grpc_proxy", "socks5://proxy.example:1080")
+
+		_, err := zerobus.New(
+			"https://workspace.example.com",
+			"https://workspace.example.com",
+		)
+		if err == nil {
+			t.Fatal("New succeeded, want invalid proxy URL error")
+		}
+		if got, want := err.Error(), "zerobus: New: proxy URL in grpc_proxy must use http or https and have a host"; got != want {
+			t.Errorf("New error = %q, want %q", got, want)
+		}
+		if zerobus.Retryable(err) {
+			t.Errorf("error %v is retryable, want permanent", err)
+		}
+	})
+
+	for _, value := range []string{"https://", "http://"} {
+		t.Run("empty host "+value, func(t *testing.T) {
+			clearProxyEnvironment(t)
+			t.Setenv("grpc_proxy", value)
+
+			_, err := zerobus.New(
+				"https://workspace.example.com",
+				"https://workspace.example.com",
+			)
+			if err == nil {
+				t.Fatal("New succeeded, want invalid proxy URL error")
+			}
+			if got, want := err.Error(), "zerobus: New: proxy URL in grpc_proxy must use http or https and have a host"; got != want {
+				t.Errorf("New error = %q, want %q", got, want)
+			}
+			if zerobus.Retryable(err) {
+				t.Errorf("error %v is retryable, want permanent", err)
+			}
+		})
+	}
+}
+
+func TestNewRejectsInvalidWorkspaceProxyConfiguration(t *testing.T) {
+	clearProxyEnvironment(t)
+	t.Setenv("HTTPS_PROXY", "socks5://proxy.example:1080")
+	t.Setenv("NO_PROXY", "zerobus.example.com")
+
+	_, err := zerobus.New(
+		"https://zerobus.example.com",
+		"https://workspace.example.com",
+	)
+	if err == nil {
+		t.Fatal("New succeeded, want invalid workspace proxy URL error")
+	}
+	if got, want := err.Error(), "zerobus: New: proxy URL in HTTPS_PROXY must use http or https and have a host"; got != want {
+		t.Errorf("New error = %q, want %q", got, want)
+	}
+	if zerobus.Retryable(err) {
+		t.Errorf("error %v is retryable, want permanent", err)
+	}
+}
+
+type replacedTransport struct{}
+
+func (replacedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("replaced transport")
+}
+
+// An application can replace http.DefaultTransport with a RoundTripper that is
+// not an *http.Transport. The SDK then uses it with its own proxy settings, so
+// New must not check the workspace proxy.
+func TestNewSkipsWorkspaceProxyCheckForReplacedTransport(t *testing.T) {
+	clearProxyEnvironment(t)
+	t.Setenv("HTTPS_PROXY", "socks5://proxy.example:1080")
+	zerobus.SetDefaultHTTPClient(t, func(timeout time.Duration) *http.Client {
+		return &http.Client{Transport: replacedTransport{}, Timeout: timeout}
+	})
+
+	// The loopback Zerobus host connects directly, so only the workspace
+	// host would select the socks5 proxy.
+	sdk, err := zerobus.New("https://127.0.0.1:8443", "https://workspace.example.com")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Errorf("Close: %v", err)
 	}
 }
 
@@ -221,6 +549,7 @@ func TestNewRejectsInvalidApplicationName(t *testing.T) {
 // success, so callers only check the error.
 func newWithOptions(t *testing.T, opts ...zerobus.Option) error {
 	t.Helper()
+	clearProxyEnvironment(t)
 	sdk, err := zerobus.New(
 		"https://ws.zerobus.databricks.com",
 		"https://ws.databricks.com",
