@@ -153,6 +153,65 @@ func TestDictionaryCompressedFallback(t *testing.T) {
 	}
 }
 
+func TestDictionaryLZ4BlockSizeBound(t *testing.T) {
+	schema, batch := dictionaryBatch(t, memory.DefaultAllocator, 2, 2, 500)
+	defer batch.Release()
+	original := serializeRecordsWithOptions(t, schema, []ipc.Option{ipc.WithLZ4()}, batch)
+	for _, tc := range []struct {
+		name   string
+		size   lz4.BlockSize
+		coarse bool
+	}{
+		{"64K", lz4.Block64Kb, false},
+		{"256K", lz4.Block256Kb, false},
+		{"1M", lz4.Block1Mb, true},
+		{"4M", lz4.Block4Mb, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := bytes.Clone(original)
+			meta, body := dictionaryIPCParts(t, input)
+			raw := make([]byte, 12)
+			binary.NativeEndian.PutUint32(raw[4:8], 500)
+			binary.NativeEndian.PutUint32(raw[8:12], 1000)
+			var compressed bytes.Buffer
+			writer := lz4.NewWriter(&compressed)
+			if err := writer.Apply(lz4.BlockSizeOption(tc.size)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write(raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			value := make([]byte, 8, 8+compressed.Len())
+			binary.LittleEndian.PutUint64(value, uint64(len(raw)))
+			value = append(value, compressed.Bytes()...)
+			replaceDictionaryBuffer(t, meta, body, 1, value)
+			expansion, err := preflightIPCExpansion(input, schema, 64<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := int64(504)
+			if tc.coarse {
+				decoded, err := ipcBatchBufferBytes(meta, body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = decoded.decodedBodyBytes + 4
+			}
+			if expansion.dictionaryPerRow != want {
+				t.Fatalf("per-row bound = %d, want %d", expansion.dictionaryPerRow, want)
+			}
+			// Reader follows concatenated frames, so none may bypass the cap.
+			joined := append(bytes.Clone(compressed.Bytes()), compressed.Bytes()...)
+			if _, ok := decompressDictionaryOffsets(0, joined, len(raw), 64<<20); ok {
+				t.Fatal("concatenated frames accepted")
+			}
+		})
+	}
+}
+
 func TestDictionaryCompressedNonNativeEndian(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -189,6 +248,9 @@ func TestDictionaryCompressedNonNativeEndian(t *testing.T) {
 		}
 		var compressed bytes.Buffer
 		writer := lz4.NewWriter(&compressed)
+		if err := writer.Apply(lz4.BlockSizeOption(lz4.Block64Kb)); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := writer.Write(raw); err != nil {
 			t.Fatal(err)
 		}

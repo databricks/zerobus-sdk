@@ -1,8 +1,6 @@
 package arrowproto
 
 import (
-	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -12,6 +10,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -60,9 +59,7 @@ func (p *Protocol) EncodeFlightData(
 }
 
 func (p *Protocol) writeFlightPayload(payload *Payload, emitter *flightFrameEmitter) error {
-	if header, body, ok, err := p.singleChunkFlightMessage(payload); err != nil {
-		return err
-	} else if ok {
+	if header, body, ok := p.singleChunkFlightMessage(payload); ok {
 		return emitter.sendCanonicalRecordBatch(header, body)
 	}
 
@@ -83,15 +80,14 @@ func (p *Protocol) writeFlightPayload(payload *Payload, emitter *flightFrameEmit
 
 func (p *Protocol) singleChunkFlightMessage(
 	payload *Payload,
-) (header, body []byte, direct bool, err error) {
+) (header, body []byte, direct bool) {
 	if payload == nil || len(payload.chunkRows) != 1 || payload.chunkRows[0] <= 0 ||
-		uint64(payload.chunkRows[0]) != payload.rows {
-		return nil, nil, false, nil
+		uint64(payload.chunkRows[0]) != payload.rows || payload.recordHeaderStart == 0 ||
+		p.hasViewColumns {
+		return nil, nil, false
 	}
-	if p.hasViewColumns {
-		return nil, nil, false, nil
-	}
-	return canonicalIPCRecordBatchMessage(payload.ipcBytes)
+	return payload.ipcBytes[payload.recordHeaderStart:payload.recordBodyStart],
+		payload.ipcBytes[payload.recordBodyStart:payload.recordBodyEnd], true
 }
 
 // schemaHasViewColumns reports whether any field is a string or binary view.
@@ -105,99 +101,8 @@ func schemaHasViewColumns(schema *arrow.Schema) bool {
 	return false
 }
 
-func canonicalIPCRecordBatchMessage(data []byte) (
-	header, body []byte, direct bool, err error,
-) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			header, body, direct = nil, nil, false
-			err = fmt.Errorf("arrow protocol: invalid canonical IPC message: %v", recovered)
-		}
-	}()
-
-	var sawSchema, sawRecordBatch bool
-	position := int64(0)
-	for position < int64(len(data)) {
-		first, next, takeErr := takeIPCBytes(data, position, 4)
-		if takeErr != nil {
-			return nil, nil, false, fmt.Errorf("arrow protocol: truncated canonical IPC framing")
-		}
-		position = next
-		metadataLength := binary.LittleEndian.Uint32(first)
-		if metadataLength == ipcContinuationToken {
-			lengthBytes, next, lengthErr := takeIPCBytes(data, position, 4)
-			if lengthErr != nil {
-				return nil, nil, false, fmt.Errorf("arrow protocol: truncated canonical IPC metadata length")
-			}
-			position = next
-			metadataLength = binary.LittleEndian.Uint32(lengthBytes)
-		}
-		if metadataLength == 0 {
-			if position != int64(len(data)) || !sawSchema || !sawRecordBatch {
-				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC end marker")
-			}
-			return header, body, true, nil
-		}
-		if metadataLength < 4 {
-			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC metadata length")
-		}
-		metadata, next, metadataErr := takeIPCBytes(data, position, int64(metadataLength))
-		if metadataErr != nil {
-			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC metadata length")
-		}
-		position = next
-
-		message, messageErr := ipcRootTable(metadata)
-		if messageErr != nil {
-			return nil, nil, false, messageErr
-		}
-		typePosition, hasType, fieldErr := ipcTableField(message, messageHeaderTypeSlot, 1)
-		if fieldErr != nil {
-			return nil, nil, false, fieldErr
-		}
-		if !hasType {
-			return nil, nil, false, fmt.Errorf("arrow protocol: canonical IPC message has no type")
-		}
-		messageType := message.Bytes[typePosition]
-		bodyLength := int64(0)
-		bodyPosition, hasBodyLength, fieldErr := ipcTableField(message, messageBodyLengthSlot, 8)
-		if fieldErr != nil {
-			return nil, nil, false, fieldErr
-		}
-		if hasBodyLength {
-			bodyLength = int64(binary.LittleEndian.Uint64(
-				message.Bytes[bodyPosition : bodyPosition+8],
-			))
-		}
-		if bodyLength < 0 {
-			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC body length")
-		}
-		messageBody, next, bodyErr := takeIPCBytes(data, position, bodyLength)
-		if bodyErr != nil {
-			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC body length")
-		}
-		position = next
-
-		switch messageType {
-		case ipcHeaderSchema:
-			if sawSchema || sawRecordBatch || bodyLength != 0 {
-				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC schema message")
-			}
-			sawSchema = true
-		case ipcHeaderRecordBatch:
-			if !sawSchema || sawRecordBatch {
-				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC record-batch sequence")
-			}
-			sawRecordBatch = true
-			header, body = metadata, messageBody
-		default:
-			return nil, nil, false, nil
-		}
-	}
-	return nil, nil, false, fmt.Errorf("arrow protocol: canonical IPC stream has no end marker")
-}
-
 // flightFrameEmitter stamps record-batch offsets and sends each frame to its sink.
+// A sink copies any frame it keeps past the call: the next frame rewrites offsetMetadata.
 type flightFrameEmitter struct {
 	frames         []*flight.FlightData
 	sink           func(*flight.FlightData) error
@@ -205,7 +110,7 @@ type flightFrameEmitter struct {
 	exhausted      bool
 	wantSchema     bool
 	directFrame    flight.FlightData
-	directMetadata [33]byte
+	offsetMetadata [33]byte
 }
 
 func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
@@ -230,29 +135,10 @@ func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
 		return fmt.Errorf("arrow protocol: Flight encoder omitted its schema frame")
 	}
 
-	switch messageType {
-	case ipc.MessageRecordBatch:
-		if e.exhausted {
-			return fmt.Errorf("arrow protocol: Flight frame offset space exhausted")
-		}
-	default:
+	if messageType != ipc.MessageRecordBatch {
 		return fmt.Errorf("arrow protocol: unsupported Flight IPC message type %d", messageType)
 	}
-
-	metadata, err := json.Marshal(FlightBatchMetadata{OffsetID: e.nextOffset})
-	if err != nil {
-		return fmt.Errorf("arrow protocol: marshal Flight frame metadata: %w", err)
-	}
-	frame.AppMetadata = metadata
-	if err := e.sink(frame); err != nil {
-		return err
-	}
-	if e.nextOffset == math.MaxInt64 {
-		e.exhausted = true
-	} else {
-		e.nextOffset++
-	}
-	return nil
+	return e.deliver(frame)
 }
 
 func (e *flightFrameEmitter) sendCanonicalRecordBatch(header, body []byte) error {
@@ -260,18 +146,23 @@ func (e *flightFrameEmitter) sendCanonicalRecordBatch(header, body []byte) error
 		return fmt.Errorf("arrow protocol: Flight encoder emitted a duplicate schema frame")
 	}
 	e.wantSchema = false
-	if e.exhausted {
-		return fmt.Errorf("arrow protocol: Flight frame offset space exhausted")
-	}
-
 	frame := &e.directFrame
 	frame.DataHeader = header
 	frame.DataBody = body
-	metadata := e.directMetadata[:0]
-	metadata = append(metadata, `{"offset_id":`...)
-	metadata = strconv.AppendInt(metadata, e.nextOffset, 10)
-	metadata = append(metadata, '}')
-	frame.AppMetadata = metadata
+	return e.deliver(frame)
+}
+
+func appendOffsetMetadata(dst []byte, offset int64) []byte {
+	dst = append(dst, `{"offset_id":`...)
+	dst = strconv.AppendInt(dst, offset, 10)
+	return append(dst, '}')
+}
+
+func (e *flightFrameEmitter) deliver(frame *flight.FlightData) error {
+	if e.exhausted {
+		return fmt.Errorf("arrow protocol: Flight frame offset space exhausted")
+	}
+	frame.AppMetadata = appendOffsetMetadata(e.offsetMetadata[:0], e.nextOffset)
 	if err := e.sink(frame); err != nil {
 		return err
 	}
@@ -378,6 +269,7 @@ type chunkSearch struct {
 	priorRows int64
 	maxBytes  int
 	target    int
+	hard      int
 }
 
 func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, error) {
@@ -405,7 +297,7 @@ func (p *Protocol) planChunks(
 	if batch == nil || batch.NumRows() <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: Flight chunk input must contain at least one row")
 	}
-	search := chunkSearch{target: p.flightTarget, priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader))}
+	search := chunkSearch{target: p.flightTarget, hard: p.maxPayloadBytes, priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader), p.flightTarget)}
 	chunks := make([]int64, 0, 1)
 	for rowStart := int64(0); rowStart < batch.NumRows(); {
 		rowCount, err := p.findChunkRows(batch, rowStart, &search)
@@ -418,9 +310,9 @@ func (p *Protocol) planChunks(
 	return chunks, search.maxBytes, nil
 }
 
-func initialChunkRows(rows int64, canonicalBytes, schemaBytes int) int64 {
+func initialChunkRows(rows int64, canonicalBytes, schemaBytes, target int) int64 {
 	batchBytes := max(canonicalBytes-schemaBytes, 1)
-	return min(rows, max(1, int64(float64(rows)*float64(TargetFlightDataBytes)/float64(batchBytes))))
+	return min(rows, max(1, int64(float64(rows)*float64(target)/float64(batchBytes))))
 }
 
 func (p *Protocol) findChunkRows(
@@ -439,7 +331,8 @@ func (p *Protocol) findChunkRows(
 }
 
 // searchChunkRows scales measured prefixes, then halves an oversized prefix
-// until it finds a fit. A single oversized row is sent alone.
+// until it finds a fit. A single row over the target is sent alone; a single
+// row over search.hard fails with ErrPayloadTooLarge.
 func searchChunkRows(
 	remaining, estimated int64,
 	measure func(int64) (int, error),
@@ -458,6 +351,9 @@ func searchChunkRows(
 		size, err := measure(candidate)
 		if err != nil {
 			return 0, err
+		}
+		if candidate == 1 && search.hard > 0 && size > search.hard {
+			return 0, fmt.Errorf("%w: %d bytes exceeds MaxPayloadBytes=%d", stream.ErrPayloadTooLarge, size, search.hard)
 		}
 		if size <= target || candidate == 1 {
 			bestFit = max(bestFit, candidate)
@@ -536,35 +432,10 @@ func (p *Protocol) flightChunk(
 	columns := make([]arrow.Array, slice.NumCols())
 	owned := make([]arrow.Array, 0, slice.NumCols())
 	for index, column := range slice.Columns() {
-		switch view := column.(type) {
-		case *array.StringView:
-			builder := array.NewStringViewBuilder(p.allocator)
-			builder.Reserve(view.Len())
-			for row := 0; row < view.Len(); row++ {
-				if view.IsNull(row) {
-					builder.AppendNull()
-				} else {
-					builder.Append(view.Value(row))
-				}
-			}
-			columns[index] = builder.NewArray()
-			builder.Release()
-			owned = append(owned, columns[index])
-		case *array.BinaryView:
-			builder := array.NewBinaryViewBuilder(p.allocator)
-			builder.Reserve(view.Len())
-			for row := 0; row < view.Len(); row++ {
-				if view.IsNull(row) {
-					builder.AppendNull()
-				} else {
-					builder.Append(view.Value(row))
-				}
-			}
-			columns[index] = builder.NewArray()
-			builder.Release()
-			owned = append(owned, columns[index])
-		default:
-			columns[index] = column
+		columns[index] = column
+		if rebuilt := p.compactView(column); rebuilt != nil {
+			columns[index] = rebuilt
+			owned = append(owned, rebuilt)
 		}
 	}
 	chunk := array.NewRecordBatch(batch.Schema(), columns, rowCount)
@@ -572,6 +443,78 @@ func (p *Protocol) flightChunk(
 		column.Release()
 	}
 	return chunk, nil
+}
+
+// compactView copies a view only when it can reduce the wire size.
+func (p *Protocol) compactView(column arrow.Array) arrow.Array {
+	var view interface {
+		arrow.Array
+		ValueLen(int) int
+	}
+	switch v := column.(type) {
+	case *array.StringView:
+		view = v
+	case *array.BinaryView:
+		view = v
+	default:
+		return nil
+	}
+	copied := 16 * int64(view.Len())
+	for row := 0; row < view.Len(); row++ {
+		if view.IsNull(row) {
+			continue
+		}
+		if n := view.ValueLen(row); n > 12 {
+			copied += int64(n)
+		}
+	}
+	if copied >= viewWireBytes(view.Data()) {
+		return nil
+	}
+	var value func(int) string
+	var builder interface {
+		array.Builder
+		AppendString(string)
+	}
+	switch v := column.(type) {
+	case *array.StringView:
+		value, builder = v.Value, array.NewStringViewBuilder(p.allocator)
+	case *array.BinaryView:
+		value, builder = v.ValueString, array.NewBinaryViewBuilder(p.allocator)
+	}
+	defer builder.Release()
+	builder.Reserve(view.Len())
+	for row := 0; row < view.Len(); row++ {
+		if view.IsNull(row) {
+			builder.AppendNull()
+		} else {
+			builder.AppendString(value(row))
+		}
+	}
+	return p.compactedView(builder.NewArray(), view.Data())
+}
+
+func (p *Protocol) compactedView(rebuilt arrow.Array, shared arrow.ArrayData) arrow.Array {
+	if viewWireBytes(rebuilt.Data()) >= viewWireBytes(shared) {
+		rebuilt.Release()
+		return nil
+	}
+	return rebuilt
+}
+
+// viewWireBytes includes row views and untrimmed data buffers with framing.
+func viewWireBytes(data arrow.ArrayData) int64 {
+	buffers := data.Buffers()
+	if len(buffers) < 2 {
+		return 0
+	}
+	total := 16 * int64(data.Len())
+	for _, buffer := range buffers[2:] {
+		if buffer != nil {
+			total += int64(buffer.Len()) + uncompressedBufferEntryBytes
+		}
+	}
+	return total
 }
 
 type flightDataSizer struct {

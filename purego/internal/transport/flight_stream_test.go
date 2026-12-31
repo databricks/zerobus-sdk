@@ -144,8 +144,8 @@ func TestFlightOpenHandshakeFailures(t *testing.T) {
 		hang                 bool
 		retryable            bool
 	}{
-		{name: "malformed", response: `{`, want: `transport: open "c.s.t": arrow protocol: malformed Flight setup response: arrow protocol: Flight ack metadata is not valid JSON`},
-		{name: "ack before ready", response: `{"ack_up_to_offset":4,"ack_up_to_records":1}`, want: `transport: open "c.s.t": arrow protocol: expected Flight ready signal, got ack for offset 4`},
+		{name: "malformed", response: `{`, want: `transport: open "c.s.t": arrow protocol: malformed Flight setup response: arrow protocol: Flight ack metadata is not valid JSON`, retryable: true},
+		{name: "ack before ready", response: `{"ack_up_to_offset":4,"ack_up_to_records":1}`, want: `transport: open "c.s.t": arrow protocol: expected Flight ready signal, got ack for offset 4`, retryable: true},
 		{name: "EOF", want: `transport: open "c.s.t": await ready response: EOF`, retryable: true},
 		{name: "terminal status", failure: status.Error(codes.PermissionDenied, "denied"), want: `transport: open "c.s.t": await ready response: transport: recv on stream flight-stream: rpc error: code = PermissionDenied desc = denied`},
 		{name: "temporary status", failure: status.Error(codes.Unavailable, "unavailable"), want: `transport: open "c.s.t": await ready response: transport: recv on stream flight-stream: rpc error: code = Unavailable desc = unavailable`, retryable: true},

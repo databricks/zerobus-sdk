@@ -36,13 +36,61 @@ func estimateAndEncodeDictionary(t *testing.T, p *Protocol, batch arrow.RecordBa
 			payload, err = p.EncodeIPC(input)
 		}
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if estimate < payload.RetainedSize() {
 		t.Fatalf("estimate %d < retained %d", estimate, payload.RetainedSize())
 	}
 	return estimate, payload
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newDictionaryProtocol(t *testing.T, schema *arrow.Schema, mem memory.Allocator) *Protocol {
+	t.Helper()
+	p, err := New(schema, Options{Allocator: mem})
+	requireNoError(t, err)
+	return p
+}
+
+func newDictionaryColumn(indexType arrow.DataType, values, indices arrow.Array) *array.Dictionary {
+	typ := &arrow.DictionaryType{IndexType: indexType, ValueType: values.DataType()}
+	return array.NewDictionaryArray(typ, indices, values)
+}
+
+func buildTestArray(builder interface {
+	NewArray() arrow.Array
+	Release()
+}) arrow.Array {
+	values := builder.NewArray()
+	builder.Release()
+	return values
+}
+
+func decodeDictionary(t *testing.T, p *Protocol, input []byte) arrow.RecordBatch {
+	t.Helper()
+	decoded, err := p.decodeCanonicalIPC(input)
+	requireNoError(t, err)
+	return decoded
+}
+
+// newDictionaryRecord releases input arrays after the dictionary retains them.
+func newDictionaryRecord(t *testing.T, mem memory.Allocator, indexType arrow.DataType,
+	values, indices arrow.Array, nullable bool) (*arrow.Schema, arrow.RecordBatch, *Protocol) {
+	t.Helper()
+	typ := &arrow.DictionaryType{IndexType: indexType, ValueType: values.DataType()}
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: typ, Nullable: nullable}}, nil)
+	p := newDictionaryProtocol(t, schema, mem)
+	column := array.NewDictionaryArray(typ, indices, values)
+	values.Release()
+	indices.Release()
+	batch := array.NewRecordBatch(schema, []arrow.Array{column}, int64(column.Len()))
+	column.Release()
+	return schema, batch, p
 }
 
 func TestWrappedDictionaryHydratesAndReserves(t *testing.T) {
@@ -52,33 +100,29 @@ func TestWrappedDictionaryHydratesAndReserves(t *testing.T) {
 	defer original.Release()
 	batch := array.NewRecordBatch(schema, []arrow.Array{wrappedDictionary{original.Column(0)}}, original.NumRows())
 	defer batch.Release()
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := newDictionaryProtocol(t, schema, mem)
 	estimateAndEncodeDictionary(t, p, batch, nil)
 }
 
-func TestDictionaryUnsupportedValueTypeIsRejected(t *testing.T) {
-	union := arrow.SparseUnionOf([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32}}, []arrow.UnionTypeCode{0})
-	dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: union}
-	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dict}}, nil)
-	_, err := New(schema, Options{})
-	assertInvalidIPC(t, err, "arrow protocol: dictionary value type sparse_union<v: type=int32=0> is not supported by Flight hydration")
-}
-
-func TestDictionaryExtensionAndWidePrimitivesRejected(t *testing.T) {
+func TestDictionaryUnsupportedValueTypesRejected(t *testing.T) {
 	wide := arrow.FixedWidthTypes.MonthDayNanoInterval
+	union := arrow.SparseUnionOf([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32}}, []arrow.UnionTypeCode{0})
+	const unsupportedSuffix = " is not supported by Flight hydration"
+	extensionType := extensions.NewOpaqueType(arrow.BinaryTypes.String, "text", "test")
+	extensionError := "arrow protocol: dictionary extension values are not supported by Flight hydration"
+	wideList := arrow.ListOf(wide)
+	wideStruct := arrow.StructOf(arrow.Field{Name: "c", Type: wide})
 	tests := []struct {
 		name string
 		typ  arrow.DataType
 		want string
 	}{
-		{"extension", extensions.NewOpaqueType(arrow.BinaryTypes.String, "text", "test"), "arrow protocol: dictionary extension values are not supported by Flight hydration"},
-		{"null", arrow.Null, "arrow protocol: dictionary value type null is not supported by Flight hydration"},
-		{"wide", wide, "arrow protocol: dictionary value type month_day_nano_interval is not supported by Flight hydration"},
-		{"wide list child", arrow.ListOf(wide), "arrow protocol: dictionary value type list<item: month_day_nano_interval, nullable> is not supported by Flight hydration"},
-		{"wide struct child", arrow.StructOf(arrow.Field{Name: "c", Type: wide}), "arrow protocol: dictionary value type struct<c: month_day_nano_interval> is not supported by Flight hydration"},
+		{"union", union, "arrow protocol: dictionary value type " + union.String() + unsupportedSuffix},
+		{"extension", extensionType, extensionError},
+		{"null", arrow.Null, "arrow protocol: dictionary value type null" + unsupportedSuffix},
+		{"wide", wide, "arrow protocol: dictionary value type month_day_nano_interval" + unsupportedSuffix},
+		{"wide list child", wideList, "arrow protocol: dictionary value type " + wideList.String() + unsupportedSuffix},
+		{"wide struct child", wideStruct, "arrow protocol: dictionary value type " + wideStruct.String() + unsupportedSuffix},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -117,17 +161,11 @@ func TestDictionaryIPCNonNativeEndian(t *testing.T) {
 	position := 8 + int(binary.LittleEndian.Uint32(input[4:8]))
 	metadataLength := int(binary.LittleEndian.Uint32(input[position+4 : position+8]))
 	message, err := ipcRootTable(input[position+8 : position+8+metadataLength])
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	header, err := ipcMessageHeader(message)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	dictionary, err := ipcDictionaryRecordBatch(header)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	bodyLength, ok := ipcInt64Field(message, messageBodyLengthSlot)
 	if !ok {
 		t.Fatal("missing body length")
@@ -137,14 +175,9 @@ func TestDictionaryIPCNonNativeEndian(t *testing.T) {
 	_, record, body := ipcBatchParts(t, input)
 	flipBuffer(record, body, 1)
 
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := newDictionaryProtocol(t, schema, mem)
 	expansion, err := preflightIPCExpansion(input, p.inputSchema, p.maxBodyBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if expansion.dictionaryPerRow >= 1000 {
 		t.Fatalf("non-native dictionary bound = %d, want below 1000", expansion.dictionaryPerRow)
 	}
@@ -158,29 +191,16 @@ func TestDictionaryIPCDoesNotRetainUnusedValues(t *testing.T) {
 	for i := 0; i < 1024; i++ {
 		values.Append(strings.Repeat("x", 1024))
 	}
-	dictionary := values.NewArray()
-	values.Release()
-	defer dictionary.Release()
+	dictionary := buildTestArray(values)
 	indices := array.NewInt32Builder(mem)
 	indices.AppendValues([]int32{0, 1}, nil)
-	indexArray := indices.NewArray()
-	indices.Release()
-	defer indexArray.Release()
-	typ := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
-	column := array.NewDictionaryArray(typ, indexArray, dictionary)
-	defer column.Release()
-	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: typ}}, nil)
-	batch := array.NewRecordBatch(schema, []arrow.Array{column}, 2)
+	indexArray := buildTestArray(indices)
+	schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int32, dictionary, indexArray, false)
 	defer batch.Release()
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
 	estimate, typed := estimateAndEncodeDictionary(t, p, batch, nil)
 	if estimate >= 1<<20 {
 		t.Fatalf("typed estimate %d, retained %d", estimate, typed.RetainedSize())
 	}
-	t.Logf("typed before %d, after %d, retained %d", estimate+2*(totalRecordBufferSize(batch, false)-totalRecordBufferSize(batch, true)), estimate, typed.RetainedSize())
 	input := serializeRecords(t, schema, batch)
 	_, payload := estimateAndEncodeDictionary(t, p, batch, input)
 	if len(input) < 1<<20 || payload.RetainedSize() > 2*int64(len(payload.ipcBytes))+1024 {
@@ -194,10 +214,7 @@ func TestDictionaryHydrationAdmissionChargesExpansion(t *testing.T) {
 	defer mem.AssertSize(t, 0)
 	schema, batch := dictionaryBatch(t, mem, rows, 1, 2048)
 	defer batch.Release()
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := newDictionaryProtocol(t, schema, mem)
 	input := serializeRecords(t, schema, batch)
 	for _, method := range []string{"typed", "ipc"} {
 		t.Run(method, func(t *testing.T) {
@@ -213,10 +230,7 @@ func TestDictionaryHydrationAdmissionChargesExpansion(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Slice: %v", err)
 			}
-			got, err := p.decodeCanonicalIPC(suffix.IPCBytes())
-			if err != nil {
-				t.Fatal(err)
-			}
+			got := decodeDictionary(t, p, suffix.IPCBytes())
 			defer got.Release()
 			values := got.Column(0).(*array.String)
 			if values.Len() != rows-3 || values.Value(0) != strings.Repeat("a", 2048) {
@@ -229,27 +243,15 @@ func TestDictionaryHydrationAdmissionChargesExpansion(t *testing.T) {
 func TestDictionaryInvalidIndexIsRejected(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
-	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
-	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType, Nullable: true}}, nil)
 	values := array.NewStringBuilder(mem)
 	values.Append("valid")
-	dictionary := values.NewArray()
-	values.Release()
+	dictionary := buildTestArray(values)
 	indices := array.NewInt8Builder(mem)
 	indices.Append(2)
-	indexArray := indices.NewArray()
-	indices.Release()
-	column := array.NewDictionaryArray(dictType, indexArray, dictionary)
-	indexArray.Release()
-	dictionary.Release()
-	batch := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
-	column.Release()
+	indexArray := buildTestArray(indices)
+	schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, dictionary, indexArray, true)
 	defer batch.Release()
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = p.EstimateRecordBatchRetainedSize(batch)
+	_, err := p.EstimateRecordBatchRetainedSize(batch)
 	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
 	_, err = p.EncodeRecordBatch(batch)
 	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "out of bounds index")
@@ -260,43 +262,28 @@ func TestDictionaryInvalidIndexIsRejected(t *testing.T) {
 func TestDictionaryListValuesHydrate(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
-	listType := arrow.ListOf(arrow.PrimitiveTypes.Int32)
-	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: listType}
-	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType, Nullable: true}}, nil)
 	lists := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
 	values := lists.ValueBuilder().(*array.Int32Builder)
 	lists.Append(true)
 	values.AppendValues([]int32{1, 2}, nil)
 	lists.Append(true)
 	values.Append(3)
-	dictionary := lists.NewArray()
-	lists.Release()
+	dictionary := buildTestArray(lists)
 	indices := array.NewInt8Builder(mem)
 	indices.AppendValues([]int8{1, 0, 0}, []bool{true, false, true})
-	indexArray := indices.NewArray()
-	indices.Release()
-	column := array.NewDictionaryArray(dictType, indexArray, dictionary)
-	indexArray.Release()
-	dictionary.Release()
-	batch := array.NewRecordBatch(schema, []arrow.Array{column}, 3)
-	column.Release()
+	indexArray := buildTestArray(indices)
+	_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, dictionary, indexArray, true)
 	defer batch.Release()
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
 	_, payload := estimateAndEncodeDictionary(t, p, batch, nil)
-	decoded, err := p.decodeCanonicalIPC(payload.IPCBytes())
-	if err != nil {
-		t.Fatal(err)
-	}
+	decoded := decodeDictionary(t, p, payload.IPCBytes())
 	defer decoded.Release()
 	got := decoded.Column(0).(*array.List)
 	firstStart, firstEnd := got.ValueOffsets(0)
 	lastStart, lastEnd := got.ValueOffsets(2)
 	gotValues := got.ListValues().(*array.Int32)
+	first, last := int(firstStart), int(lastStart)
 	if !got.IsNull(1) || firstEnd-firstStart != 1 || lastEnd-lastStart != 2 ||
-		gotValues.Value(int(firstStart)) != 3 || gotValues.Value(int(lastStart)) != 1 || gotValues.Value(int(lastStart+1)) != 2 {
+		gotValues.Value(first) != 3 || gotValues.Value(last) != 1 || gotValues.Value(last+1) != 2 {
 		t.Fatalf("hydrated list values = %v", got)
 	}
 }
@@ -304,40 +291,42 @@ func TestDictionaryListValuesHydrate(t *testing.T) {
 func TestDictionaryHydrationWithNullDictionaryValues(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
-	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
-	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType, Nullable: true}}, nil)
 	values := array.NewStringBuilder(mem)
 	values.Append("valid")
 	values.AppendNull()
-	dictionary := values.NewArray()
-	values.Release()
+	dictionary := buildTestArray(values)
 	indices := array.NewInt8Builder(mem)
 	indices.AppendValues([]int8{0, 1, 0}, []bool{true, true, false})
-	indexArray := indices.NewArray()
-	indices.Release()
-	column := array.NewDictionaryArray(dictType, indexArray, dictionary)
-	indexArray.Release()
-	dictionary.Release()
-	batch := array.NewRecordBatch(schema, []arrow.Array{column}, 3)
-	column.Release()
+	indexArray := buildTestArray(indices)
+	_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, dictionary, indexArray, true)
 	defer batch.Release()
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
 	payload, err := p.EncodeRecordBatch(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := p.decodeCanonicalIPC(payload.IPCBytes())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
+	decoded := decodeDictionary(t, p, payload.IPCBytes())
 	defer decoded.Release()
 	got := decoded.Column(0).(*array.String)
 	if got.Value(0) != "valid" || !got.IsNull(1) || !got.IsNull(2) {
 		t.Fatalf("hydrated values = %v", got)
 	}
+}
+
+// A valid index that selects a null dictionary value is a null in a
+// non-nullable field once hydrated.
+func TestDictionaryNullValueRejectedForNonNullableField(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	values.Append("valid")
+	values.AppendNull()
+	indices := array.NewInt8Builder(mem)
+	indices.AppendValues([]int8{0, 1}, nil)
+	schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, buildTestArray(values), buildTestArray(indices), false)
+	defer batch.Release()
+	input := serializeRecords(t, schema, batch)
+	_, err := p.EncodeRecordBatch(batch)
+	assertInvalidIPC(t, err, `arrow protocol: column 0 ("value") is non-nullable but has 1 nulls`)
+	_, err = p.EncodeIPC(input)
+	assertInvalidIPC(t, err, `arrow protocol: column 0 ("value") is non-nullable but has 1 nulls`)
 }
 
 func TestDictionaryIndexWidths(t *testing.T) {
@@ -386,29 +375,19 @@ func TestMixedDictionaryColumns(t *testing.T) {
 	ids.AppendValues([]int32{10, 20, 30}, nil)
 	text := array.NewBuilder(mem, strType).(*array.BinaryDictionaryBuilder)
 	for _, value := range []string{"a", "bb", "a"} {
-		if err := text.AppendString(value); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, text.AppendString(value))
 	}
 	number := array.NewBuilder(mem, intType).(*array.Int32DictionaryBuilder)
 	for _, value := range []int32{7, 8, 7} {
-		if err := number.Append(value); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, number.Append(value))
 	}
-	columns := []arrow.Array{ids.NewArray(), text.NewArray(), number.NewArray()}
-	ids.Release()
-	text.Release()
-	number.Release()
+	columns := []arrow.Array{buildTestArray(ids), buildTestArray(text), buildTestArray(number)}
 	batch := array.NewRecordBatch(schema, columns, 3)
 	for _, column := range columns {
 		column.Release()
 	}
 	defer batch.Release()
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := newDictionaryProtocol(t, schema, mem)
 	input := serializeRecords(t, schema, batch)
 	for _, method := range []string{"typed", "ipc"} {
 		t.Run(method, func(t *testing.T) {
@@ -417,10 +396,7 @@ func TestMixedDictionaryColumns(t *testing.T) {
 				data = nil
 			}
 			_, payload := estimateAndEncodeDictionary(t, p, batch, data)
-			decoded, err := p.decodeCanonicalIPC(payload.IPCBytes())
-			if err != nil {
-				t.Fatal(err)
-			}
+			decoded := decodeDictionary(t, p, payload.IPCBytes())
 			defer decoded.Release()
 			for i := 0; i < 3; i++ {
 				if decoded.Column(0).(*array.Int32).Value(i) != []int32{10, 20, 30}[i] ||
@@ -439,30 +415,18 @@ func TestDictionaryHydrationRoundTrip(t *testing.T) {
 	dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
 	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dict, Nullable: true}}, nil)
 	builder := array.NewBuilder(mem, dict).(*array.BinaryDictionaryBuilder)
-	if err := builder.AppendString("one"); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, builder.AppendString("one"))
 	builder.AppendNull()
-	if err := builder.AppendString("two"); err != nil {
-		t.Fatal(err)
-	}
-	if err := builder.AppendString("one"); err != nil {
-		t.Fatal(err)
-	}
-	column := builder.NewArray()
-	builder.Release()
+	requireNoError(t, builder.AppendString("two"))
+	requireNoError(t, builder.AppendString("one"))
+	column := buildTestArray(builder)
 	metadata := arrow.NewMetadata([]string{"source"}, []string{"test"})
 	batch := array.NewRecordBatchWithMetadata(schema, []arrow.Array{column}, 4, metadata)
 	column.Release()
 	defer batch.Release()
-	protocol, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	protocol := newDictionaryProtocol(t, schema, mem)
 	hydrated, err := protocol.hydrateBatch(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	gotMetadata := hydrated.(interface{ Metadata() arrow.Metadata }).Metadata()
 	hydrated.Release()
 	if !gotMetadata.Equal(metadata) {
@@ -486,9 +450,7 @@ func TestDictionaryHydrationRoundTrip(t *testing.T) {
 			}
 			frames = append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
 			reader, err := flight.NewRecordReader(&flightFrameReader{frames: frames}, ipc.WithAllocator(mem))
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			defer reader.Release()
 			if !arrow.TypeEqual(reader.Schema().Field(0).Type, arrow.BinaryTypes.String) {
 				t.Fatalf("wire type = %v, want string", reader.Schema().Field(0).Type)
@@ -497,7 +459,8 @@ func TestDictionaryHydrationRoundTrip(t *testing.T) {
 				t.Fatalf("read batch: %v", reader.Err())
 			}
 			values := reader.RecordBatch().Column(0).(*array.String)
-			if values.Len() != 4 || values.Value(0) != "one" || !values.IsNull(1) || values.Value(2) != "two" || values.Value(3) != "one" {
+			if values.Len() != 4 || values.Value(0) != "one" || !values.IsNull(1) ||
+				values.Value(2) != "two" || values.Value(3) != "one" {
 				t.Fatalf("hydrated values = %v", values)
 			}
 			if reader.Next() || reader.Err() != nil {
@@ -508,7 +471,10 @@ func TestDictionaryHydrationRoundTrip(t *testing.T) {
 }
 
 func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
-	for _, name := range []string{"int64", "bool", "string", "binary", "large string", "large binary", "list", "fixed list", "extension list", "extension fixed list"} {
+	for _, name := range []string{
+		"int64", "bool", "string", "binary", "large string",
+		"large binary", "list", "fixed list", "extension list", "extension fixed list",
+	} {
 		t.Run(name, func(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 			defer mem.AssertSize(t, 0)
@@ -517,13 +483,11 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 			case "int64":
 				b := array.NewInt64Builder(mem)
 				b.AppendValues([]int64{1, 2, 3}, []bool{true, false, true})
-				values = b.NewArray()
-				b.Release()
+				values = buildTestArray(b)
 			case "bool":
 				b := array.NewBooleanBuilder(mem)
 				b.AppendValues([]bool{true, false, true}, []bool{true, false, true})
-				values = b.NewArray()
-				b.Release()
+				values = buildTestArray(b)
 			case "fixed list", "extension fixed list":
 				b := array.NewFixedSizeListBuilder(mem, 200, arrow.BinaryTypes.String)
 				child := b.ValueBuilder().(*array.StringBuilder)
@@ -533,8 +497,7 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 						child.Append("x")
 					}
 				}
-				values = b.NewArray()
-				b.Release()
+				values = buildTestArray(b)
 				if name == "extension fixed list" {
 					storage := values
 					typ := extensions.NewOpaqueType(storage.DataType(), "fixed-list", "test")
@@ -549,8 +512,7 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 				b.AppendNull()
 				b.Append(true)
 				child.Append("short")
-				values = b.NewArray()
-				b.Release()
+				values = buildTestArray(b)
 				if name == "extension list" {
 					storage := values
 					typ := extensions.NewOpaqueType(storage.DataType(), "list", "test")
@@ -566,19 +528,15 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 				b.Append([]byte("short"))
 				b.AppendNull()
 				b.Append([]byte(strings.Repeat("x", 120)))
-				values = b.NewArray()
-				b.Release()
+				values = buildTestArray(b)
 			}
 			if strings.HasPrefix(name, "extension ") {
 				child := values
 				var err error
 				values, err = array.NewStructArray([]arrow.Array{child}, []string{"child"})
 				child.Release()
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, err)
 			}
-			defer values.Release()
 			indices := array.NewInt32Builder(mem)
 			for i := 0; i < 259; i++ {
 				if i%7 == 0 {
@@ -587,42 +545,20 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 					indices.Append(int32(i % 3))
 				}
 			}
-			indexArray := indices.NewArray()
-			indices.Release()
-			defer indexArray.Release()
-			dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: values.DataType()}
-			column := array.NewDictionaryArray(dictType, indexArray, values)
-			defer column.Release()
+			indexArray := buildTestArray(indices)
+			schema, source, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int32, values, indexArray, true)
+			defer source.Release()
 			// Exercise an index array with a non-zero offset.
-			slice := array.NewSlice(column, 1, 258)
-			defer slice.Release()
-			schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType, Nullable: true}}, nil)
-			batch := array.NewRecordBatch(schema, []arrow.Array{slice}, 257)
+			batch := source.NewSlice(1, 258)
 			defer batch.Release()
-			p, err := New(schema, Options{Allocator: mem})
-			if err != nil {
-				t.Fatal(err)
-			}
-			estimate, err := p.EstimateRecordBatchRetainedSize(batch)
-			if err != nil {
-				t.Fatal(err)
-			}
+			estimateAndEncodeDictionary(t, p, batch, nil)
 			hydrated, err := p.hydrateBatch(batch)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			defer hydrated.Release()
 			actual := totalRecordBufferSize(hydrated, false)
-			bound := dictionaryTypedExpansion(slice.Data())
+			bound := dictionaryTypedExpansion(batch.Column(0).Data())
 			if bound < actual {
 				t.Fatalf("bound %d, hydrated buffers %d", bound, actual)
-			}
-			payload, err := p.EncodeRecordBatch(batch)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if estimate < payload.RetainedSize() {
-				t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
 			}
 			codecs := []struct {
 				name string
@@ -632,9 +568,7 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 				t.Run(codec.name, func(t *testing.T) {
 					input := serializeRecordsWithOptions(t, schema, codec.opts, batch)
 					expansion, err := preflightIPCExpansion(input, p.inputSchema, p.maxBodyBytes)
-					if err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, err)
 					bound := saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
 					bound = saturatingSum(bound, saturatingProduct(bitmapBytes(expansion.rows), expansion.dictionaryBitmaps))
 					bound = saturatingSum(bound, expansion.dictionaryOverhead)
@@ -656,38 +590,20 @@ func TestDictionaryTypedAdmissionCommonShape(t *testing.T) {
 	for i := 0; i < distinct; i++ {
 		values.Append(fmt.Sprintf("%020d", i))
 	}
-	dictionary := values.NewArray()
-	values.Release()
-	defer dictionary.Release()
+	dictionary := buildTestArray(values)
 	indices := array.NewInt32Builder(mem)
 	for i := 0; i < rows; i++ {
 		indices.Append(int32(i % distinct))
 	}
-	indexArray := indices.NewArray()
-	indices.Release()
-	defer indexArray.Release()
-	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
-	column := array.NewDictionaryArray(dictType, indexArray, dictionary)
-	defer column.Release()
-	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType}}, nil)
-	batch := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+	indexArray := buildTestArray(indices)
+	schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int32, dictionary, indexArray, false)
 	defer batch.Release()
-	p, err := New(schema, Options{Allocator: mem})
-	if err != nil {
-		t.Fatal(err)
-	}
-	estimate, err := p.EstimateRecordBatchRetainedSize(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := p.EncodeRecordBatch(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	estimate, payload := estimateAndEncodeDictionary(t, p, batch, nil)
 	if estimate < payload.RetainedSize() || estimate < 4<<20 || estimate > 8<<20 {
 		t.Fatalf("estimate %d, retained %d; want an estimate between 4 and 8 MiB", estimate, payload.RetainedSize())
 	}
-	if allocations := testing.AllocsPerRun(5, func() { _ = dictionaryTypedExpansion(column.Data()) }); allocations != 0 {
+	columnData := batch.Column(0).Data()
+	if allocations := testing.AllocsPerRun(5, func() { _ = dictionaryTypedExpansion(columnData) }); allocations != 0 {
 		t.Fatalf("binary dictionary scan made %v allocations", allocations)
 	}
 	for _, count := range []int64{2800, rows} {
@@ -695,18 +611,111 @@ func TestDictionaryTypedAdmissionCommonShape(t *testing.T) {
 			part := batch.NewSlice(0, count)
 			defer part.Release()
 			input := serializeRecords(t, schema, part)
-			estimate, err := p.EstimateIPCRetainedSize(input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			payload, err := p.EncodeIPC(input)
-			if err != nil {
-				t.Fatal(err)
-			}
+			estimate, payload := estimateAndEncodeDictionary(t, p, part, input)
 			if estimate >= 64<<20 || estimate < payload.RetainedSize() {
 				t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
 			}
 		})
+	}
+
+	t.Run("struct", func(t *testing.T) {
+		const structRows = 200_000
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		valueType := arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32},
+			arrow.Field{Name: "b", Type: arrow.PrimitiveTypes.Int64},
+		)
+		valuesBuilder := array.NewStructBuilder(mem, valueType)
+		valuesBuilder.Append(true)
+		valuesBuilder.FieldBuilder(0).(*array.Int32Builder).Append(1)
+		valuesBuilder.FieldBuilder(1).(*array.Int64Builder).Append(2)
+		values := buildTestArray(valuesBuilder)
+
+		indicesBuilder := array.NewInt32Builder(mem)
+		for range structRows {
+			indicesBuilder.Append(0)
+		}
+		indices := buildTestArray(indicesBuilder)
+		_, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int32, values, indices, false)
+		defer batch.Release()
+		estimate, payload := estimateAndEncodeDictionary(t, p, batch, nil)
+		if estimate < payload.RetainedSize() || estimate >= 8<<20 {
+			t.Fatalf("struct estimate %d, retained %d; want an estimate below 8 MiB", estimate, payload.RetainedSize())
+		}
+	})
+}
+
+func TestOwnedBufferSizeUsesExtensionStorageLayout(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	storageBuilder := array.NewStringBuilder(mem)
+	storageBuilder.Append("x")
+	storageBuilder.Append(strings.Repeat("y", 1<<20))
+	storage := buildTestArray(storageBuilder)
+	defer storage.Release()
+	extensionType := extensions.NewOpaqueType(arrow.BinaryTypes.String, "text", "test")
+	doc := array.NewExtensionArrayWithStorage(extensionType, storage)
+	defer doc.Release()
+	values, err := array.NewStructArray([]arrow.Array{doc}, []string{"doc"})
+	requireNoError(t, err)
+	defer values.Release()
+
+	got := arrayDataSize(values.Data(), rowWindow{offset: 0, length: 1}, make(map[*memory.Buffer]struct{}))
+	if got != 10 {
+		t.Fatalf("one-row struct size = %d, want 10 bytes", got)
+	}
+}
+
+func TestDictionaryTypedExpansionUsesSelectedNestedEntries(t *testing.T) {
+	const rows = 10_000
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	valueType := arrow.StructOf(arrow.Field{Name: "doc", Type: arrow.BinaryTypes.String})
+	valuesBuilder := array.NewStructBuilder(mem, valueType)
+	docs := valuesBuilder.FieldBuilder(0).(*array.StringBuilder)
+	for range 9 {
+		valuesBuilder.Append(true)
+		docs.Append("x")
+	}
+	valuesBuilder.Append(true)
+	docs.Append(strings.Repeat("y", 1<<20))
+	values := buildTestArray(valuesBuilder)
+	defer values.Release()
+
+	indicesBuilder := array.NewInt32Builder(mem)
+	for range rows {
+		indicesBuilder.Append(0)
+	}
+	indices := buildTestArray(indicesBuilder)
+	defer indices.Release()
+	column := newDictionaryColumn(arrow.PrimitiveTypes.Int32, values, indices)
+	defer column.Release()
+
+	seen := make(map[*memory.Buffer]struct{})
+	selected := dictionaryEntryBytes(values.Data(), rowWindow{offset: int64(values.Data().Offset()), length: 1}, seen)
+	largest := dictionaryEntryBytes(values.Data(), rowWindow{offset: int64(values.Data().Offset()) + 9, length: 1}, seen)
+	want := saturatingSum(saturatingProduct(rows, selected), saturatingProduct(bufferEntryCount(values.Data()), 32))
+	var calls int
+	sizer := func(values arrow.ArrayData, window rowWindow, seen map[*memory.Buffer]struct{}) int64 {
+		calls++
+		return dictionaryEntryBytes(values, window, seen)
+	}
+	got := dictionaryTypedExpansionWithSizer(column.Data(), sizer)
+	if got != want || calls != 10 {
+		t.Fatalf("expansion = %d, entry walks = %d, want %d and 10 walks", got, calls, want)
+	}
+	shortIndices := array.NewSlice(indices, 0, 4)
+	defer shortIndices.Release()
+	shortColumn := newDictionaryColumn(arrow.PrimitiveTypes.Int32, values, shortIndices)
+	defer shortColumn.Release()
+	calls = 0
+	shortWant := saturatingSum(saturatingProduct(4, selected), saturatingProduct(bufferEntryCount(values.Data()), 32))
+	if got := dictionaryTypedExpansionWithSizer(shortColumn.Data(), sizer); got != shortWant || calls != 14 {
+		t.Fatalf("entries > rows: expansion = %d, entry walks = %d, want %d and 14 walks", got, calls, shortWant)
+	}
+	if got >= saturatingProduct(rows, largest) {
+		t.Fatalf("expansion %d did not beat largest-entry bound %d", got, rows*largest)
 	}
 }
 
@@ -722,8 +731,7 @@ func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
 				for i := range distinct {
 					b.Append(int64(i))
 				}
-				values = b.NewArray()
-				b.Release()
+				values = buildTestArray(b)
 			} else {
 				typ := arrow.BinaryTypes.String
 				if name == "large string" {
@@ -733,27 +741,15 @@ func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
 				for i := range distinct {
 					b.Append([]byte(fmt.Sprintf("%08d", i)))
 				}
-				values = b.NewArray()
-				b.Release()
+				values = buildTestArray(b)
 			}
-			defer values.Release()
 			indices := array.NewInt32Builder(mem)
 			for i := range rows {
 				indices.Append(int32(i % distinct))
 			}
-			indexArray := indices.NewArray()
-			indices.Release()
-			defer indexArray.Release()
-			typ := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: values.DataType()}
-			column := array.NewDictionaryArray(typ, indexArray, values)
-			defer column.Release()
-			schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: typ}}, nil)
-			batch := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+			indexArray := buildTestArray(indices)
+			schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int32, values, indexArray, false)
 			defer batch.Release()
-			p, err := New(schema, Options{Allocator: mem})
-			if err != nil {
-				t.Fatal(err)
-			}
 			typed, _ := estimateAndEncodeDictionary(t, p, batch, nil)
 			for _, codec := range []string{"none", "lz4", "zstd"} {
 				var options []ipc.Option
@@ -779,18 +775,15 @@ func TestDictionaryStringExpansionUsesSelectedLengths(t *testing.T) {
 	defer mem.AssertSize(t, 0)
 	b := array.NewStringBuilder(mem)
 	b.AppendValues([]string{"unused", "", strings.Repeat("x", 4096), "short"}, nil)
-	all := b.NewArray()
-	b.Release()
+	all := buildTestArray(b)
 	defer all.Release()
 	values := array.NewSlice(all, 1, 4)
 	defer values.Release()
 	indices := array.NewInt8Builder(mem)
 	indices.AppendValues([]int8{0, 2, 1, 2}, []bool{true, true, true, false})
-	indexArray := indices.NewArray()
-	indices.Release()
+	indexArray := buildTestArray(indices)
 	defer indexArray.Release()
-	typ := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
-	column := array.NewDictionaryArray(typ, indexArray, values)
+	column := newDictionaryColumn(arrow.PrimitiveTypes.Int8, values, indexArray)
 	defer column.Release()
 	if got, want := dictionaryTypedExpansion(column.Data()), int64(1+5*4+5+4096); got != want {
 		t.Fatalf("expansion = %d, want %d", got, want)
@@ -798,10 +791,9 @@ func TestDictionaryStringExpansionUsesSelectedLengths(t *testing.T) {
 
 	invalid := array.NewInt8Builder(mem)
 	invalid.Append(-1)
-	invalidArray := invalid.NewArray()
-	invalid.Release()
+	invalidArray := buildTestArray(invalid)
 	defer invalidArray.Release()
-	invalidColumn := array.NewDictionaryArray(typ, invalidArray, values)
+	invalidColumn := newDictionaryColumn(arrow.PrimitiveTypes.Int8, values, invalidArray)
 	defer invalidColumn.Release()
 	if got := dictionaryTypedExpansion(invalidColumn.Data()); got != -1 {
 		t.Fatalf("invalid index expansion = %d, want -1", got)
@@ -809,10 +801,9 @@ func TestDictionaryStringExpansionUsesSelectedLengths(t *testing.T) {
 
 	empty := array.NewStringBuilder(mem)
 	empty.Append("")
-	emptyValues := empty.NewArray()
-	empty.Release()
+	emptyValues := buildTestArray(empty)
 	defer emptyValues.Release()
-	emptyColumn := array.NewDictionaryArray(typ, indexArray, emptyValues)
+	emptyColumn := newDictionaryColumn(arrow.PrimitiveTypes.Int8, emptyValues, indexArray)
 	defer emptyColumn.Release()
 	// Only the first index is in range; the rest must still be checked.
 	if got := dictionaryTypedExpansion(emptyColumn.Data()); got != -1 {
@@ -820,7 +811,7 @@ func TestDictionaryStringExpansionUsesSelectedLengths(t *testing.T) {
 	}
 	oneIndex := array.NewSlice(indexArray, 0, 1)
 	defer oneIndex.Release()
-	emptyColumn = array.NewDictionaryArray(typ, oneIndex, emptyValues)
+	emptyColumn = newDictionaryColumn(arrow.PrimitiveTypes.Int8, emptyValues, oneIndex)
 	defer emptyColumn.Release()
 	if got, want := dictionaryTypedExpansion(emptyColumn.Data()), int64(1+2*4); got != want {
 		t.Fatalf("empty value expansion = %d, want %d", got, want)

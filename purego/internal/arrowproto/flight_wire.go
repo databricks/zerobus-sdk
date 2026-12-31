@@ -3,6 +3,7 @@
 package arrowproto
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 
@@ -65,7 +66,13 @@ func (w *flightWire) SendWithReceipt(payload *Payload) (stream.SubmissionReceipt
 		if index >= len(payload.chunkRows) {
 			return fmt.Errorf("arrow protocol: Flight frame count exceeds chunk count")
 		}
-		if sendErr = w.rpc.Send(frame); sendErr != nil {
+		// gRPC needs each sent message unchanged. The one direct frame aliases payload bytes that stay
+		// unchanged until ack; the Flight writer and the emitter reuse their buffers for every other frame.
+		owned := frame
+		if frame != &emitter.directFrame {
+			owned = &flight.FlightData{DataHeader: bytes.Clone(frame.DataHeader), DataBody: bytes.Clone(frame.DataBody), AppMetadata: bytes.Clone(frame.AppMetadata)}
+		}
+		if sendErr = w.rpc.Send(owned); sendErr != nil {
 			return sendErr
 		}
 		receipt.SubmittedUnits += uint64(payload.chunkRows[index])

@@ -322,6 +322,9 @@ func decompressDictionaryOffsets(codec int8, data []byte, size int, bodyLimit in
 	}
 	switch codec {
 	case 0:
+		if !smallLZ4Frame(data) {
+			return nil, false
+		}
 		reader := lz4.NewReader(bytes.NewReader(data))
 		decoded := make([]byte, size)
 		if _, err := io.ReadFull(reader, decoded); err != nil {
@@ -340,6 +343,42 @@ func decompressDictionaryOffsets(codec int8, data []byte, size int, bodyLimit in
 	default:
 		return nil, false
 	}
+}
+
+// smallLZ4Frame excludes large reader block buffers and concatenated frames.
+// The latter matter because lz4.Reader automatically opens the next frame.
+func smallLZ4Frame(data []byte) bool {
+	if len(data) < 7 || binary.LittleEndian.Uint32(data[:4]) != 0x184D2204 {
+		return false
+	}
+	flags, bd := data[4], data[5]
+	blockID := (bd >> 4) & 7
+	if flags>>6 != 1 || flags&3 != 0 || bd&0x8f != 0 || blockID < 4 || blockID > 5 {
+		return false
+	}
+	pos := 7 // magic, FLG, BD, header checksum
+	if flags&8 != 0 {
+		pos += 8 // content size
+	}
+	for pos <= len(data)-4 {
+		block := binary.LittleEndian.Uint32(data[pos : pos+4])
+		pos += 4
+		if block == 0 {
+			if flags&4 != 0 {
+				pos += 4 // content checksum
+			}
+			return pos == len(data)
+		}
+		length := uint64(block & 0x7fffffff)
+		if flags&16 != 0 {
+			length += 4 // block checksum
+		}
+		if length > uint64(len(data)-pos) {
+			return false
+		}
+		pos += int(length)
+	}
+	return false
 }
 
 func ipcFixedDictionaryValue(typ arrow.DataType) bool {

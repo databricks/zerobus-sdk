@@ -19,7 +19,7 @@ import (
 
 // payloadOverheadBytes charges the Payload container so tiny batches still
 // consume byte capacity.
-const payloadOverheadBytes = int64(64)
+const payloadOverheadBytes = int64(96)
 
 // admissionSlopBytes is headroom for IPC framing a buffer sum cannot see:
 // buffer padding, end markers, message headers. It bounds the estimate, not
@@ -70,11 +70,14 @@ type Options struct {
 // Payload is one eagerly materialized, non-empty Arrow RecordBatch held as a
 // canonical self-contained IPC stream: schema, dictionaries, batch, end marker.
 type Payload struct {
-	ipcBytes     []byte
-	rows         uint64
-	chunkRows    []int64
-	maxWireBytes int
-	replayBound  int64
+	ipcBytes          []byte
+	rows              uint64
+	chunkRows         []int64
+	maxWireBytes      int
+	replayBound       int64
+	recordHeaderStart int
+	recordBodyStart   int
+	recordBodyEnd     int
 }
 
 // UnitCount returns the number of row durability units in the payload.
@@ -125,6 +128,7 @@ type Protocol struct {
 	admissionBaseBytes int64
 	maxBodyBytes       int64
 	flightTarget       int
+	maxPayloadBytes    int
 	// hasViewColumns is set once from the wire schema in New.
 	hasViewColumns bool
 }
@@ -162,6 +166,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		allocator:         allocator,
 		maxBodyBytes:      maxBodyBytes,
 		flightTarget:      TargetFlightDataBytes,
+		maxPayloadBytes:   stream.DefaultMaxPayloadBytes,
 		hasViewColumns:    schemaHasViewColumns(wireSchema),
 	}
 	frame, err := p.makeSchemaFrame()
@@ -194,6 +199,11 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate RecordBatch: %w", err))
 		}
 		defer hydrated.Release()
+		// A valid index can select a null dictionary value, so the nulls of
+		// a non-nullable field are known only after the take.
+		if err := checkColumnRows(hydrated); err != nil {
+			return nil, err
+		}
 		batch = hydrated
 	}
 	serialized, err := p.serialize(batch)
@@ -231,6 +241,9 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate IPC RecordBatch: %w", err))
 		}
 		defer hydrated.Release()
+		if err := checkColumnRows(hydrated); err != nil {
+			return nil, err
+		}
 		batch = hydrated
 	}
 	serialized, err := p.serializeIPC(batch, len(data), expansion)
@@ -264,8 +277,8 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	inputBytes, err := addInt64Saturating(int64(len(data)), expansion.extraBytes)
-	if err != nil {
+	inputBytes := int64(len(data))
+	if err := addDeclaredBufferBytes(&inputBytes, expansion.extraBytes); err != nil {
 		return 0, invalidIPC(err)
 	}
 	if p.dictionaryColumns > 0 {
@@ -278,8 +291,7 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 		}
 	}
 	if p.compression != CompressionNone {
-		inputBytes, err = addInt64Saturating(inputBytes, expansion.bufferEntries*compressedBufferEntryBytes)
-		if err != nil {
+		if err := addDeclaredBufferBytes(&inputBytes, expansion.bufferEntries*compressedBufferEntryBytes); err != nil {
 			return 0, invalidIPC(err)
 		}
 	}
@@ -429,7 +441,18 @@ func (p *Protocol) payloadFromCanonicalIPC(
 	// data is the serializer's own buffer, which nothing else aliases, so the
 	// payload can adopt it without a second full copy.
 	payload := &Payload{ipcBytes: data, rows: rows, chunkRows: chunkRows, maxWireBytes: maxWireBytes}
-	payload.replayBound = replayBound(payload)
+	// This walk already bounds replay memory. It also locates the record batch
+	// for a direct Flight send, without walking the IPC stream again on send.
+	expansion, err := preflightIPCExpansion(data, nil, math.MaxInt64)
+	if err != nil {
+		payload.replayBound = math.MaxInt64
+	} else {
+		framing := saturatingProduct(expansion.bufferEntries, uncompressedBufferEntryBytes)
+		payload.replayBound = saturatingSum(framing, expansion.replayGrowthBytes)
+		payload.recordHeaderStart = expansion.recordHeaderStart
+		payload.recordBodyStart = expansion.recordBodyStart
+		payload.recordBodyEnd = expansion.recordBodyEnd
+	}
 	return payload, nil
 }
 
@@ -441,6 +464,27 @@ func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
 	}
 	if batch.NumRows() <= 0 {
 		return fmt.Errorf("arrow protocol: RecordBatch must contain at least one row")
+	}
+	return checkColumnRows(batch)
+}
+
+// checkColumnRows rejects a column whose length differs from the batch row
+// count, or a null in a non-nullable top-level field. NewRecordBatch only
+// rejects a column shorter than the batch.
+func checkColumnRows(batch arrow.RecordBatch) error {
+	for index, column := range batch.Columns() {
+		if int64(column.Len()) != batch.NumRows() {
+			return invalidIPC(fmt.Errorf(
+				"arrow protocol: column %d has %d rows, RecordBatch has %d",
+				index, column.Len(), batch.NumRows(),
+			))
+		}
+		if field := batch.Schema().Field(index); !field.Nullable && column.NullN() > 0 {
+			return invalidIPC(fmt.Errorf(
+				"arrow protocol: column %d (%q) is non-nullable but has %d nulls",
+				index, field.Name, column.NullN(),
+			))
+		}
 	}
 	return nil
 }
@@ -569,20 +613,6 @@ func recordBatchBufferEntries(batch arrow.RecordBatch) int64 {
 	return total
 }
 
-// replayBound covers per-entry framing and padding, plus possible growth in
-// compressed buffers, including shifted validity bitmaps on a suffix.
-func replayBound(payload *Payload) int64 {
-	if payload == nil {
-		return 0
-	}
-	expansion, err := preflightIPCExpansion(payload.ipcBytes, nil, math.MaxInt64)
-	if err != nil {
-		return math.MaxInt64
-	}
-	framing := saturatingProduct(expansion.bufferEntries, uncompressedBufferEntryBytes)
-	return saturatingSum(framing, expansion.replayGrowthBytes)
-}
-
 // bufferEntryCount walks one array node the way the writer does. Every node
 // declares its layout buffers in the message metadata, even the empty validity
 // slots; a view node adds one entry per variadic data buffer it carries.
@@ -665,7 +695,11 @@ func childWindow(
 	child arrow.ArrayData,
 ) rowWindow {
 	base := int64(child.Offset())
-	switch dataType := parent.DataType().(type) {
+	parentType := parent.DataType()
+	for parentType.ID() == arrow.EXTENSION {
+		parentType = parentType.(arrow.ExtensionType).StorageType()
+	}
+	switch dataType := parentType.(type) {
 	case *arrow.StructType:
 		return rowWindow{offset: base + window.offset, length: window.length}
 	case *arrow.ListType, *arrow.MapType:
@@ -704,7 +738,11 @@ func ownedBufferSize(
 	if len(buffers) > 0 && buffers[0] != nil {
 		validityBytes = bitmapBytes(rows)
 	}
-	switch dataType := data.DataType().(type) {
+	dataType := data.DataType()
+	for dataType.ID() == arrow.EXTENSION {
+		dataType = dataType.(arrow.ExtensionType).StorageType()
+	}
+	switch dataType := dataType.(type) {
 	case *arrow.StringType, *arrow.BinaryType:
 		if valueBytes, ok := variableWidthValueBytes(data, window, false); ok {
 			return validityBytes + (rows+1)*4 + valueBytes
@@ -959,6 +997,9 @@ func (p *Protocol) decodeIPCWithValidation(
 	result = batch
 	if batch.NumRows() <= 0 {
 		return result, fmt.Errorf("arrow protocol: IPC RecordBatch must contain at least one row")
+	}
+	if err := checkColumnRows(batch); err != nil {
+		return result, err
 	}
 	if validateRecord {
 		if err := array.ValidateRecordFull(batch); err != nil {

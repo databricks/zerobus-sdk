@@ -19,9 +19,10 @@ const (
 	ipcHeaderDictionaryBatch = byte(2)
 	ipcHeaderRecordBatch     = byte(3)
 
-	messageHeaderTypeSlot = uint64(6)
-	messageHeaderSlot     = uint64(8)
-	messageBodyLengthSlot = uint64(10)
+	messageHeaderTypeSlot     = uint64(6)
+	messageHeaderSlot         = uint64(8)
+	messageBodyLengthSlot     = uint64(10)
+	messageCustomMetadataSlot = uint64(12)
 
 	dictionaryRecordBatchSlot = uint64(6)
 
@@ -72,21 +73,24 @@ type ipcExpansion struct {
 	dictionaryBitmaps  int64
 	dictionaryOverhead int64
 	rows               int64
+	// Direct record-batch ranges are set only when no metadata or dictionary
+	// message needs the Flight re-encoder. The body follows the header.
+	recordHeaderStart int
+	recordBodyStart   int
+	recordBodyEnd     int
 }
 
 func (e *ipcExpansion) add(other ipcExpansion) error {
-	var err error
-	if e.extraBytes, err = addInt64Saturating(e.extraBytes, other.extraBytes); err != nil {
+	if err := addDeclaredBufferBytes(&e.extraBytes, other.extraBytes); err != nil {
 		return err
 	}
-	if e.decodedBodyBytes, err = addInt64Saturating(e.decodedBodyBytes, other.decodedBodyBytes); err != nil {
+	if err := addDeclaredBufferBytes(&e.decodedBodyBytes, other.decodedBodyBytes); err != nil {
 		return err
 	}
-	if e.bufferEntries, err = addInt64Saturating(e.bufferEntries, other.bufferEntries); err != nil {
+	if err := addDeclaredBufferBytes(&e.bufferEntries, other.bufferEntries); err != nil {
 		return err
 	}
-	e.replayGrowthBytes, err = addInt64Saturating(e.replayGrowthBytes, other.replayGrowthBytes)
-	return err
+	return addDeclaredBufferBytes(&e.replayGrowthBytes, other.replayGrowthBytes)
 }
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
@@ -110,6 +114,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 	position := int64(0)
 	sawSchema := false
 	sawRecordBatch := false
+	sawDictionary := false
 	var dictionaryTypes map[int64]ipcDictionaryType
 	for position < int64(len(data)) {
 		first, next, takeErr := takeIPCBytes(data, position, 4)
@@ -149,6 +154,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 				metadataLength,
 			)
 		}
+		metadataStart := position
 		metadata, next, metadataErr := takeIPCBytes(
 			data,
 			position,
@@ -187,6 +193,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 				bodyLength,
 			)
 		}
+		bodyStart := position
 		body, next, bodyErr := takeIPCBytes(data, position, bodyLength)
 		if bodyErr != nil {
 			return ipcExpansion{}, bodyErr
@@ -208,6 +215,7 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 				}
 			}
 		case ipcHeaderDictionaryBatch:
+			sawDictionary = true
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC dictionary message is out of order")
 			}
@@ -265,6 +273,15 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 				)
 			}
 			sawRecordBatch = true
+			_, hasMetadata, metadataErr := ipcTableField(message, messageCustomMetadataSlot, 4)
+			if metadataErr != nil {
+				return ipcExpansion{}, metadataErr
+			}
+			if !hasMetadata {
+				expansion.recordHeaderStart = int(metadataStart)
+				expansion.recordBodyStart = int(bodyStart)
+				expansion.recordBodyEnd = int(position)
+			}
 			recordBatch, headerErr := ipcMessageHeader(message)
 			if headerErr != nil {
 				return ipcExpansion{}, headerErr
@@ -299,6 +316,9 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 	}
 	if !sawRecordBatch {
 		return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC stream contains no RecordBatch")
+	}
+	if sawDictionary {
+		expansion.recordHeaderStart = 0
 	}
 	return expansion, nil
 }
@@ -385,11 +405,11 @@ func ipcTableField(
 	objectLength := uint64(binary.LittleEndian.Uint16(
 		table.Bytes[vtableStart+2 : vtableStart+4],
 	))
-	if vtableLength < 4 || vtableLength > dataLength-vtableStart ||
+	if vtableLength < 4 || vtableLength%2 != 0 || vtableLength > dataLength-vtableStart ||
 		objectLength < 4 || objectLength > dataLength-tablePosition {
 		return 0, false, fmt.Errorf("arrow protocol: invalid IPC table bounds")
 	}
-	if vtableOffset > vtableLength || vtableLength-vtableOffset < 2 {
+	if vtableOffset >= vtableLength {
 		return 0, false, nil
 	}
 	fieldOffset := uint64(binary.LittleEndian.Uint16(
@@ -569,13 +589,13 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 	// body range is charged per entry this way. Compressed buffers add their
 	// decoded size in full.
 	extra := max(uncompressedDeclared-int64(len(body)), 0)
-	total, err := addInt64Saturating(compressedCharge, extra)
-	if err != nil {
-		return ipcExpansion{}, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	total := compressedCharge
+	if err := addDeclaredBufferBytes(&total, extra); err != nil {
+		return ipcExpansion{}, err
 	}
-	decoded, err := addInt64Saturating(compressedCharge, uncompressedBody)
-	if err != nil {
-		return ipcExpansion{}, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	decoded := compressedCharge
+	if err := addDeclaredBufferBytes(&decoded, uncompressedBody); err != nil {
+		return ipcExpansion{}, err
 	}
 	return ipcExpansion{
 		extraBytes:        total,
@@ -586,6 +606,8 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 	}, nil
 }
 
+// addDeclaredBufferBytes adds value to sum. It is the only place the declared
+// size overflow is reported.
 func addDeclaredBufferBytes(sum *int64, value int64) error {
 	total, err := addInt64Saturating(*sum, value)
 	if err != nil {
