@@ -8,14 +8,16 @@
   certificates to the same pool; a later client-identity helper replaces the
   earlier identity. `WithTLSConfig` is gRPC-only; it clears earlier helpers, and
   a helper after it discards that config. The helpers configure gRPC and
-  SDK-managed HTTP requests. File sources are checked at `New` and read again for
-  later TLS connections. Server certificates are checked against the dialed
-  address, including IPs.
-- With TLS file options, the SDK reads the files again before each stream open,
-  stream recovery and unary attempt, and uses a new gRPC connection when they
-  changed. A stream or call on the old connection keeps it until it ends. If
-  the files cannot be read or parsed, or the key does not match the
-  certificate, the current connection is kept.
+  SDK-managed HTTP requests. File sources are checked at `New`. Server
+  certificates are checked against the dialed address, including IPs.
+- With TLS file options, the SDK reads the files before each stream open, stream
+  recovery and unary attempt, and uses a new gRPC connection when they changed. A
+  stream or call on the old connection keeps it until it ends. A gRPC connection
+  uses the bytes read before its dial, also when grpc-go reconnects it, so a
+  connection dialed with usable files keeps working. If the files cannot be read
+  or parsed, or the key does not match the certificate, the current connection is
+  kept. A missing or bad file fails a gRPC connection dialed while the files cannot
+  be used, and each SDK-managed HTTP connection.
 
 ### Bug Fixes
 

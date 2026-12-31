@@ -98,12 +98,12 @@ returns a non-retryable error from `New`. A file may hold several certificates
 and other PEM blocks, such as a curl `cacert.pem` bundle or a certificate and
 key in one file.
 
-After `New`, SDK-managed HTTP reads file options again for each connection. A
-gRPC connection uses the file contents read before its dial, also when grpc-go
-reconnects it; the SDK dials a new gRPC connection when the files change, as
-described below. A missing or bad file then fails each new connection until it
-is fixed. Through
-an HTTP proxy, an OAuth or Unity Catalog request reads the client identity
+After `New`, the SDK reads the files before each stream open, stream recovery
+and unary attempt, as described below. A gRPC connection uses the bytes read
+before its dial, also when grpc-go reconnects it, so a connection dialed with
+usable files keeps working. A missing or bad file fails a gRPC connection
+dialed while the files cannot be used, and each SDK-managed HTTP connection,
+which reads the files for each connection. Through an HTTP proxy, an OAuth or Unity Catalog request reads the client identity
 files only when the server asks for a client certificate, so a bad identity
 file fails only then. An `https://` proxy never gets the client identity. For gRPC,
 stream creation and recovery retry that failure, because grpc-go reports it as
@@ -111,8 +111,8 @@ stream creation and recovery retry that failure, because grpc-go reports it as
 error. Use absolute paths: a relative path is resolved again for each
 connection.
 
-Before each stream open, stream recovery and unary attempt, the SDK also reads
-the files again. If they changed, that open or attempt gets a new gRPC
+Before each stream open, stream recovery and unary attempt, the SDK reads the
+files. If they changed, that open or attempt gets a new gRPC
 connection, both for a connection per stream and for the shared connection of
 `WithConnectionPerStream(false)` and of unary clients. A stream or call that is
 already on the old connection keeps it until it ends; then the SDK closes it. A

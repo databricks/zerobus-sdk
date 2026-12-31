@@ -84,13 +84,16 @@ func WithCACertificatePEM(pem []byte) Option {
 }
 
 // WithCACertificateFile adds CA certificates from a PEM file, read as
-// WithCACertificatePEM reads its data. The SDK reads the file before each
-// stream open, stream recovery and unary attempt; if it changed, that attempt
-// uses a new gRPC connection. A gRPC connection uses the file bytes read
-// before its dial, also when grpc-go reconnects it. SDK-managed HTTP reads the
-// file for each connection. After New, a missing or bad file fails each new
-// connection until it is fixed; see the TLS section of the README. Use an absolute path. It applies
-// to gRPC and SDK-managed HTTP requests.
+// WithCACertificatePEM reads its data. It applies to gRPC and SDK-managed HTTP
+// requests. Use an absolute path.
+//
+// The SDK reads the file before each stream open, stream recovery and unary
+// attempt; if it changed, that attempt uses a new gRPC connection. A gRPC
+// connection uses the bytes read before its dial, also when grpc-go reconnects
+// it, so a connection dialed with a usable file keeps working. After New, a
+// missing or bad file fails a gRPC connection dialed while the file cannot be
+// used, and each SDK-managed HTTP connection. See the TLS section of the
+// README.
 func WithCACertificateFile(path string) Option {
 	return func(c *sdkConfig) {
 		c.tlsConfig = nil
@@ -116,14 +119,16 @@ func WithClientIdentityPEM(certPEM, keyPEM []byte) Option {
 }
 
 // WithClientIdentityFiles sets a client certificate chain and private key
-// from PEM files. Both paths may name the same file when it holds both. The SDK
-// reads both files before each stream open, stream recovery and unary attempt;
-// if they changed, that attempt uses a new gRPC connection. A gRPC connection
-// uses the file bytes read before its dial, also when grpc-go reconnects it.
-// SDK-managed HTTP reads the files for each connection. After New, a missing
-// or bad file fails each new connection until it is fixed; see the TLS section
-// of the README. Use
-// absolute paths. It applies to gRPC and SDK-managed HTTP requests.
+// from PEM files. Both paths may name the same file when it holds both. It
+// applies to gRPC and SDK-managed HTTP requests. Use absolute paths.
+//
+// The SDK reads the files before each stream open, stream recovery and unary
+// attempt; if they changed, that attempt uses a new gRPC connection. A gRPC
+// connection uses the bytes read before its dial, also when grpc-go reconnects
+// it, so a connection dialed with usable files keeps working. After New, a
+// missing or bad file fails a gRPC connection dialed while the files cannot be
+// used, and each SDK-managed HTTP connection. See the TLS section of the
+// README.
 func WithClientIdentityFiles(certPath, keyPath string) Option {
 	return func(c *sdkConfig) {
 		c.tlsConfig = nil

@@ -101,9 +101,11 @@ type tlsSources struct {
 }
 
 // managedTLS builds TLS settings for each new connection. CA PEM bytes are
-// parsed once in New. A gRPC connection uses the file bytes read before its
-// dial, also when grpc-go reconnects it; SDK-managed HTTP reads the files for
-// each connection.
+// parsed once in New. The SDK reads the files before each stream open,
+// recovery and unary attempt. A gRPC connection uses the bytes read before its
+// dial, also when grpc-go reconnects it; with no usable bytes at its dial, its
+// handshakes read the files. SDK-managed HTTP reads the files for each
+// connection.
 type managedTLS struct {
 	roots    *x509.CertPool // system roots plus PEM-byte CAs; nil without CA sources
 	caFiles  []pemSource
