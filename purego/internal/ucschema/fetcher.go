@@ -136,7 +136,7 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 		retryable := errors.As(err, &fetchErr) && fetchErr.IsRetryable()
 		f.logger.WarnContext(callCtx, "failed to mint UC OAuth token",
 			"table", tableFullName, "trigger", "schema_fetch",
-			"reason", logutil.FailureReason(err, 0), // finds FetchError.HTTPStatus
+			"reason", logutil.FailureReason(err), // finds FetchError.HTTPStatus
 			"retryable", retryable, "elapsed", elapsed)
 		return nil, err
 	}

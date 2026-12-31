@@ -16,18 +16,15 @@ import (
 func Discard() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 // FailureReason names an error for a log field, so one log query tells a
-// rejected secret from a timeout. The reason is a fixed class: httpStatus for
-// an HTTP error response, or the status of an error in the chain with an
-// HTTPStatus method, else canceled, timeout, network, or a generic class.
+// rejected secret from a timeout. The reason is a fixed class: the status of
+// an error in the chain with an HTTPStatus method, else canceled, timeout,
+// network, or a generic class.
 // Stream and unary retry logs fall back to the same classes.
 // Never the error text, which can carry response bodies or credentials.
-func FailureReason(err error, httpStatus int) string {
+func FailureReason(err error) string {
 	var hs interface{ HTTPStatus() int }
-	if httpStatus == 0 && errors.As(err, &hs) {
-		httpStatus = hs.HTTPStatus()
-	}
-	if httpStatus != 0 {
-		return fmt.Sprintf("http_%d", httpStatus)
+	if errors.As(err, &hs) && hs.HTTPStatus() != 0 {
+		return fmt.Sprintf("http_%d", hs.HTTPStatus())
 	}
 	switch {
 	case errors.Is(err, context.Canceled):

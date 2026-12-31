@@ -390,7 +390,7 @@ func logReason(err error) string {
 		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded):
 		return "closed"
 	}
-	return logutil.FailureReason(err, 0)
+	return logutil.FailureReason(err)
 }
 
 // IsRetryable reports whether err represents a transient failure that a retry

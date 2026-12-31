@@ -3403,7 +3403,7 @@ func TestLogReasonSharesFailureClasses(t *testing.T) {
 			if _, ok := status.FromError(tc.err); ok || tc.want == "server_closed" || tc.want == "closed" {
 				return
 			}
-			if got := logutil.FailureReason(tc.err, 0); got != tc.want {
+			if got := logutil.FailureReason(tc.err); got != tc.want {
 				t.Fatalf("logutil.FailureReason = %q, logReason = %q", got, tc.want)
 			}
 		})

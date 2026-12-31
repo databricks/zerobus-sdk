@@ -288,7 +288,7 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 		p.logger.LogAttrs(ctx, slog.LevelWarn, "failed to mint UC OAuth token",
 			slog.String("table", tableName),
 			slog.String("trigger", reason.String()),
-			slog.String("reason", logutil.FailureReason(err, 0)), // finds TokenError.HTTPStatus
+			slog.String("reason", logutil.FailureReason(err)), // finds TokenError.HTTPStatus
 			slog.Bool("retryable", isRetryable(err)),
 			slog.Duration("elapsed", elapsed),
 		)
