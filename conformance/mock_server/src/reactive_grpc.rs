@@ -156,13 +156,87 @@ impl ResponsePolicy for ReactivePolicy {
                     )),
                 }
             }
-            Some(Payload::IngestRecordBatch(_)) => {
-                let _ = tx
-                    .send(Err(Status::unimplemented(
-                        "ingest_record_batch is not supported by the mock yet",
-                    )))
-                    .await;
-                return false;
+            Some(Payload::IngestRecordBatch(batch)) => {
+                if !self.stream_open {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(
+                            "ingest_record_batch before create_stream",
+                        )))
+                        .await;
+                    return false;
+                }
+                let Some(offset) = batch.offset_id else {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(
+                            "ingest_record_batch missing offset_id",
+                        )))
+                        .await;
+                    return false;
+                };
+                if offset != self.next_expected {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(format!(
+                            "expected offset_id {}, got {offset}",
+                            self.next_expected
+                        ))))
+                        .await;
+                    return false;
+                }
+                self.next_expected += 1;
+                let Some(batch_payload) = batch.batch else {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(
+                            "ingest_record_batch has no batch payload",
+                        )))
+                        .await;
+                    return false;
+                };
+                // A batch commits at one offset_id, so its records are counted but not keyed by
+                // offset (like an Arrow batch). The batch field must match the stream's record_type.
+                let (field_type, count) = match &batch_payload {
+                    Batch::ProtoEncodedBatch(b) => (RecordType::Proto, b.records.len()),
+                    Batch::JsonBatch(b) => (RecordType::Json, b.records.len()),
+                    Batch::AvroBatch(b) => (RecordType::Avro, b.records.len()),
+                };
+                if count == 0 {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(
+                            "ingest_record_batch has an empty batch",
+                        )))
+                        .await;
+                    return false;
+                }
+                if let Some(expected) = self.record_type {
+                    if expected != RecordType::Unspecified as i32 && expected != field_type as i32 {
+                        let _ = tx
+                            .send(Err(Status::invalid_argument(format!(
+                                "ingest_record_batch carries {field_type:?}, but the stream's record_type is {expected}",
+                            ))))
+                            .await;
+                        return false;
+                    }
+                }
+                self.state.add_captured_records(count as i64);
+                if let Some(retryable) = self.state.take_inject(offset) {
+                    let status = if retryable {
+                        Status::unavailable("injected transient stream error")
+                    } else {
+                        Status::invalid_argument("injected non-retryable stream error")
+                    };
+                    warn!(
+                        "injecting stream abort at batch offset {offset} (retryable={retryable})"
+                    );
+                    let _ = tx.send(Err(status)).await;
+                    return false;
+                }
+                self.state.note_ack(offset);
+                EphemeralStreamResponse {
+                    payload: Some(ResponsePayload::IngestRecordResponse(
+                        IngestRecordResponse {
+                            durability_ack_up_to_offset: Some(offset),
+                        },
+                    )),
+                }
             }
             None => {
                 let _ = tx

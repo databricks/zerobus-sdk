@@ -146,9 +146,10 @@ class MockAdminServicer:
         """Observations. GetAckOffset is a monotonic max across connections; GetCapturedRecordBytes
         returns the first capture at a wire offset. Ephemeral wire offsets restart at 0 on a
         reconnect, so after recovery these can reflect an earlier connection — assert on counts.
-        GetCapturedRecordBytes is gRPC-only: the Flight plane counts rows from headers without
-        keeping per-offset bytes, so it returns NOT_FOUND for Flight streams (and for any offset with
-        no captured record).
+        GetCapturedRecordBytes keeps per-offset bytes only for single gRPC IngestRecord calls: a gRPC
+        IngestRecordBatch commits at one offset and its records are counted, not keyed, and the Flight
+        plane counts rows from headers without keeping bytes, so both return NOT_FOUND (as does any
+        offset with no captured record).
         highest cumulative ack offset
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -156,7 +157,7 @@ class MockAdminServicer:
         raise NotImplementedError('Method not implemented!')
 
     def GetCapturedRecordBytes(self, request, context):
-        """raw encoded bytes at offset (gRPC only)
+        """raw encoded bytes at offset (gRPC single records only)
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

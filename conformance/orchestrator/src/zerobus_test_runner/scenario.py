@@ -466,15 +466,14 @@ def validate(sc: Scenario) -> list[str]:
     produced: set[int] = set()
     closed: set[int] = set()
     ingested: set[int] = set()
+    batch_refs: set[int] = set()  # RecordRefs from ingest_many: one batch offset, no per-record capture
     n_create = 0
     n_expect = 0
     n_terminal_failure = 0
     retryable_inject = False
     nonretryable_inject = False
-    has_ingest_many = False
     admitted = static_admitted_tuples(sc)
     admits_arrow = any(tr == "arrow_flight" for _, tr, _ in admitted)
-    admits_grpc = any(tr == "grpc" for _, tr, _ in admitted)
     admits_nonjson = any(fmt != "json" for _, _, fmt in admitted)
 
     def bad_offset(ref: Any, idx: int, what: str) -> None:
@@ -510,12 +509,12 @@ def validate(sc: Scenario) -> list[str]:
                 ingested.add(id(step.stream))
             produced.add(id(step.out))
         elif isinstance(step, IngestMany):
-            has_ingest_many = True
             if not bad_ref(step.stream, StreamRef, idx, "ingest_many stream"):
                 if id(step.stream) in closed:
                     problems.append(f"step {idx}: ingest_many after close")
                 ingested.add(id(step.stream))
             produced.add(id(step.out))
+            batch_refs.add(id(step.out))
         elif isinstance(step, Flush):
             if not bad_ref(step.stream, StreamRef, idx, "flush stream"):
                 if id(step.stream) in closed:
@@ -562,6 +561,10 @@ def validate(sc: Scenario) -> list[str]:
                     problems.append(
                         f"step {idx}: after a retryable inject, wire offsets reset on reconnect; assert on counts"
                     )
+                if t.query in _BYTES_RESULT_QUERIES | _JSON_RESULT_QUERIES and id(off.record) in batch_refs:
+                    problems.append(
+                        f"step {idx}: {t.label} has no per-record capture at a batch offset; assert on counts"
+                    )
             for eq in (step.equals, step.at_least):
                 if eq is None:
                     continue
@@ -589,9 +592,6 @@ def validate(sc: Scenario) -> list[str]:
         problems.append("scenario has no s.expect(...) assertion")
     if nonretryable_inject and n_terminal_failure == 0:
         problems.append("inject_stream_error(retryable=False) needs an s.expect_terminal_failure(...) to pass")
-    if has_ingest_many and admits_grpc:
-        # The SDK batch path sends IngestRecordBatch, which the mock rejects over gRPC today.
-        problems.append("ingest_many is not supported by the mock on gRPC yet; gate with transports=['arrow_flight']")
     if not problems and not admitted:
         problems.append("gate admits no (sdk, transport, format) tuple in the capability table (dead or mistyped gate)")
     return problems
