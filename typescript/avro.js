@@ -219,8 +219,8 @@ class AvroEncoder {
     if (!Array.isArray(payloads)) throw new TypeError('payloads must be an array of records');
     const encoded = [];
     let total = 0;
-    for (const p of payloads) {
-      const buf = this.encode(p);
+    for (let i = 0; i < payloads.length; i++) {
+      const buf = this.encode(payloads[i]);
       encoded.push(buf);
       total += buf.length;
       if (total > MAX_INGEST_PAYLOAD_BYTES) break;

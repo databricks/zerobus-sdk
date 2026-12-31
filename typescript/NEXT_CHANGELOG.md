@@ -57,8 +57,9 @@
   encoded in JavaScript. Before, every record was converted (JSON-stringified,
   protobuf-encoded, Avro-encoded or copied from a `Buffer`) before the batch
   was rejected. A record after that point is no longer converted, so a batch
-  call (stream or unary) over the limit now rejects for its size, even if a
-  later record would fail conversion
+  over the limit now rejects for its size, even if a later record would fail
+  conversion: a unary batch always, and a stream batch on an open stream (on a
+  closed or failed stream, with the stream's error)
   ([#1660](https://github.com/databricks/zerobus-sdk/issues/1660)).
 
 - A `getHeadersCallback` passed to `createStream()` that throws, rejects, or returns

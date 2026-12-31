@@ -1222,6 +1222,8 @@ async ingestRecordsOffset(payloads: Array<Buffer | string | object>): Promise<bi
 
 **(Recommended)** Ingests multiple records as a batch. The Promise resolves immediately after the batch is queued (before server acknowledgment); the round-trip happens in the background. Returns `null` for empty batches. As with `ingestRecordOffset()`, the idiomatic flow is to ingest in a loop and `flush()` once to confirm; reach for `waitForOffset()` when a specific batch must be confirmed before continuing.
 
+A batch holds at most 10 MiB - 64 KiB (10,420,224 bytes) of encoded records. Records after the one that takes the batch over that limit are not converted. Then nothing is queued, and on an open stream the call rejects with a non-retryable error that names the index of that record.
+
 ---
 
 ```typescript
@@ -1279,6 +1281,8 @@ async ingestRecords(payloads: Array<Buffer | string | object>): Promise<bigint |
 **@deprecated** Use `ingestRecordsOffset()` instead.
 
 Ingests multiple records as a batch. Unlike `ingestRecordsOffset()`, the Promise only resolves **after the server acknowledges** the batch. This is slower for high-throughput scenarios.
+
+A batch holds at most 10 MiB - 64 KiB (10,420,224 bytes) of encoded records. Records after the one that takes the batch over that limit are not converted. Then nothing is queued, and on an open stream the call rejects with a non-retryable error that names the index of that record.
 
 **Parameters:**
 - `payloads` - Array of record data. Supports the same 4 types as `ingestRecord()`:

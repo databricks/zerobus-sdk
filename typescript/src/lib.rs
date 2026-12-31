@@ -699,6 +699,11 @@ impl ZerobusStream {
     /// Similar to ingestRecord(), this BLOCKS until the batch is sent to the SDK's
     /// internal landing zone, then returns a Promise for the server acknowledgment.
     ///
+    /// A batch holds at most 10 MiB - 64 KiB (10,420,224 bytes) of encoded
+    /// records. Records after the one that takes the batch over that limit are
+    /// not converted. Then nothing is queued, and on an open stream the call
+    /// rejects with a non-retryable error that names the index of that record.
+    ///
     /// # Arguments
     ///
     /// * `records` - Array of record data (Buffer for protobuf, string for JSON)
@@ -842,6 +847,11 @@ impl ZerobusStream {
     /// confirms a specific batch when you need it (acks are ordered, so the last offset
     /// confirms the whole run) — prefer `flush()` for bulk. Avoid calling `waitForOffset()`
     /// after every batch in a tight loop, since that limits throughput to one round-trip per batch.
+    ///
+    /// A batch holds at most 10 MiB - 64 KiB (10,420,224 bytes) of encoded
+    /// records. Records after the one that takes the batch over that limit are
+    /// not converted. Then nothing is queued, and on an open stream the call
+    /// rejects with a non-retryable error that names the index of that record.
     ///
     /// # Arguments
     ///
@@ -1134,8 +1144,10 @@ impl UnaryClient {
     /// `maxIngestPayloadBytes`, the message names the 0-based index where the
     /// running size of the whole request went over the limit, and the size up
     /// to it: split the batch and resend all of it, not only the records from
-    /// that index on. After the request was sent (for example a timeout or an
-    /// unavailable server), it is unknown whether the batch was written.
+    /// that index on. Records after that index are not checked, so a part of
+    /// the split batch can still reject for a bad record. After the request was
+    /// sent (for example a timeout or an unavailable server), it is unknown
+    /// whether the batch was written.
     #[napi(
         ts_args_type = "records: Array<string | object>",
         ts_return_type = "Promise<UnaryIngestResult>"
