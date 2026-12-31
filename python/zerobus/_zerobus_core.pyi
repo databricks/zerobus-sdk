@@ -1333,8 +1333,7 @@ class arrow:
 
         @property
         def is_closed(self) -> bool:
-            """Whether the stream is closed. Inside an ``AckCallback``, a close in progress
-            counts as closed; elsewhere this waits for a running ``close()`` to return."""
+            """Whether the stream is closed. A close that is in progress counts as closed."""
             ...
 
         @property
@@ -1364,7 +1363,14 @@ class arrow:
 
         @property
         def is_closed(self) -> bool:
-            """Whether the stream is closed. Raises RuntimeError while a close in progress holds the stream lock."""
+            """Whether the stream is closed. A close that is in progress counts as closed.
+
+            After a cancelled ``close()`` (for example an ``asyncio.wait_for``
+            timeout), this may return ``False``. If the close was still waiting for
+            another call, such as ``flush()``, the stream stays open. Otherwise
+            ingests already fail until the stream's teardown ends. Await ``close()``
+            again to finish closing.
+            """
             ...
 
         @property

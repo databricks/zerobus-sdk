@@ -3,7 +3,6 @@ use std::future::Future;
 
 use pyo3::prelude::*;
 use tokio::runtime::Runtime;
-use tokio::sync::RwLock;
 
 use crate::common::NonRetriableException;
 
@@ -45,22 +44,6 @@ pub(crate) fn check_not_in_callback() -> PyResult<()> {
     } else {
         Ok(())
     }
-}
-
-/// Reads stream state that a callback may ask for, such as `is_closed`. A
-/// callback must not wait, so there it reads only a free lock and returns
-/// `held` while a writer has it.
-pub(crate) fn read_state<S: Send + Sync, T: Send>(
-    py: Python<'_>,
-    runtime: &Runtime,
-    lock: &RwLock<S>,
-    held: T,
-    read: impl FnOnce(&S) -> T + Send,
-) -> T {
-    if in_callback() {
-        return lock.try_read().map_or(held, |guard| read(&guard));
-    }
-    py.detach(|| runtime.block_on(async { read(&*lock.read().await) }))
 }
 
 /// Do not enter Tokio from a callback running on its worker thread.
@@ -122,9 +105,10 @@ mod tests {
     use databricks_zerobus_ingest_sdk::AckCallback as RustAckCallback;
     use pyo3::ffi::c_str;
     use pyo3::types::PyDict;
+    use tokio::sync::RwLock;
 
     use super::*;
-    use crate::common::{AckCallback, AckCallbackWrapper};
+    use crate::common::{closed_or_closing, AckCallback, AckCallbackWrapper};
 
     const EXPECTED_MESSAGE: &str = "Blocking SDK methods (such as flush, close, wait_for_offset, ingest_record_offset and create_stream) cannot be called from an AckCallback: callbacks run on SDK threads that must not block. Hand the work to the thread that owns the stream instead.";
 
@@ -154,12 +138,12 @@ mod tests {
 
         // Stand-ins for a stream's `is_closed`, one with a free lock and one whose
         // lock a closing writer holds.
-        fn is_closed(&self, py: Python<'_>) -> bool {
-            read_state(py, &self.runtime, &self.open, true, |closed| *closed)
+        fn is_closed(&self) -> bool {
+            closed_or_closing(&self.open, |closed| *closed)
         }
 
-        fn closing_is_closed(&self, py: Python<'_>) -> bool {
-            read_state(py, &self.runtime, &self.closing, true, |closed| *closed)
+        fn closing_is_closed(&self) -> bool {
+            closed_or_closing(&self.closing, |closed| *closed)
         }
     }
 
@@ -275,7 +259,7 @@ callback = Callback()
                 .extract()
                 .unwrap();
             assert_eq!(states, vec![(false, true); 2]);
-            // Outside a callback the getter waits for the lock as before.
+            // Outside a callback the getter reads the free lock the same way.
             let outside: bool = py
                 .eval(c_str!("methods.is_closed()"), Some(&locals), Some(&locals))
                 .unwrap()
