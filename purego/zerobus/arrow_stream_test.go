@@ -603,7 +603,7 @@ func TestArrowStreamOptionMapping(t *testing.T) {
 		name string
 		opt  StreamOption
 		want string
-	}{{"payload-below-minimum", WithMaxPayloadBytes(128), "at least 129"}, {"buffer-below-minimum", WithMaxBufferedPayloadBytes(65_599), "at least 65600"}} {
+	}{{"payload-below-minimum", WithMaxPayloadBytes(128), "at least 129"}, {"buffer-below-minimum", WithMaxBufferedPayloadBytes(65_631), "at least 65632"}} {
 		t.Run("reject/"+tc.name, func(t *testing.T) {
 			_, _, _, _, err := arrowStreamConfig([]StreamOption{tc.opt})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -615,7 +615,7 @@ func TestArrowStreamOptionMapping(t *testing.T) {
 		name string
 		opt  StreamOption
 		want int
-	}{{"payload-minimum", WithMaxPayloadBytes(129), 129}, {"buffer-minimum", WithMaxBufferedPayloadBytes(65_600), 65_600}} {
+	}{{"payload-minimum", WithMaxPayloadBytes(129), 129}, {"buffer-minimum", WithMaxBufferedPayloadBytes(65_632), 65_632}} {
 		t.Run("accept/"+tc.name, func(t *testing.T) {
 			cfg, _, _, _, err := arrowStreamConfig([]StreamOption{tc.opt})
 			if err != nil {
@@ -643,7 +643,7 @@ func TestArrowStreamInvalidOptions(t *testing.T) {
 		{"schema", nil, nil, "schema is required"},
 		{"compression", schema, []StreamOption{WithArrowCompression(99)}, "WithArrowCompression value is invalid"},
 		{"payload", schema, []StreamOption{WithMaxPayloadBytes(128)}, "WithMaxPayloadBytes must be at least 129 for Arrow streams"},
-		{"buffer", schema, []StreamOption{WithMaxBufferedPayloadBytes(65_599)}, "WithMaxBufferedPayloadBytes must be at least 65600 for Arrow streams"},
+		{"buffer", schema, []StreamOption{WithMaxBufferedPayloadBytes(65_631)}, "WithMaxBufferedPayloadBytes must be at least 65632 for Arrow streams"},
 		{"WithJSON", schema, []StreamOption{WithJSON()}, "WithJSON is not supported for Arrow streams"},
 		{"WithProto", schema, []StreamOption{WithProto(nil)}, "WithProto is not supported for Arrow streams"},
 		{"WithMaxBatchRecords", schema, []StreamOption{WithMaxBatchRecords(4)}, "WithMaxBatchRecords is not supported for Arrow streams"},
