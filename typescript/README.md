@@ -551,6 +551,9 @@ Use the same schema to construct every batch, and pass its IPC stream bytes to
 names, nullability, and metadata. The wrapper does not change the schema. See the
 [runnable nested example](examples/arrow/nested.ts) for struct, list, and map batches.
 
+Call `recreateArrowStream()` or `getUnackedBatches()` on a failed Arrow stream before
+`close()`, because close releases the native handle.
+
 The [type mappings](../README.md#type-mappings) table lists the canonical Arrow type for
 each Delta type. For compatibility with the target table:
 

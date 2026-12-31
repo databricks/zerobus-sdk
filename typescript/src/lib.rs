@@ -2935,9 +2935,10 @@ impl ZerobusSdk {
     ///
     /// # Arguments
     ///
-    /// * `stream` - The terminally failed Arrow stream to recreate. The TypeScript wrapper
-    ///   must not have been closed because `close()` releases its native handle. A stream
-    ///   that failed for good can be recreated even though `isClosed` is `true`.
+    /// * `stream` - The terminally failed Arrow stream to recreate. A stream that failed for
+    ///   good can be recreated even though `isClosed` is `true`. A recreate called after
+    ///   `close()` rejects with "Arrow stream has been closed", also while `close()`
+    ///   still runs.
     ///
     /// # Returns
     ///
@@ -2951,27 +2952,39 @@ impl ZerobusSdk {
     /// then rejects the same way if the first one succeeded. A recreate whose new stream
     /// fails to open or to take the replay can be retried; a failed replay may already
     /// have re-sent batches, so a retry can write them twice.
-    #[napi]
-    pub async fn recreate_arrow_stream(
-        &self,
-        stream: &ZerobusArrowStream,
-    ) -> Result<ZerobusArrowStream> {
-        let inner_guard = stream.inner.lock().await;
-        let rust_stream = inner_guard
-            .as_ref()
-            .ok_or_else(|| Error::from_reason("Arrow stream has been closed"))?;
+    #[napi(ts_return_type = "Promise<ZerobusArrowStream>")]
+    pub fn recreate_arrow_stream(&self, env: Env, stream: &ZerobusArrowStream) -> Result<JsObject> {
+        // Read in the call, as `flush` does: once `close()` was called, its future may
+        // not hold the mutex yet, so this recreate could otherwise take it first and
+        // replay a closing stream. A recreate called before `close()` runs on.
+        let closing = stream.closing.load(Ordering::Acquire);
+        let sdk = self.inner.clone();
+        let source = stream.inner.clone();
+        let schema = stream.schema.clone();
 
-        let new_rust_stream = self
-            .inner
-            .recreate_arrow_stream(rust_stream)
-            .await
-            .map_err(|e| sdk_error("Failed to recreate arrow stream", &e))?;
+        env.execute_tokio_future(
+            async move {
+                if closing {
+                    return Err(Error::from_reason("Arrow stream has been closed"));
+                }
+                let inner_guard = source.lock().await;
+                let rust_stream = inner_guard
+                    .as_ref()
+                    .ok_or_else(|| Error::from_reason("Arrow stream has been closed"))?;
 
-        Ok(ZerobusArrowStream {
-            inner: Arc::new(Mutex::new(Some(new_rust_stream))),
-            schema: stream.schema.clone(),
-            closing: AtomicBool::new(false),
-        })
+                let new_rust_stream = sdk
+                    .recreate_arrow_stream(rust_stream)
+                    .await
+                    .map_err(|e| sdk_error("Failed to recreate arrow stream", &e))?;
+
+                Ok(ZerobusArrowStream {
+                    inner: Arc::new(Mutex::new(Some(new_rust_stream))),
+                    schema,
+                    closing: AtomicBool::new(false),
+                })
+            },
+            |_env, stream| Ok(stream),
+        )
     }
 }
 
