@@ -1112,6 +1112,73 @@ public class MultiplexedStreamTests
         }
     }
 
+    // A rejected dispose reopens the stream under the async gate. A pending interrupt must not
+    // skip the reopen while an async operation holds that gate, or a later dispose waits forever.
+    [Test]
+    public void Dispose_RejectedWithPendingInterruptAndContendedGate_ReopensAndRearms()
+    {
+        var freed = 0;
+        var closeRejected = false;
+        var stream = new ZerobusMultiplexedStream();
+        var gate = typeof(ZerobusMultiplexedStream)
+            .GetField("_asyncGate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
+        using var gateHeld = new ManualResetEventSlim();
+        using var releaseGate = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            lock (gate)
+            {
+                gateHeld.Set();
+                releaseGate.Wait();
+            }
+        });
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ =>
+        {
+            // Stand in for an async ingest that holds the gate, and leave an interrupt pending.
+            holder.Start();
+            gateHeld.Wait();
+            Thread.CurrentThread.Interrupt();
+            Volatile.Write(ref closeRejected, true);
+            return new CResult { Success = false, ErrorCode = (int)ZerobusErrorCode.BlockingInAckCallback };
+        };
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freed);
+        try
+        {
+            stream.Initialize(FakeHandle);
+            Exception? disposeError = null;
+            var pendingInterrupt = false;
+            var dispose = new Thread(() =>
+            {
+                try { stream.Dispose(); }
+                catch (Exception e) { disposeError = e; }
+                try { Thread.Sleep(TimeSpan.FromSeconds(30)); } catch (ThreadInterruptedException) { pendingInterrupt = true; }
+            });
+            dispose.Start();
+            // After the rejected close, the next wait is the reopen's Monitor.Enter on the gate.
+            Assert.That(SpinWait.SpinUntil(
+                () => Volatile.Read(ref closeRejected) && dispose.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(120)), Is.True);
+            releaseGate.Set();
+            Assert.That(holder.Join(TimeSpan.FromSeconds(120)), Is.True);
+            Assert.That(dispose.Join(TimeSpan.FromSeconds(120)), Is.True);
+            Assert.That(disposeError, Is.InstanceOf<ZerobusException>());
+            Assert.That(((ZerobusException)disposeError!).ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+            Assert.That(pendingInterrupt, Is.True, "The interrupt was lost");
+            Assert.That(freed, Is.EqualTo(0));
+
+            NativeInterop.MultiplexedCloseForTest = _ => new CResult { Success = true };
+            var second = Task.Run(stream.Dispose);
+            Assert.That(second.Wait(TimeSpan.FromSeconds(120)), Is.True, "A later dispose hung");
+            Assert.That(freed, Is.EqualTo(1));
+        }
+        finally
+        {
+            releaseGate.Set();
+            ClearMuxHooks();
+        }
+    }
+
     // A listener that disposes the stream while a close error is traced must not block.
     [Test]
     public void Dispose_CloseErrorTraceListenerDisposingStream_DoesNotBlock()

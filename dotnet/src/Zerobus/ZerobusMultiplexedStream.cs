@@ -270,7 +270,9 @@ internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
         catch (ZerobusException ex) when (ex.ErrorCode == ZerobusErrorCode.BlockingInAckCallback)
         {
             rejected = true;
-            ReopenAfterRejectedDispose();
+            // The lifetime re-armed any interrupt it caught, and the reopen takes the async
+            // gate. A contended Monitor.Enter throws before it takes the lock, so a retry is safe.
+            IgnoringInterrupts(ReopenAfterRejectedDispose, ref interrupted);
             if (interrupted) Thread.CurrentThread.Interrupt();
             throw;
         }
