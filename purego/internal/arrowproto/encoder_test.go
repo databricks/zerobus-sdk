@@ -1129,6 +1129,36 @@ func TestIPCMetadataChargesEachEntry(t *testing.T) {
 	}
 }
 
+// The schema walk charges a Timestamp time zone for each field, also for a
+// field whose type table is shared with another field, as arrow-go copies the
+// time zone for each field.
+func TestIPCSchemaChargesTimestampTimezone(t *testing.T) {
+	const timezone = "Europe/Belgrade"
+	zoned := &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: timezone}
+	schema, fields := ipcTestSchemaFields(t, serializeRecords(t,
+		nullableSchema(zoned, &arrow.TimestampType{Unit: arrow.Microsecond})))
+	typeTable := func(field flatbuffers.Table) uint64 {
+		position, present, err := ipcTableField(field, fieldTypeSlot, 4)
+		if err != nil || !present {
+			t.Fatalf("type field: present=%t err=%v", present, err)
+		}
+		return position
+	}
+	for _, aliased := range []bool{false, true} {
+		want := int64(2 + len(timezone)) // names "a" and "b"
+		if aliased {
+			first := typeTable(fields[0])
+			ipcTestPointAt(fields[1], typeTable(fields[1]),
+				first+uint64(binary.LittleEndian.Uint32(fields[0].Bytes[first:first+4])))
+			want += int64(len(timezone))
+		}
+		summary, err := summarizeIPCSchema(schema, math.MaxInt64)
+		if err != nil || summary.nameBytes != want {
+			t.Fatalf("aliased=%t: nameBytes = %d (%v), want %d", aliased, summary.nameBytes, err, want)
+		}
+	}
+}
+
 // TestIPCSchemaShapesDecodeEqual pins stream schemas whose IPC form differs
 // from ours but that arrow-go decodes to the protocol schema: a dictionary in
 // a dictionary's values, two fields sharing one dictionary id, and an
@@ -1418,10 +1448,11 @@ func TestNonNullableFieldRejectsNulls(t *testing.T) {
 }
 
 // A Null-type field counts nulls as arrow-rs counts them. A top-level column
-// has none, also under an extension type or as dictionary values. Under a
-// struct, it is null in every slot, so a valid struct slot over a non-nullable
-// Null child is rejected. Each case also checks that the IPC reader's Null
-// arrays get their buffer slot.
+// has none, also under an extension type, as dictionary values, or as list or
+// fixed-size list elements. Under a struct, it is null in every slot, so a
+// valid struct slot over a non-nullable Null child is rejected. Each case also
+// checks that the IPC reader's Null arrays get their buffer slot, and each
+// accepted case decodes both payloads.
 func TestNonNullableNullTypeField(t *testing.T) {
 	nullField := arrow.Field{Name: "n", Type: arrow.Null}
 	structType := arrow.StructOf(nullField)
@@ -1450,16 +1481,30 @@ func TestNonNullableNullTypeField(t *testing.T) {
 		defer storage.Release()
 		return array.NewExtensionArrayWithStorage(registerNullExtension(t), storage)
 	}
+	// nullElements returns one list of typ with two Null-type elements.
+	nullElements := func(typ arrow.DataType) func() arrow.Array {
+		return func() arrow.Array {
+			builder := array.NewBuilder(memory.DefaultAllocator, typ)
+			defer builder.Release()
+			list := builder.(array.ListLikeBuilder)
+			list.Append(true)
+			list.ValueBuilder().(*array.NullBuilder).AppendEmptyValues(2)
+			return builder.NewArray()
+		}
+	}
 	for _, tc := range []struct {
 		name     string
 		column   func() arrow.Array
 		nullable bool
+		list     bool
 		want     string
 	}{
 		{name: "top-level column", column: func() arrow.Array { return array.NewNull(2) }},
 		{name: "struct child under valid slots", column: nullStruct(true, true), nullable: true,
 			want: `arrow protocol: column 0 ("v") field "v.n" is non-nullable but has a null`},
 		{name: "struct child under null slots", column: nullStruct(false, false), nullable: true},
+		{name: "list elements", column: nullElements(arrow.ListOfNonNullable(arrow.Null)), nullable: true, list: true},
+		{name: "fixed-size list elements", column: nullElements(arrow.FixedSizeListOfNonNullable(2, arrow.Null)), nullable: true, list: true},
 		{name: "dictionary values", column: nullDictionary},
 		{name: "extension storage", column: nullExtension},
 	} {
@@ -1470,16 +1515,48 @@ func TestNonNullableNullTypeField(t *testing.T) {
 			record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(column.Len()))
 			defer record.Release()
 			protocol := newProtocol(t, schema, Options{})
-			_, typedErr := protocol.EncodeRecordBatch(record)
-			_, ipcErr := protocol.EncodeIPC(serializeRecords(t, schema, record))
-			for _, err := range []error{typedErr, ipcErr} {
-				if tc.want == "" && err != nil {
-					t.Fatal(err)
-				} else if tc.want != "" {
+			typed, typedErr := protocol.EncodeRecordBatch(record)
+			ipcPayload, ipcErr := protocol.EncodeIPC(serializeRecords(t, schema, record))
+			for i, err := range []error{typedErr, ipcErr} {
+				if tc.want != "" {
 					assertInvalidIPC(t, err, tc.want)
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				payload := []*Payload{typed, ipcPayload}[i]
+				assertPayloadMatchesRecord(t, protocol, payload, record)
+				if tc.list {
+					assertNullListPayload(t, protocol, payload)
 				}
 			}
 		})
+	}
+}
+
+// assertNullListPayload checks that payload decodes to one list of two
+// Null-type elements whose element field stays non-nullable.
+func assertNullListPayload(t *testing.T, protocol *Protocol, payload *Payload) {
+	t.Helper()
+	got, err := protocol.decodeIPC(payload.IPCBytes())
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	defer got.Release()
+	if got.NumRows() != 1 {
+		t.Fatalf("rows = %d, want 1", got.NumRows())
+	}
+	list, ok := got.Column(0).(array.ListLike)
+	if !ok {
+		t.Fatalf("column type = %T, want a list", got.Column(0))
+	}
+	if n := list.ListValues().Len(); n != 2 {
+		t.Fatalf("list elements = %d, want 2", n)
+	}
+	elem := list.DataType().(arrow.ListLikeType).ElemField()
+	if elem.Type.ID() != arrow.NULL || elem.Nullable {
+		t.Fatalf("element field = %v, want a non-nullable Null", elem)
 	}
 }
 
@@ -1660,6 +1737,187 @@ func nestedStructUnderNullSlot() arrow.Array {
 func listUnderNullStructSlot() arrow.Array {
 	return nullSlotStruct(arrow.Field{Name: "l", Type: arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32), Nullable: true},
 		listData([]int32{0, 1}, true))
+}
+
+// A validity bitmap shorter than its node is rejected when the field or a child
+// is non-nullable, for a typed batch and for IPC, and not read as valid past its
+// end, where slot 12 holds a null.
+func TestShortValidityBitmap(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32}}, nil)
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	for index := range 16 {
+		if index == 12 {
+			builder.AppendNull()
+		} else {
+			builder.Append(1)
+		}
+	}
+	column := builder.NewArray()
+	defer column.Release()
+	buffers := column.Data().Buffers()
+	short := array.NewData(column.DataType(), 16,
+		[]*memory.Buffer{memory.NewBufferBytes(buffers[0].Bytes()[:1]), buffers[1]}, nil, 1, 0)
+	defer short.Release()
+	shortColumn := array.MakeFromData(short)
+	defer shortColumn.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{shortColumn}, 16)
+	defer record.Release()
+	full := array.NewRecordBatch(schema, []arrow.Array{column}, 16)
+	defer full.Release()
+	input := serializeRecords(t, schema, full)
+	_, batch, _ := ipcBatchParts(t, input)
+	start, _ := ipcTestVector(t, batch, recordBatchBuffersSlot)
+	binary.LittleEndian.PutUint64(batch.Bytes[start+8:start+16], 1) // the bitmap length
+	protocol := newProtocol(t, schema, Options{})
+	_, typedErr := protocol.EncodeRecordBatch(record)
+	_, ipcErr := protocol.EncodeIPC(input)
+	for _, err := range []error{typedErr, ipcErr} {
+		assertInvalidIPC(t, err,
+			`arrow protocol: column 0 ("v"): field "v" has a validity bitmap of 1 bytes for 16 slots`)
+	}
+}
+
+// The bitmap check counts the slice offset: a one-slot child at offset 8 needs
+// a second bitmap byte, and at offset 7 the one byte is enough. The child sits
+// under a null struct slot, so only the bitmap check can reject it.
+func TestShortValidityBitmapAtOffset(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset int
+		want   string
+	}{
+		{name: "past the bitmap", offset: 8,
+			want: `arrow protocol: column 0 ("s"): field "s.v" has a validity bitmap of 1 bytes for 9 slots`},
+		{name: "exact fit", offset: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := arrow.Field{Name: "v", Type: arrow.PrimitiveTypes.Int32}
+			values := memory.NewBufferBytes(make([]byte, 4*(tc.offset+1)))
+			child := array.NewData(v.Type, 1,
+				[]*memory.Buffer{memory.NewBufferBytes([]byte{0}), values}, nil, 1, tc.offset)
+			column := nullSlotStruct(v, child)
+			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "s", Type: column.DataType(), Nullable: true}}, nil)
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+			defer record.Release()
+			protocol := newProtocol(t, schema, Options{})
+			payload, err := protocol.EncodeRecordBatch(record)
+			if tc.want != "" {
+				assertInvalidIPC(t, err, tc.want)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if payload.UnitCount() != 1 {
+				t.Fatalf("UnitCount = %d, want 1", payload.UnitCount())
+			}
+		})
+	}
+}
+
+// A null count with no validity bitmap is rejected at each level of the null
+// walk, not read as all valid.
+func TestMissingValidityBitmap(t *testing.T) {
+	int32s := arrow.PrimitiveTypes.Int32
+	nonNullable := arrow.Field{Name: "a", Type: int32s}
+	// nested returns one valid slot of typ over child.
+	nested := func(typ arrow.DataType, child arrow.ArrayData, buffers ...*memory.Buffer) func() arrow.Array {
+		return func() arrow.Array {
+			defer child.Release()
+			data := array.NewData(typ, 1, append([]*memory.Buffer{nil}, buffers...),
+				[]arrow.ArrayData{child}, 0, 0)
+			defer data.Release()
+			return array.MakeFromData(data)
+		}
+	}
+	offsets32 := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1}))
+	offsets64 := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{0, 1}))
+	mapType := arrow.MapOfFields(arrow.Field{Name: "key", Type: int32s}, arrow.Field{Name: "value", Type: int32s})
+	entries := func() arrow.ArrayData {
+		key := noBitmapInt32(0)
+		defer key.Release()
+		value := noBitmapInt32(1)
+		defer value.Release()
+		return array.NewData(mapType.Elem(), 1, []*memory.Buffer{nil},
+			[]arrow.ArrayData{key, value}, 0, 0)
+	}
+	for _, tc := range []struct {
+		name     string
+		column   func() arrow.Array
+		nullable bool
+		want     string
+	}{
+		{name: "column", column: func() arrow.Array {
+			data := noBitmapInt32(1)
+			defer data.Release()
+			return array.MakeFromData(data)
+		}, want: `arrow protocol: column 0 ("v"): field "v" has a null count of 1 and no validity bitmap`},
+		{name: "struct child", column: nested(arrow.StructOf(nonNullable), noBitmapInt32(1)), nullable: true,
+			want: `arrow protocol: column 0 ("v"): field "v.a" has a null count of 1 and no validity bitmap`},
+		{name: "struct over a non-nullable child", column: func() arrow.Array {
+			child := noBitmapInt32(0)
+			defer child.Release()
+			data := array.NewData(arrow.StructOf(nonNullable), 1, []*memory.Buffer{nil},
+				[]arrow.ArrayData{child}, 1, 0)
+			defer data.Release()
+			return array.MakeFromData(data)
+		}, nullable: true,
+			want: `arrow protocol: column 0 ("v"): field "v" has a null count of 1 and no validity bitmap`},
+		{name: "list item", column: nested(arrow.ListOfNonNullable(int32s), noBitmapInt32(1), offsets32),
+			nullable: true,
+			want:     `arrow protocol: column 0 ("v"): field "v.item" has a null count of 1 and no validity bitmap`},
+		{name: "large list item", column: nested(arrow.LargeListOfNonNullable(int32s), noBitmapInt32(1), offsets64),
+			nullable: true,
+			want:     `arrow protocol: column 0 ("v"): field "v.item" has a null count of 1 and no validity bitmap`},
+		{name: "fixed-size list item", column: nested(arrow.FixedSizeListOfNonNullable(1, int32s), noBitmapInt32(1)),
+			nullable: true,
+			want:     `arrow protocol: column 0 ("v"): field "v.item" has a null count of 1 and no validity bitmap`},
+		{name: "map value", column: nested(mapType, entries(), offsets32), nullable: true,
+			want: `arrow protocol: column 0 ("v"): field "v.entries.value" has a null count of 1 and no validity bitmap`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			column := tc.column()
+			defer column.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: tc.nullable}}, nil)
+			record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+			defer record.Release()
+			_, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record)
+			assertInvalidIPC(t, err, tc.want)
+		})
+	}
+}
+
+// noBitmapInt32 returns one int32 slot with null count nulls and no validity
+// bitmap.
+func noBitmapInt32(nulls int) arrow.ArrayData {
+	return array.NewData(arrow.PrimitiveTypes.Int32, 1,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(make([]byte, 4))}, nil, nulls, 0)
+}
+
+// A list that declares more rows than its offsets hold is rejected, not a
+// panic, also when (rows+1)*4 wraps to a small byte count.
+func TestListOffsetsShorterThanDeclaredLength(t *testing.T) {
+	short := listData([]int32{0, 1}, false)
+	defer short.Release()
+	// On 64-bit builds, (rows+1)*4 wraps int64.
+	rows := math.MaxInt/4 + 1
+	data := array.NewData(short.DataType(), rows, short.Buffers(), short.Children(), 0, 0)
+	defer data.Release()
+	// The null walk skips offsets it cannot read.
+	if _, _, ok, err := listChildRange(data.DataType(), data, 0, int64(rows), "v"); ok || err != nil {
+		t.Fatalf("listChildRange = ok %v, error %v; want ok false and no error", ok, err)
+	}
+	column := array.MakeFromData(data)
+	defer column.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: true}}, nil)
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
+	defer record.Release()
+	// A later check rejects them; which one is not pinned here.
+	if _, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record); err == nil {
+		t.Fatal("EncodeRecordBatch accepted list offsets shorter than the declared length")
+	}
 }
 
 // fallingListOffsets returns list<int32 not null> with offsets 0, 2, 1, 3.
