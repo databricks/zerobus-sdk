@@ -442,6 +442,15 @@ func (p *Protocol) flightChunk(
 	for _, column := range owned {
 		column.Release()
 	}
+	rebased, err := p.rebaseListViews(chunk)
+	if err != nil {
+		chunk.Release()
+		return nil, err
+	}
+	if rebased != nil {
+		chunk.Release()
+		chunk = rebased
+	}
 	return chunk, nil
 }
 

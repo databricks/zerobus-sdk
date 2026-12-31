@@ -522,8 +522,13 @@ func TestFlightListViewSlicesAndChunks(t *testing.T) {
 		sliced := whole.NewSlice(1, rows)
 		for name, input := range map[string]arrow.RecordBatch{"chunks": whole, "sliced input": sliced} {
 			t.Run(test.name+"/"+name, func(t *testing.T) {
-				protocol := newProtocol(t, schema, Options{})
+				allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer allocator.AssertSize(t, 0)
+				protocol := newProtocol(t, schema, Options{Allocator: allocator})
 				protocol.flightTarget = 4 * span
+				if rebased, err := protocol.rebaseListViews(whole); rebased != nil || err != nil {
+					t.Fatalf("rebaseListViews copied an unsliced batch: %v", err)
+				}
 				payload, err := protocol.EncodeRecordBatch(input)
 				if err != nil {
 					t.Fatalf("EncodeRecordBatch: %v", err)
@@ -554,6 +559,21 @@ func TestFlightListViewSlicesAndChunks(t *testing.T) {
 				}
 				if offset != input.NumRows() {
 					t.Fatalf("decoded %d rows, want %d", offset, input.NumRows())
+				}
+				// A partial ack slices the payload, so the suffix starts mid-batch.
+				suffix, err := protocol.Slice(payload, 3)
+				if err != nil {
+					t.Fatalf("Slice: %v", err)
+				}
+				decoded, err := protocol.decodeCanonicalIPC(suffix.IPCBytes())
+				if err != nil {
+					t.Fatalf("decode suffix: %v", err)
+				}
+				defer decoded.Release()
+				want := array.NewSlice(input.Column(0), 3, input.NumRows())
+				defer want.Release()
+				if !array.Equal(want, decoded.Column(0)) {
+					t.Fatal("Slice suffix differs from the unacknowledged rows")
 				}
 			})
 		}
