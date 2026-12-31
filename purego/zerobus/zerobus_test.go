@@ -1580,7 +1580,8 @@ func TestCloseContextDuringConnectionClose(t *testing.T) {
 					return
 				}
 				if !errors.Is(err, want) || zerobus.Retryable(err) ||
-					!strings.Contains(err.Error(), "stopped without a final flush") {
+					!strings.Contains(err.Error(), "closed with records unacknowledged") ||
+					!strings.Contains(err.Error(), "final flush: "+context.DeadlineExceeded.Error()) {
 					t.Fatalf("%s close = %v, want a non-retryable not-flushed error with %v", which, err, want)
 				}
 			}
@@ -1598,6 +1599,40 @@ func TestCloseContextDuringConnectionClose(t *testing.T) {
 				t.Fatalf("open streams after close = %d, want 0", n)
 			}
 		})
+	}
+}
+
+// SDK.Close reports the error from closing a dedicated connection even when
+// every record was acknowledged; a later Close keeps its nil result.
+func TestSDKCloseReportsConnectionCloseError(t *testing.T) {
+	errConnClose := errors.New("connection close failed")
+	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-conn-close"})
+	sdk, err := zerobus.NewWithDial(func() (*transport.Conn, error) { return conn, nil },
+		"https://ws.zerobus.databricks.com", "https://ws.databricks.com",
+		zerobus.WithConnectionPerStream(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+		zerobus.WithJSON())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	closer := &stallingCloser{stream: st, closing: make(chan struct{}), release: make(chan struct{}), result: errConnClose}
+	close(closer.release)
+	zerobus.WrapStreamConn(st, func(c io.Closer) io.Closer { closer.Closer = c; return closer })
+	if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatalf("IngestJSONOffset: %v", err)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if err := sdk.Close(); !errors.Is(err, errConnClose) {
+		t.Fatalf("SDK.Close = %v, want %v", err, errConnClose)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close after SDK.Close = %v, want nil", err)
 	}
 }
 
@@ -2312,7 +2347,8 @@ func TestStreamCloseAfterSDKClose(t *testing.T) {
 				return
 			}
 			if err == nil || zerobus.Retryable(err) ||
-				!strings.Contains(err.Error(), "stream was stopped without a final flush with records unacknowledged") {
+				!strings.Contains(err.Error(), "closed with records unacknowledged") ||
+				!strings.Contains(err.Error(), "stopped without a final flush") {
 				t.Fatalf("Close = %v, want a non-retryable not-flushed error", err)
 			}
 			if again := st.Close(); again == nil || again.Error() != err.Error() {
@@ -2326,7 +2362,7 @@ func TestStreamCloseAfterSDKClose(t *testing.T) {
 // teardown: nil when every record was acknowledged, else the stream's own
 // failure with its own classification, else a non-retryable not-flushed error.
 func TestStreamCloseResultRule(t *testing.T) {
-	const notFlushed = "stream was stopped without a final flush with records unacknowledged"
+	const notFlushed = "closed with records unacknowledged"
 	tests := []struct {
 		name string
 		// noAcks, noReady and failAfterIngest set the echoServer fields.
@@ -2396,6 +2432,17 @@ func TestStreamCloseResultRule(t *testing.T) {
 					}
 					if err == nil || !strings.Contains(err.Error(), tc.wantText) {
 						t.Fatalf("Close %d = %v, want an error with %q", i, err, tc.wantText)
+					}
+					// A Close that ran teardown names how its flush ended; a
+					// terminate did not flush.
+					if tc.wantText == notFlushed {
+						how := "final flush: " + context.DeadlineExceeded.Error()
+						if sdkFirst {
+							how = "stopped without a final flush"
+						}
+						if !strings.Contains(err.Error(), how) {
+							t.Fatalf("Close %d = %v, want an error with %q", i, err, how)
+						}
 					}
 					if failure == nil {
 						if zerobus.Retryable(err) {
