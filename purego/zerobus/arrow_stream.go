@@ -229,6 +229,10 @@ func (s *ArrowStream) WaitForOffsetContext(ctx context.Context, offset int64) er
 // only the unacknowledged rows. Repeated calls return independent copies for
 // replay.
 // Replay can duplicate a batch whose ack was lost.
+//
+// A replay through IngestIPCOffset can need up to about twice the buffer of
+// the first ingest, because each compressed IPC buffer is also charged at its
+// decoded size. Size WithMaxBufferedPayloadBytes for the replay.
 func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
 	batches, err := s.core.GetUnackedBatches()
 	if errors.Is(err, stream.ErrStreamStillActive) {

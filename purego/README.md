@@ -88,6 +88,9 @@ during teardown. `Abort` stops without flushing. After terminal failure, close,
 or abort, `GetUnackedBatches` returns standalone IPC batches for replay. It keeps
 only the unacknowledged suffix of a partly acknowledged batch. Replay can
 duplicate a batch whose ack was lost. Repeated calls return independent copies.
+A replay through `IngestIPCOffset` can need up to about twice the buffer of the
+first ingest, because each compressed IPC buffer is also charged at its decoded
+size. Size `WithMaxBufferedPayloadBytes` for the replay.
 
 The default is zstd IPC compression, 1,000 in-flight batches, a 64 MiB
 estimated buffer limit, and a `10 MiB - 64 KiB` message limit. The estimate
