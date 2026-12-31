@@ -176,9 +176,10 @@
 
 ### Bug Fixes
 
-- `zerobus_arrow_stream_ingest_batch` and the async Arrow IPC ingest now fail with
-  an invalid-argument error when bytes follow the IPC end-of-stream marker, for
-  example a second IPC stream joined to the first. Before, the call queued the first
+- `zerobus_arrow_stream_ingest_batch`, `zerobus_arrow_stream_ingest_batch_via_record_batch`
+  and `zerobus_arrow_stream_ingest_batch_async` now fail with an invalid-argument error
+  when bytes follow the IPC end-of-stream marker, for example a second IPC stream
+  joined to the first. Before, the call queued the first
   batch, returned an offset, and dropped the rest of the input without an error
   ([#1647](https://github.com/databricks/zerobus-sdk/issues/1647)).
 

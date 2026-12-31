@@ -746,7 +746,7 @@ impl ZerobusArrowStream {
     /// Prefer `ingest_batch` directly when you already have a [`RecordBatch`].
     ///
     /// The `ipc_bytes` must be a valid Arrow IPC *stream* containing exactly one
-    /// RecordBatch (i.e. the output of `pyarrow.RecordBatch.serialize()`,
+    /// RecordBatch (i.e. the output of a `pyarrow.ipc.new_stream()` writer,
     /// `tableToIPC(table, 'stream')`, etc.). Dictionary messages between the schema and
     /// the RecordBatch are supported. An end-of-stream marker (as written by `finish()`)
     /// may follow that batch, but no bytes may follow the marker: input with more than

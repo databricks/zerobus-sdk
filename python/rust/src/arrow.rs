@@ -21,8 +21,8 @@ use crate::common::{fmt_create_retries, map_error};
 // IPC HELPERS
 // =============================================================================
 
-/// Deserialize Arrow IPC bytes into exactly one RecordBatch (used only on the
-/// compressed ingest path).
+/// Deserialize Arrow IPC bytes into exactly one RecordBatch. Bytes after the
+/// end-of-stream marker are rejected.
 fn ipc_bytes_to_record_batch(ipc_bytes: &[u8]) -> Result<arrow_array::RecordBatch, RustError> {
     let mut reader = arrow_ipc::reader::StreamReader::try_new(ipc_bytes, None).map_err(|e| {
         RustError::InvalidArgument(format!("Failed to parse Arrow IPC data: {}", e))

@@ -6050,6 +6050,42 @@ mod arrow_flight_tests {
         }
 
         #[tokio::test]
+        async fn test_ingest_ipc_batch_rejects_two_joined_streams(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url.clone())
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .build_arrow()
+                .await?;
+
+            let batch = create_test_record_batch(schema, vec![1, 2], vec![Some("a"), Some("b")]);
+            let mut joined = record_batch_to_ipc_bytes(&batch).to_vec();
+            joined.extend_from_slice(&record_batch_to_ipc_bytes(&batch));
+            let err = stream.ingest_ipc_batch(joined.into()).await.unwrap_err();
+
+            assert!(
+                matches!(err, ZerobusError::InvalidArgument(_)),
+                "expected InvalidArgument, got {err:?}"
+            );
+            assert_eq!(mock_server.get_batch_count().await, 0);
+
+            Ok(())
+        }
+
+        #[tokio::test]
         async fn test_ingest_ipc_batch_after_close_rejected(
         ) -> Result<(), Box<dyn std::error::Error>> {
             setup_tracing();

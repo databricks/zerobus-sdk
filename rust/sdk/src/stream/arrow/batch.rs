@@ -3,7 +3,6 @@
 //! Pending ranges are connection-relative and retain their backpressure permit
 //! until acknowledgment, replay elimination, or terminal finalization.
 
-use std::io::Cursor;
 use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
@@ -233,7 +232,7 @@ pub(super) fn rebuild_pending_for_replay(
 /// second stream after it would be dropped silently.
 #[allow(clippy::result_large_err)]
 pub(super) fn materialize_ipc(bytes: &[u8]) -> ZerobusResult<RecordBatch> {
-    let mut reader = StreamReader::try_new(Cursor::new(bytes), None).map_err(|e| {
+    let mut reader = StreamReader::try_new(bytes, None).map_err(|e| {
         ZerobusError::InvalidArgument(format!("IPC: invalid Arrow IPC stream: {e}"))
     })?;
     let batch = match reader.next() {
@@ -251,12 +250,11 @@ pub(super) fn materialize_ipc(bytes: &[u8]) -> ZerobusResult<RecordBatch> {
     };
     match reader.next() {
         None => {
-            let read = usize::try_from(reader.get_ref().position()).unwrap_or(usize::MAX);
-            if read < bytes.len() {
+            let trailing = reader.get_ref().len();
+            if trailing > 0 {
                 return Err(ZerobusError::InvalidArgument(format!(
-                    "IPC stream has {} bytes of trailing data after its end-of-stream marker; \
-                     pass exactly one IPC stream with one RecordBatch",
-                    bytes.len() - read
+                    "IPC stream has {trailing} bytes of trailing data after its end-of-stream \
+                     marker; pass exactly one IPC stream with one RecordBatch"
                 )));
             }
             Ok(batch)
