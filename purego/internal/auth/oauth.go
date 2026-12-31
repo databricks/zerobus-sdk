@@ -710,6 +710,9 @@ func validateEndpoint(endpoint string) error {
 	if u.Fragment != "" {
 		return fmt.Errorf("ucEndpoint must not contain a fragment: %q", endpoint)
 	}
+	if !proxy.ValidHost(u.Host) {
+		return fmt.Errorf("ucEndpoint must have one host and at most one port: %q", endpoint)
+	}
 	if port := u.Port(); port != "" && !proxy.ValidPort(port) {
 		return fmt.Errorf("ucEndpoint port must be between 1 and 65535: %q", endpoint)
 	}

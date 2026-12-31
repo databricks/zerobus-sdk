@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -49,10 +50,23 @@ func FromEnvironment(host string) (*url.URL, error) {
 	if (proxyURL.Scheme != "http" && proxyURL.Scheme != "https") || proxyURL.Hostname() == "" {
 		return nil, fmt.Errorf("proxy URL in %s must use http or https and have a host", name)
 	}
+	if !ValidHost(proxyURL.Host) {
+		return nil, fmt.Errorf("proxy URL in %s must have one host and at most one port", name)
+	}
 	if proxyURL.Port() != "" && !ValidPort(proxyURL.Port()) {
 		return nil, fmt.Errorf("proxy URL in %s port must be between 1 and 65535", name)
 	}
 	return proxyURL, nil
+}
+
+// ValidHost reports whether hostport, the host and port of a URL, has no colon
+// outside brackets other than the one before the port. url.Parse accepts
+// "host:1:2" as host "host:1" with port 2.
+func ValidHost(hostport string) bool {
+	if i := strings.LastIndex(hostport, "]"); i >= 0 {
+		hostport = hostport[i+1:]
+	}
+	return strings.Count(hostport, ":") <= 1
 }
 
 // ValidPort reports whether port is a decimal TCP port from 1 to 65535.
@@ -80,8 +94,9 @@ func IsLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	// netip, unlike net.ParseIP, accepts a zoned address such as "::1%lo".
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 // HTTPProxy returns the environment-selected proxy for an HTTP request.
@@ -98,22 +113,20 @@ func Dialer(proxyURL *url.URL) func(context.Context, string) (net.Conn, error) {
 }
 
 var (
-	defaultTransportOnce    sync.Once
-	defaultTransport        http.RoundTripper
-	defaultTransportProxied bool
+	defaultTransportOnce sync.Once
+	defaultTransport     http.RoundTripper
 )
 
-func sharedTransport() (http.RoundTripper, bool) {
+func sharedTransport() http.RoundTripper {
 	defaultTransportOnce.Do(func() {
-		defaultTransport, defaultTransportProxied = configureDefaultTransport(http.DefaultTransport)
+		defaultTransport = configureDefaultTransport(http.DefaultTransport)
 	})
-	return defaultTransport, defaultTransportProxied
+	return defaultTransport
 }
 
 // DefaultHTTPClient returns a client that uses the shared proxy-aware transport.
 func DefaultHTTPClient(timeout time.Duration) *http.Client {
-	transport, _ := sharedTransport()
-	return &http.Client{Transport: transport, Timeout: timeout}
+	return &http.Client{Transport: sharedTransport(), Timeout: timeout}
 }
 
 // SelectsProxy reports whether client uses the shared transport and that
@@ -121,19 +134,27 @@ func DefaultHTTPClient(timeout time.Duration) *http.Client {
 // replaced http.DefaultTransport with a RoundTripper that is not an
 // *http.Transport: the SDK uses that RoundTripper with its own proxy settings.
 func SelectsProxy(client *http.Client) bool {
-	transport, proxied := sharedTransport()
-	return proxied && client != nil && client.Transport == transport
+	return selectsProxy(client, sharedTransport())
+}
+
+// selectsProxy reports whether client uses shared and shared selects its proxy
+// with HTTPProxy, which configureDefaultTransport sets only on an
+// *http.Transport.
+func selectsProxy(client *http.Client, shared http.RoundTripper) bool {
+	_, proxied := shared.(*http.Transport)
+	return proxied && client != nil && client.Transport == shared
 }
 
 // configureDefaultTransport returns the transport for SDK-managed HTTP
-// requests, and whether it selects its proxy with HTTPProxy.
-func configureDefaultTransport(transport http.RoundTripper) (http.RoundTripper, bool) {
+// requests. It sets HTTPProxy on a clone of an *http.Transport and returns
+// any other RoundTripper unchanged.
+func configureDefaultTransport(transport http.RoundTripper) http.RoundTripper {
 	if httpTransport, ok := transport.(*http.Transport); ok {
 		httpTransport = httpTransport.Clone()
 		httpTransport.Proxy = HTTPProxy
-		return httpTransport, true
+		return httpTransport
 	}
-	return transport, false
+	return transport
 }
 
 func firstEnvironmentValue(names []string) string {

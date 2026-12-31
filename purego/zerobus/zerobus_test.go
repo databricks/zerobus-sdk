@@ -63,6 +63,7 @@ func TestGRPCTarget(t *testing.T) {
 		{name: "trims whitespace", endpoint: "  https://ws.databricks.com  ", want: "ws.databricks.com:443"},
 		{name: "port 0 rejected", endpoint: "ws.zerobus.databricks.com:0", wantErr: true, wantError: "zerobusEndpoint port must be between 1 and 65535"},
 		{name: "port 65536 rejected", endpoint: "https://ws.zerobus.databricks.com:65536", wantErr: true, wantError: "zerobusEndpoint port must be between 1 and 65535"},
+		{name: "two ports rejected", endpoint: "https://ws.zerobus.databricks.com:1:443", wantErr: true, wantError: "zerobusEndpoint must have one host and at most one port"},
 		{name: "port 1 accepted", endpoint: "ws.zerobus.databricks.com:1", want: "ws.zerobus.databricks.com:1"},
 		{name: "port 65535 accepted", endpoint: "https://ws.zerobus.databricks.com:65535", want: "ws.zerobus.databricks.com:65535"},
 		{name: "empty", endpoint: "", wantErr: true},
@@ -226,6 +227,12 @@ func TestNewRejectsMalformedEndpoints(t *testing.T) {
 			endpoint:     "https://workspace.example.com",
 			workspaceURL: "https://workspace.example.com:65536",
 			wantError:    `zerobus: New: ucEndpoint port must be between 1 and 65535: "https://workspace.example.com:65536"`,
+		},
+		{
+			name:         "workspace with two ports",
+			endpoint:     "https://workspace.example.com",
+			workspaceURL: "https://workspace.example.com:1:443",
+			wantError:    `zerobus: New: ucEndpoint must have one host and at most one port: "https://workspace.example.com:1:443"`,
 		},
 		{
 			name:         "empty workspace host",

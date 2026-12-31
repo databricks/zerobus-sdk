@@ -695,6 +695,9 @@ func grpcTarget(endpoint string) (string, error) {
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return "", fmt.Errorf("zerobusEndpoint must contain only a host and port")
 	}
+	if !proxy.ValidHost(u.Host) {
+		return "", fmt.Errorf("zerobusEndpoint must have one host and at most one port")
+	}
 	port := u.Port()
 	if port == "" {
 		port = "443"

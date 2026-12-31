@@ -96,8 +96,8 @@ host. Other entries match a host or its subdomains, with or without a leading
 `.`. CIDR, port, and `*.example.com` entries do not match; use `.example.com`
 for subdomains. `localhost` and loopback IPs always connect directly. Proxy URLs
 must use `http://` or `https://`; a value without a scheme uses `http://`. `New`
-rejects a selected proxy URL with another scheme for the Zerobus or workspace
-host. SDK-managed HTTP requests, including `GetToken`, fail with a non-retryable
+rejects a selected proxy URL with another scheme or a port outside 1 to 65535
+for the Zerobus or workspace host. SDK-managed HTTP requests, including `GetToken`, fail with a non-retryable
 error for such a proxy. An HTTP client passed to `WithHTTPClient` keeps its own
 proxy settings. If the application replaced `http.DefaultTransport` with a
 `RoundTripper` that is not an `*http.Transport`, the SDK uses that

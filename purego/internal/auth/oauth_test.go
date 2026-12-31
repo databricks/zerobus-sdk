@@ -1326,6 +1326,7 @@ func TestValidateEndpoint(t *testing.T) {
 		"https://workspace.databricks.com:0",         // port 0 is not a usable TCP port
 		"https://workspace.databricks.com:65536",     // port above the TCP range
 		"http://localhost:65536",                     // the range applies to loopback too
+		"https://workspace.databricks.com:1:443",     // url.Parse reads host "workspace.databricks.com:1"
 	}
 	for _, e := range bad {
 		if err := validateEndpoint(e); err == nil {

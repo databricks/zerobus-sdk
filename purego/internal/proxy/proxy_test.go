@@ -30,15 +30,11 @@ func (*roundTripperStub) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestConfigureDefaultTransportPreservesReplacement(t *testing.T) {
 	replacement := &roundTripperStub{}
-	got, proxied := configureDefaultTransport(replacement)
-	if got != replacement {
+	if got := configureDefaultTransport(replacement); got != replacement {
 		t.Errorf("transport = %T, want the replaced DefaultTransport", got)
 	}
-	if proxied {
-		t.Error("replaced DefaultTransport reported as selecting proxies with HTTPProxy")
-	}
-	if _, proxied := configureDefaultTransport(&http.Transport{}); !proxied {
-		t.Error("*http.Transport not reported as selecting proxies with HTTPProxy")
+	if got, ok := configureDefaultTransport(&http.Transport{}).(*http.Transport); !ok || got.Proxy == nil {
+		t.Error("*http.Transport does not select proxies with HTTPProxy")
 	}
 }
 
@@ -51,6 +47,12 @@ func TestSelectsProxyOnlyForSharedTransport(t *testing.T) {
 	}
 	if SelectsProxy(nil) {
 		t.Error("SelectsProxy(nil) = true, want false")
+	}
+	// A replaced DefaultTransport that is not an *http.Transport is shared but
+	// keeps its own proxy settings.
+	stub := &roundTripperStub{}
+	if selectsProxy(&http.Client{Transport: stub}, stub) {
+		t.Error("selectsProxy(shared RoundTripper stub) = true, want false")
 	}
 }
 
@@ -129,7 +131,9 @@ func TestFromEnvironmentChecksProxyPortRange(t *testing.T) {
 	tests := []struct {
 		value   string
 		wantErr bool
+		wantMsg string
 	}{
+		{value: "http://proxy.example:1:2", wantErr: true, wantMsg: "proxy URL in grpc_proxy must have one host and at most one port"},
 		{value: "http://proxy.example:0", wantErr: true},
 		{value: "proxy.example:0", wantErr: true},
 		{value: "https://proxy.example:65536", wantErr: true},
@@ -147,7 +151,11 @@ func TestFromEnvironmentChecksProxyPortRange(t *testing.T) {
 				if err == nil || proxyURL != nil {
 					t.Fatalf("FromEnvironment = %v, %v; want error", proxyURL, err)
 				}
-				if got, want := err.Error(), "proxy URL in grpc_proxy port must be between 1 and 65535"; got != want {
+				want := "proxy URL in grpc_proxy port must be between 1 and 65535"
+				if tc.wantMsg != "" {
+					want = tc.wantMsg
+				}
+				if got := err.Error(); got != want {
 					t.Errorf("error = %q, want %q", got, want)
 				}
 				return
@@ -164,7 +172,7 @@ func TestFromEnvironmentBypassesLoopbackHosts(t *testing.T) {
 	t.Setenv("grpc_proxy", "invalid-proxy-value")
 	t.Setenv("no_grpc_proxy", "other.example")
 
-	for _, host := range []string{"localhost", "localhost.", "127.0.0.1", "::1"} {
+	for _, host := range []string{"localhost", "localhost.", "127.0.0.1", "::1", "::1%lo"} {
 		t.Run(host, func(t *testing.T) {
 			proxyURL, err := FromEnvironment(host)
 			if err != nil || proxyURL != nil {
