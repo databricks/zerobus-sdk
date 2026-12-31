@@ -50,5 +50,6 @@
   otherwise. Records without an acknowledgement stay available from
   `GetUnackedRecords`; replay can duplicate a record if its acknowledgement was
   lost. CloseContext can return up to 500 ms after `ctx` ends while the stream
-  drains. Concurrent CloseContext calls wait for the first close. `Close` is
+  drains. A CloseContext that runs while another close is in progress returns
+  the `ctx` error if `ctx` ends before that close finishes. `Close` is
   unchanged.

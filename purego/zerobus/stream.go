@@ -125,10 +125,17 @@ func (s *Stream) Close() error {
 // flush or terminal error. Records without an acknowledgement remain available
 // from GetUnackedRecords. Replay can duplicate a record if its acknowledgement
 // was lost. CloseContext can return up to 500 ms after ctx ends while the stream
-// drains. Concurrent CloseContext calls wait for the first close and return its
-// result.
+// drains. Later Close or CloseContext calls return the first close result. A
+// CloseContext that runs while another close is in progress returns the ctx
+// error if ctx ends before that close finishes.
 func (s *Stream) CloseContext(ctx context.Context) error {
-	err := errors.Join(s.core.CloseContext(ctx), s.closeStreamConn())
+	coreErr := s.core.CloseContext(ctx)
+	if !s.core.CloseFinished() {
+		// Another close is still tearing the stream down; it closes the
+		// connection when it ends.
+		return wrapErr("Close", coreErr)
+	}
+	err := errors.Join(coreErr, s.closeStreamConn())
 	if s.sdk != nil {
 		s.sdk.forget(s)
 	}
