@@ -616,17 +616,13 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	closing := cs.closing
 	cs.offsetMu.Unlock()
 	if closing {
-		return -1, errClosed
+		return -1, cs.closedErr()
 	}
 	if cs.offsetExhausted.Load() {
 		return -1, ErrOffsetExhausted
 	}
 	if err := cs.buf.reserve(ctx, estimatedWeight); err != nil {
-		if errors.Is(err, errClosed) {
-			// A failure closes the buffer after it sets the terminal cause.
-			err = cs.closedErr()
-		}
-		return -1, err
+		return -1, cs.closedCause(err)
 	}
 
 	msg, explicitUnits, actualWeight, err := build()
@@ -636,7 +632,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	}
 	if err := cs.buf.reconcileReservation(estimatedWeight, actualWeight); err != nil {
 		cs.buf.release(estimatedWeight)
-		return -1, err
+		return -1, cs.closedCause(err)
 	}
 	weight := actualWeight
 	units := explicitUnits
@@ -665,7 +661,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	if cs.closing {
 		cs.offsetMu.Unlock()
 		cs.buf.release(weight)
-		return -1, errClosed
+		return -1, cs.closedErr()
 	}
 	if cs.offsetExhausted.Load() {
 		cs.offsetMu.Unlock()
@@ -676,7 +672,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	cs.enc.stampOffset(msg, offset)
 	if err := cs.buf.appendUnits(offset, msg, units, weight); err != nil {
 		cs.offsetMu.Unlock()
-		return -1, err
+		return -1, cs.closedCause(err)
 	}
 	if offset == math.MaxInt64 {
 		cs.offsetExhausted.Store(true)
@@ -884,6 +880,15 @@ func (cs *CoreStream[Req, Resp]) closedErr() error {
 		return sdkerrors.Mark(err, sdkerrors.ErrClosed)
 	}
 	return errClosed
+}
+
+// closedCause is closedErr for a buffer-closed error, else err. A failure
+// closes the buffer after it sets the terminal cause.
+func (cs *CoreStream[Req, Resp]) closedCause(err error) error {
+	if errors.Is(err, errClosed) {
+		return cs.closedErr()
+	}
+	return err
 }
 
 func (cs *CoreStream[Req, Resp]) terminalErr() error {

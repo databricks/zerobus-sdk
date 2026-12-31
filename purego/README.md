@@ -427,7 +427,8 @@ converted protobuf bytes. Replay them through `IngestRecordOffset` /
 `sdk.RecreateStream(ctx, stream)` does this for you: it opens a new stream with
 the table, headers provider and options of a closed or failed stream, and
 queues its unacknowledged batches in order. Flush the new stream to wait for
-them. If queuing fails, the new stream is stopped and the old stream keeps its
+them. A record whose ingest returned an error was never queued, so it is not
+replayed. If queuing fails, the new stream is stopped and the old stream keeps its
 records, so you can try again. A replay is at-least-once: a record that was
 not acknowledged may already be durable. An open stream returns
 `ErrStreamStillActive`. A stream can be recreated once: a second

@@ -275,10 +275,11 @@ func (s *SDK) CreateStreamWithProvider(
 // RecreateStream opens a new stream with the table, headers provider and
 // options of old, and queues the records that old did not get acknowledged, in
 // their original batches and order. Use it after old failed, or after its
-// Close returned an error, to continue without losing records. The new stream
-// assigns offsets from 0 again and shares old's ack callback. old's last
-// callbacks can still run while the new stream's callbacks start; the order
-// within one stream is kept. old can call OnError for records that
+// Close returned an error, to replay those records. A record whose ingest
+// returned an error was never queued, so RecreateStream does not replay it.
+// The new stream assigns offsets from 0 again and shares old's ack callback.
+// old's last callbacks can still run while the new stream's callbacks start;
+// the order within one stream is kept. old can call OnError for records that
 // RecreateStream then replays. old must be closed or failed: an open stream
 // returns ErrStreamStillActive and opens nothing.
 //
