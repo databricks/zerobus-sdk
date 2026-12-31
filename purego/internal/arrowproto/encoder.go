@@ -340,6 +340,77 @@ func checkColumnRows(batch arrow.RecordBatch) error {
 	return nil
 }
 
+// withNullSlots returns a copy of batch in which every Null-type array, also
+// under a child, a dictionary or an extension type, has its one buffer slot,
+// or nil when no array lacks it. arrow-go's IPC reader builds a Null array
+// with no buffers, which ValidateRecordFull rejects; arrow-rs accepts it.
+func withNullSlots(batch arrow.RecordBatch) arrow.RecordBatch {
+	var columns []arrow.Array
+	for index, column := range batch.Columns() {
+		data := nullSlots(column.Data())
+		if data == nil {
+			continue
+		}
+		if columns == nil {
+			columns = append([]arrow.Array(nil), batch.Columns()...)
+		}
+		columns[index] = array.MakeFromData(data)
+		data.Release()
+		defer columns[index].Release()
+	}
+	if columns == nil {
+		return nil
+	}
+	return array.NewRecordBatch(batch.Schema(), columns, batch.NumRows())
+}
+
+// nullSlots returns a copy of data with the slot that withNullSlots adds, or
+// nil when data needs none.
+func nullSlots(data arrow.ArrayData) arrow.ArrayData {
+	buffers := data.Buffers()
+	changed := false
+	storage := data.DataType()
+	for ext, ok := storage.(arrow.ExtensionType); ok; ext, ok = storage.(arrow.ExtensionType) {
+		storage = ext.StorageType()
+	}
+	if storage.ID() == arrow.NULL && len(buffers) == 0 {
+		buffers = []*memory.Buffer{nil}
+		changed = true
+	}
+	children := data.Children()
+	copied := false
+	for i, child := range data.Children() {
+		fixed := nullSlots(child)
+		if fixed == nil {
+			continue
+		}
+		if !copied {
+			children = append([]arrow.ArrayData(nil), children...)
+			copied = true
+		}
+		children[i] = fixed
+		defer fixed.Release()
+		changed = true
+	}
+	// Dictionary returns a typed nil when there is no dictionary.
+	dictionary, _ := data.Dictionary().(*array.Data)
+	if dictionary != nil {
+		if fixed := nullSlots(dictionary); fixed != nil {
+			dictionary = fixed.(*array.Data)
+			defer fixed.Release()
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if dictionary != nil {
+		return array.NewDataWithDictionary(data.DataType(), data.Len(), buffers,
+			data.NullN(), data.Offset(), dictionary)
+	}
+	return array.NewData(data.DataType(), data.Len(), buffers, children, data.NullN(), data.Offset())
+}
+
 // rowRange is a range [lo, hi) of logical slots of one array node.
 type rowRange struct{ lo, hi int64 }
 
@@ -891,7 +962,11 @@ func (p *Protocol) decodeIPC(data []byte) (result arrow.RecordBatch, err error) 
 	if err := checkColumnRows(batch); err != nil {
 		return result, err
 	}
-	if err := array.ValidateRecordFull(batch); err != nil {
+	if fixed := withNullSlots(batch); fixed != nil {
+		result.Release()
+		result = fixed
+	}
+	if err := array.ValidateRecordFull(result); err != nil {
 		return result, fmt.Errorf("arrow protocol: IPC RecordBatch is invalid: %w", err)
 	}
 	if reader.Next() {

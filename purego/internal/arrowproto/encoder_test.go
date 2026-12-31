@@ -1386,11 +1386,11 @@ func TestNonNullableNullTypeFieldIsAccepted(t *testing.T) {
 	defer nested.Release()
 	record := array.NewRecordBatch(schema, []arrow.Array{top, nested}, 2)
 	defer record.Release()
-	// Typed batches only: arrow-go's IPC reader builds a Null array without
-	// its buffer slot, which ValidateRecordFull rejects before this check.
-	if _, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record); err != nil {
+	protocol := newProtocol(t, schema, Options{})
+	if _, err := protocol.EncodeRecordBatch(record); err != nil {
 		t.Fatalf("EncodeRecordBatch: %v", err)
 	}
+	encodeIPC(t, protocol, serializeRecords(t, schema, record))
 }
 
 // A nested non-nullable field may hold a null only under a null parent slot.
