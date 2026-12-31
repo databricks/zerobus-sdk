@@ -20,6 +20,9 @@
   recovery failed after all retries. An attempt that times out while still fetching
   headers, or on a connection that is still being dialed or only came up during the
   attempt, keeps the connection, so the retry reuses it or continues the dial.
+- `ErrPayloadTooLarge` errors are now non-retryable, because the same payload fails
+  again. `Retryable` returned true for them before. A payload that does not fit only
+  because the buffer is full at that moment stays retryable.
 
 ### Documentation
 

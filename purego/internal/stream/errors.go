@@ -20,8 +20,19 @@ var errWatermarkClosed = errors.New("stream: closed before offset was acknowledg
 var errClosedBeforeReady = errors.New("stream: closed before first open completed")
 
 // ErrPayloadTooLarge marks an ingest call whose encoded request exceeds the
-// configured per-message limit.
+// configured per-message limit. It is not retryable: the same payload fails
+// again, except when wrapped in bufferShortfall.
 var ErrPayloadTooLarge = errors.New("stream: ingest payload too large")
+
+// bufferShortfall marks an ErrPayloadTooLarge that depends on the current
+// buffer occupancy. The same payload can fit after queued payloads are
+// acknowledged, so it stays retryable.
+type bufferShortfall struct{ cause error }
+
+func (e *bufferShortfall) Error() string { return e.cause.Error() }
+func (e *bufferShortfall) Unwrap() error { return e.cause }
+
+func (*bufferShortfall) IsRetryable() bool { return true }
 
 // ErrStreamStillActive is returned by GetUnacked when called before the stream
 // reaches a terminal/closed state.
