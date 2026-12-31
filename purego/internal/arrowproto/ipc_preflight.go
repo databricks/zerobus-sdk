@@ -51,6 +51,12 @@ const (
 	keyValueKeySlot           = uint64(4)
 	keyValueValueSlot         = uint64(6)
 
+	fieldTypeTypeSlot     = uint64(8)
+	fieldTypeSlot         = uint64(10)
+	timestampTimezoneSlot = uint64(6)
+	// ipcTypeTimestamp is the Timestamp member of the IPC Type union.
+	ipcTypeTimestamp = byte(10)
+
 	// ipcMaxSchemaDepth bounds the field nesting the schema walk follows.
 	ipcMaxSchemaDepth = 64
 )
@@ -724,8 +730,8 @@ func ipcKeyValueBytes(table flatbuffers.Table, slot uint64, limit int64) (total,
 var errIPCSchemaWork = errors.New("arrow protocol: IPC schema has too many field or metadata references")
 
 // ipcSchemaSummary is what the schema walk reads from an IPC Schema table:
-// the field count, name bytes and custom metadata bytes, the work spent, and
-// each dictionary-encoded field's id in walk order.
+// the field count, name and time zone bytes, custom metadata bytes, the work
+// spent, and each dictionary-encoded field's id in walk order.
 type ipcSchemaSummary struct {
 	fields, nameBytes, metadataBytes, work int64
 	dictionaryIDs                          []int64
@@ -756,6 +762,13 @@ func summarizeIPCSchema(schema flatbuffers.Table, budget int64) (ipcSchemaSummar
 			return err
 		}
 		summary.nameBytes += name
+		// arrow-go also copies a Timestamp time zone for each field, also
+		// when fields share one type table.
+		timezone, err := ipcTimestampTimezoneBytes(field)
+		if err != nil {
+			return err
+		}
+		summary.nameBytes += timezone
 		size, entries, err := ipcKeyValueBytes(field, fieldCustomMetadataSlot, budget-summary.work)
 		if err != nil {
 			return err
@@ -777,6 +790,24 @@ func summarizeIPCSchema(schema flatbuffers.Table, budget int64) (ipcSchemaSummar
 		return err
 	})
 	return summary, err
+}
+
+// ipcTimestampTimezoneBytes returns the time zone length of a Timestamp field,
+// else 0.
+func ipcTimestampTimezoneBytes(field flatbuffers.Table) (int64, error) {
+	position, present, err := ipcTableField(field, fieldTypeTypeSlot, 1)
+	if err != nil || !present || field.Bytes[position] != ipcTypeTimestamp {
+		return 0, err
+	}
+	position, present, err = ipcTableField(field, fieldTypeSlot, 4)
+	if err != nil || !present {
+		return 0, err
+	}
+	typ, err := ipcIndirectTable(field.Bytes, position)
+	if err != nil {
+		return 0, err
+	}
+	return ipcStringBytes(typ, timestampTimezoneSlot)
 }
 
 // ipcDictionaryDemandByID maps each dictionary id in the stream schema to the

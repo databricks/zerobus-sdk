@@ -1129,6 +1129,36 @@ func TestIPCMetadataChargesEachEntry(t *testing.T) {
 	}
 }
 
+// The schema walk charges a Timestamp time zone for each field, also for a
+// field whose type table is shared with another field, as arrow-go copies the
+// time zone for each field.
+func TestIPCSchemaChargesTimestampTimezone(t *testing.T) {
+	const timezone = "Europe/Belgrade"
+	zoned := &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: timezone}
+	schema, fields := ipcTestSchemaFields(t, serializeRecords(t,
+		nullableSchema(zoned, &arrow.TimestampType{Unit: arrow.Microsecond})))
+	typeTable := func(field flatbuffers.Table) uint64 {
+		position, present, err := ipcTableField(field, fieldTypeSlot, 4)
+		if err != nil || !present {
+			t.Fatalf("type field: present=%t err=%v", present, err)
+		}
+		return position
+	}
+	for _, aliased := range []bool{false, true} {
+		want := int64(2 + len(timezone)) // names "a" and "b"
+		if aliased {
+			first := typeTable(fields[0])
+			ipcTestPointAt(fields[1], typeTable(fields[1]),
+				first+uint64(binary.LittleEndian.Uint32(fields[0].Bytes[first:first+4])))
+			want += int64(len(timezone))
+		}
+		summary, err := summarizeIPCSchema(schema, math.MaxInt64)
+		if err != nil || summary.nameBytes != want {
+			t.Fatalf("aliased=%t: nameBytes = %d (%v), want %d", aliased, summary.nameBytes, err, want)
+		}
+	}
+}
+
 // TestIPCSchemaShapesDecodeEqual pins stream schemas whose IPC form differs
 // from ours but that arrow-go decodes to the protocol schema: a dictionary in
 // a dictionary's values, two fields sharing one dictionary id, and an
@@ -1673,6 +1703,44 @@ func nestedStructUnderNullSlot() arrow.Array {
 func listUnderNullStructSlot() arrow.Array {
 	return nullSlotStruct(arrow.Field{Name: "l", Type: arrow.ListOfNonNullable(arrow.PrimitiveTypes.Int32), Nullable: true},
 		listData([]int32{0, 1}, true))
+}
+
+// A validity bitmap shorter than its node is rejected, for a typed batch and
+// for IPC, and not read as valid past its end, where slot 12 holds a null.
+func TestShortValidityBitmap(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32}}, nil)
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	for index := range 16 {
+		if index == 12 {
+			builder.AppendNull()
+		} else {
+			builder.Append(1)
+		}
+	}
+	column := builder.NewArray()
+	defer column.Release()
+	buffers := column.Data().Buffers()
+	short := array.NewData(column.DataType(), 16,
+		[]*memory.Buffer{memory.NewBufferBytes(buffers[0].Bytes()[:1]), buffers[1]}, nil, 1, 0)
+	defer short.Release()
+	shortColumn := array.MakeFromData(short)
+	defer shortColumn.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{shortColumn}, 16)
+	defer record.Release()
+	full := array.NewRecordBatch(schema, []arrow.Array{column}, 16)
+	defer full.Release()
+	input := serializeRecords(t, schema, full)
+	_, batch, _ := ipcBatchParts(t, input)
+	start, _ := ipcTestVector(t, batch, recordBatchBuffersSlot)
+	binary.LittleEndian.PutUint64(batch.Bytes[start+8:start+16], 1) // the bitmap length
+	protocol := newProtocol(t, schema, Options{})
+	_, typedErr := protocol.EncodeRecordBatch(record)
+	_, ipcErr := protocol.EncodeIPC(input)
+	for _, err := range []error{typedErr, ipcErr} {
+		assertInvalidIPC(t, err,
+			`arrow protocol: column 0 ("v"): field "v" has a validity bitmap of 1 bytes for 16 slots`)
+	}
 }
 
 // A list that declares more rows than its offsets hold is rejected, not a

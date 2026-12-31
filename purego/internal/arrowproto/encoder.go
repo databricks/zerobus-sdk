@@ -425,7 +425,10 @@ func (m nullMask) parentNull(slot int64) bool {
 	if m.bitmap == nil {
 		return false
 	}
-	bit := slot / m.div
+	bit := slot
+	if m.div != 1 {
+		bit = slot / m.div
+	}
 	return bit/8 < int64(len(m.bitmap)) && m.bitmap[bit/8]&(1<<(bit%8)) == 0
 }
 
@@ -456,6 +459,12 @@ func nullInNonNullable(field arrow.Field, data arrow.ArrayData, lo, hi int64, ma
 	var bitmap []byte
 	if data.NullN() != 0 && len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
 		bitmap = data.Buffers()[0].Bytes()
+		// A bitmap shorter than the node would read its missing bits as
+		// valid. The parent masks of the children use this bitmap too.
+		if slots := offset + int64(data.Len()); slots < offset || slots > int64(len(bitmap))*8 {
+			return "", false, fmt.Errorf("field %q has a validity bitmap of %d bytes for %d slots",
+				path, len(bitmap), slots)
+		}
 	}
 	allNull := structChild && typ.ID() == arrow.NULL
 	if !field.Nullable && (bitmap != nil || allNull) {
