@@ -790,3 +790,87 @@ pub fn map_error(err: ZerobusError) -> PyErr {
         NonRetriableException::new_err(msg)
     }
 }
+
+/// What a nowait call ingests.
+pub(crate) enum NowaitInput {
+    Record(EncodedRecord),
+    Records(Vec<EncodedRecord>),
+}
+
+impl NowaitInput {
+    #[allow(clippy::result_large_err)]
+    fn prepare(
+        self,
+        stream: &databricks_zerobus_ingest_sdk::ZerobusStream,
+    ) -> Result<databricks_zerobus_ingest_sdk::EncodedBatch, ZerobusError> {
+        use databricks_zerobus_ingest_sdk::internal::{prepare_grpc_record, prepare_grpc_records};
+        match self {
+            NowaitInput::Record(record) => prepare_grpc_record(stream, record),
+            NowaitInput::Records(records) => prepare_grpc_records(stream, records),
+        }
+    }
+
+    /// Runs only the payload size check of [`Self::prepare`], with the same errors,
+    /// against the core's default limit.
+    #[allow(clippy::result_large_err)]
+    fn check_size(&self) -> Result<(), ZerobusError> {
+        use databricks_zerobus_ingest_sdk::internal::{
+            check_grpc_record_size, check_grpc_records_size,
+        };
+        use databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES;
+        match self {
+            NowaitInput::Record(record) => check_grpc_record_size(record, MAX_INGEST_PAYLOAD_BYTES),
+            NowaitInput::Records(records) => {
+                check_grpc_records_size(records, MAX_INGEST_PAYLOAD_BYTES)
+            }
+        }
+    }
+}
+
+/// Runs a nowait ingest on `stream`.
+///
+/// The call checks the input as the offset call does: a closed or failed stream,
+/// a record type that does not match the stream, and a record or batch over the
+/// payload limit raise the core's error here. Only the enqueue runs in the
+/// detached task, which drops its error. An empty batch does nothing, even on a
+/// closed stream. While `close()` holds or waits for the stream lock, the call
+/// cannot read the stream: it checks only the payload size, and the task checks
+/// the rest after the lock is free. Otherwise the task keeps the read lock taken
+/// at the call, so a `close()` that starts after the call waits for the
+/// enqueue.
+pub(crate) fn ingest_nowait(
+    runtime: &tokio::runtime::Handle,
+    stream: &Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusStream>>,
+    input: NowaitInput,
+) -> PyResult<()> {
+    use databricks_zerobus_ingest_sdk::internal::enqueue_prepared_grpc_batch;
+
+    if matches!(&input, NowaitInput::Records(records) if records.is_empty()) {
+        return Ok(());
+    }
+    match Arc::clone(stream).try_read_owned() {
+        Ok(guard) => {
+            // One lock per call: the task enqueues under the guard taken here, so a later
+            // `close()` waits for this enqueue.
+            let batch = input.prepare(&guard).map_err(map_error)?;
+            runtime.spawn(async move {
+                let _ = enqueue_prepared_grpc_batch(&guard, batch).await;
+            });
+        }
+        Err(_) => {
+            // The size check needs no stream, so run it here: a `close()` that is then
+            // cancelled leaves the stream open, and the task would drop the size error.
+            // Streams from Python always use the core's default limit.
+            input.check_size().map_err(map_error)?;
+            let stream = Arc::clone(stream);
+            runtime.spawn(async move {
+                let guard = stream.read_owned().await;
+                let Ok(batch) = input.prepare(&guard) else {
+                    return;
+                };
+                let _ = enqueue_prepared_grpc_batch(&guard, batch).await;
+            });
+        }
+    }
+    Ok(())
+}

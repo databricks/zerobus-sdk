@@ -779,9 +779,12 @@ every prior record. In async code, an [`AckCallback`](#ackcallback) tracks durab
 without blocking. Calling `wait_for_offset()` after every record in a tight loop limits
 throughput to one record per round-trip, so save it for confirming a specific record.
 
-`ingest_record_nowait()` and `ingest_records_nowait()` spawn detached tasks and discard
-enqueue errors. `flush()` can complete before those tasks allocate offsets, so they are
-not a safe durability path. Prefer the offset APIs.
+`ingest_record_nowait()` and `ingest_records_nowait()` check the input at the call, as
+the offset APIs do: a closed or failed stream, and a record or batch over the payload
+limit, raise there. While `close()` runs or waits to run, the call checks only the size:
+it returns, and the record can be dropped with no error. They then queue the records in
+detached tasks and discard enqueue errors. `flush()` can complete before those tasks
+allocate offsets, so they are not a safe durability path. Prefer the offset APIs.
 
 | Method                     | Throughput | Use case                                                                                          |
 | -------------------------- | ---------- | ------------------------------------------------------------------------------------------------- |
@@ -965,8 +968,11 @@ To write records from a callback, hand them to the thread that owns the stream, 
 example through a `queue.Queue`. In async code, hand them to the event loop with
 `loop.call_soon_threadsafe()` or `asyncio.run_coroutine_threadsafe()`. Getters such
 as `is_closed` and `stream_id` work from a callback. `ingest_record_nowait()` and
-`ingest_records_nowait()` also work, but they drop enqueue errors, and `flush()` can
-return before they queue the record, so a record can be lost with no error.
+`ingest_records_nowait()` also work. They raise at the call on a closed or failed
+stream and for a record or batch over the payload limit, so catch `ZerobusException`
+there. They drop enqueue errors, and `flush()` can return before they queue the
+record, so a record can be lost with no error. An exception that escapes `on_ack()` or
+`on_error()` is only printed to stderr, and the rest of that callback does not run.
 
 ```python
 from zerobus.sdk.shared import AckCallback

@@ -430,6 +430,19 @@ pub(crate) struct PayloadSizeLimit {
     total_bytes: usize,
 }
 
+/// Returns `InvalidArgument` if a single record of `byte_size` bytes exceeds
+/// `max_bytes`. A batch uses [`PayloadSizeLimit`], whose message names the record.
+// `ZerobusError` is large, but the SDK returns it by value everywhere.
+#[allow(clippy::result_large_err)]
+pub(crate) fn check_single_payload_size(byte_size: usize, max_bytes: usize) -> ZerobusResult<()> {
+    if byte_size > max_bytes {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "Ingest payload too large: {byte_size} bytes exceeds the configured limit of {max_bytes} bytes"
+        )));
+    }
+    Ok(())
+}
+
 impl PayloadSizeLimit {
     pub(crate) fn new(max_bytes: usize) -> Self {
         Self {

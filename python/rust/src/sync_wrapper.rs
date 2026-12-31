@@ -16,7 +16,8 @@ use crate::arrow::{ArrowStreamConfigurationOptions, ZerobusArrowStream};
 use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{
     apply_grpc_options, encoded_record_to_pybytes, extract_record_payload, extract_record_payloads,
-    map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
+    ingest_nowait, map_error, NowaitInput, RecordFormat, StreamConfigurationOptions,
+    TableProperties, SDK_IDENTIFIER_PREFIX,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
 use crate::unary::{build_unary_client, UnaryAuthArgs, UnaryClient, UnaryClientOptions};
@@ -201,15 +202,8 @@ impl ZerobusStream {
 
     /// Ingest a single record without waiting for acknowledgment (fire-and-forget)
     fn ingest_record_nowait(&self, payload: &Bound<'_, PyAny>) -> PyResult<()> {
-        let record_payload = extract_record_payload(payload, self.format)?;
-        let stream = self.inner.clone();
-
-        self.runtime.spawn(async move {
-            let guard = stream.read().await;
-            let _ = guard.ingest_record_offset(record_payload).await;
-        });
-
-        Ok(())
+        let input = NowaitInput::Record(extract_record_payload(payload, self.format)?);
+        ingest_nowait(self.runtime.handle(), &self.inner, input)
     }
 
     /// Ingest multiple records and return one offset for the whole batch (batch API)
@@ -240,15 +234,8 @@ impl ZerobusStream {
 
     /// Ingest multiple records without waiting for acknowledgments (batch fire-and-forget)
     fn ingest_records_nowait(&self, payloads: &Bound<'_, PyAny>) -> PyResult<()> {
-        let record_payloads = extract_record_payloads(payloads, self.format)?;
-        let stream = self.inner.clone();
-
-        self.runtime.spawn(async move {
-            let guard = stream.read().await;
-            let _ = guard.ingest_records_offset(record_payloads).await;
-        });
-
-        Ok(())
+        let input = NowaitInput::Records(extract_record_payloads(payloads, self.format)?);
+        ingest_nowait(self.runtime.handle(), &self.inner, input)
     }
 
     /// Wait for a specific offset to be acknowledged
