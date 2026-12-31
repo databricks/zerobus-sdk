@@ -1696,6 +1696,42 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			return handleSendEvent(<-sendEvents)
 		}
 	}
+	// drainAfterPause applies acks that arrive after the pause is published,
+	// until EOF, a receive error, or the teardown abort. Rotation half-closes
+	// the stream next, and the server can still ack in-flight records before
+	// EOF; without this, recovery would send those durable records again. The
+	// pause is already published, so a failure here only ends the drain.
+	drainAfterPause := func() {
+		failed := func(err error) bool {
+			var ps pauseSignal
+			return err != nil && !errors.As(err, &ps)
+		}
+		for {
+			select {
+			case event := <-sendEvents:
+				if failed(handleSendEvent(event)) {
+					stopRecv(true)
+					return
+				}
+			case <-recvDone:
+				return
+			case r := <-recvCh:
+				if r.err != nil {
+					return
+				}
+				classified := cs.ackMdl.classify(r.resp)
+				if classified.failure == unknownResponse ||
+					classified.failure == malformedResponse {
+					stopRecv(true)
+					return
+				}
+				if classified.hasAck && failed(applyAck(r.resp, classified.legacyOffset)) {
+					stopRecv(true)
+					return
+				}
+			}
+		}
+	}
 	handleTerminal := func(err error) {
 		var ps pauseSignal
 		isPause := errors.As(err, &ps)
@@ -1724,7 +1760,11 @@ func (cs *CoreStream[Req, Resp]) receiver(
 		}
 		// Publish the resolved clean/pause outcome before final pump teardown.
 		errCh <- err
-		stopRecv(err != nil && !isPause)
+		if isPause {
+			drainAfterPause()
+			return
+		}
+		stopRecv(err != nil)
 	}
 
 	for {

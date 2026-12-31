@@ -2561,6 +2561,54 @@ func TestCoreStreamPauseZeroCapReconnectsImmediately(t *testing.T) {
 	_ = offset
 }
 
+// With a zero pause wait, acks that the server sends after its close signal
+// and before EOF are still applied, so recovery does not send those records
+// again.
+func TestCoreStreamZeroPauseWaitAppliesAcksBeforeEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		maxWait  *time.Duration
+		duration time.Duration
+	}{
+		{name: "zero StreamPausedMaxWait", maxWait: durationPtr(0), duration: time.Hour},
+		{name: "zero server duration", duration: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fo := &gracefulThenPlainOpener{first: newGracefulFakeRPC(), second: newFakeRPC()}
+			cfg := testConfig()
+			cfg.DrainTimeout = 2 * time.Second
+			cfg.StreamPausedMaxWait = tc.maxWait
+			cs := newCoreForTest(testParams(), cfg, fo, nil)
+			t.Cleanup(func() { cs.Close() })
+
+			offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+			if err != nil {
+				t.Fatalf("Ingest: %v", err)
+			}
+			<-fo.first.sends
+			fo.first.closeSignalWithDuration(tc.duration)
+			select {
+			case <-fo.first.closeSent:
+			case <-time.After(time.Second):
+				t.Fatal("rotation did not half-close the request stream")
+			}
+			fo.first.ack(offset)
+			fo.first.serverEnd()
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := cs.WaitForOffset(ctx, offset); err != nil {
+				t.Fatalf("ack sent before EOF was not applied: %v", err)
+			}
+			waitCondition(t, func() bool { return fo.openCount() == 2 }, time.Second)
+			time.Sleep(50 * time.Millisecond)
+			if got := len(fo.second.sends); got != 0 {
+				t.Fatalf("replayed %d acknowledged records after rotation", got)
+			}
+		})
+	}
+}
+
 // StreamPausedMaxWait is an upper bound — min(cap, server duration) — so a pause
 // carrying no duration must reconnect immediately rather than wait out the cap.
 func TestCoreStreamPauseCapDoesNotExtendUnspecifiedDuration(t *testing.T) {

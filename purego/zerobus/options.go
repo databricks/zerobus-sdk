@@ -284,8 +284,10 @@ func WithMaxBatchRecords(n int) StreamOption {
 
 // WithStreamPausedMaxWait caps how long the client honors a server-requested
 // pause before reconnecting. If omitted, the full server-requested duration is
-// honored. Passing zero reconnects immediately; a positive duration waits for
-// the shorter of that duration and the server request.
+// honored. Passing zero skips the pause; a positive duration waits for the
+// shorter of that duration and the server request. After the wait, the stream
+// still applies acks until the server ends it, for at most 500 ms, then
+// reconnects.
 func WithStreamPausedMaxWait(d time.Duration) StreamOption {
 	return func(c *streamConfig) {
 		c.cfg.StreamPausedMaxWait = &d

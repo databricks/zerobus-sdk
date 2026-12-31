@@ -459,7 +459,45 @@ func (f *gracefulFakeRPC) ack(offset int64) {
 	}
 }
 
+// closeSignalWithDuration sends a CloseStreamSignal with the given pause.
+func (f *gracefulFakeRPC) closeSignalWithDuration(d time.Duration) {
+	f.recvs <- &zerobuspb.EphemeralStreamResponse{
+		Payload: &zerobuspb.EphemeralStreamResponse_CloseStreamSignal{
+			CloseStreamSignal: &zerobuspb.CloseStreamSignal{
+				Duration: durationpb.New(d),
+			},
+		},
+	}
+}
+
 type gracefulOpener struct{ rpc *gracefulFakeRPC }
+
+// gracefulThenPlainOpener opens first, then second, for a rotation test.
+type gracefulThenPlainOpener struct {
+	mu     sync.Mutex
+	first  *gracefulFakeRPC
+	second *fakeRPC
+	opens  int
+}
+
+func (o *gracefulThenPlainOpener) Open(_ context.Context, _ transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.opens++
+	switch o.opens {
+	case 1:
+		return transport.NewFakeStreamForTesting(o.first), nil
+	case 2:
+		return transport.NewFakeStreamForTesting(o.second), nil
+	}
+	return nil, fmt.Errorf("gracefulThenPlainOpener: no more RPCs")
+}
+
+func (o *gracefulThenPlainOpener) openCount() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.opens
+}
 
 func (o *gracefulOpener) Open(_ context.Context, _ transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
 	return transport.NewFakeStreamForTesting(o.rpc), nil
