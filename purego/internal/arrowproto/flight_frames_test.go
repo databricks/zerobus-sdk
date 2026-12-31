@@ -3,8 +3,10 @@ package arrowproto
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -93,6 +95,68 @@ func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
 	}, &chunkSearch{})
 	if err == nil || err.Error() != "arrow protocol: no rows remain for Flight chunk" {
 		t.Fatalf("empty chunk error = %v", err)
+	}
+}
+
+func TestFlightPlanningUsesInputBatch(t *testing.T) {
+	values := make([]int32, 3002)
+	for i := range values {
+		values[i] = int32(i*97 + 3)
+	}
+	parent := idBatch(t, memory.DefaultAllocator, idSchema(nil), values)
+	defer parent.Release()
+	batch := parent.NewSlice(1, 3001)
+	defer batch.Release()
+
+	for _, compression := range []Compression{CompressionNone, CompressionLZ4, CompressionZstd} {
+		t.Run(fmt.Sprint(compression), func(t *testing.T) {
+			p, err := New(batch.Schema(), Options{Compression: compression})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.flightTarget = 1024
+			p.maxPayloadBytes = 4096
+			serialized, err := p.serialize(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantMax, err := p.planChunks(batch, len(serialized))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Planning needs the IPC length, not a second decode of its contents.
+			chunks, maxBytes, err := p.planCanonicalChunks(make([]byte, len(serialized)), batch)
+			if err != nil || !reflect.DeepEqual(chunks, want) || maxBytes != wantMax {
+				t.Fatalf("plan = %v, %d, %v; want %v, %d", chunks, maxBytes, err, want, wantMax)
+			}
+			payload, err := p.EncodeRecordBatch(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames, _, err := p.EncodeFlightData(payload, 0)
+			if err != nil || len(frames) != len(want) || len(frames) < 2 {
+				t.Fatalf("frames = %d, want %d; err = %v", len(frames), len(want), err)
+			}
+			for _, frame := range frames {
+				if size := proto.Size(frame); size > payload.maxWireBytes || size > p.maxPayloadBytes {
+					t.Fatalf("frame size %d exceeds bound %d or limit %d", size, payload.maxWireBytes, p.maxPayloadBytes)
+				}
+			}
+			reader := readFlightFrames(t, p, frames)
+			row := 1
+			for reader.Next() {
+				column := reader.RecordBatch().Column(0).(*array.Int32)
+				for i := 0; i < column.Len(); i++ {
+					if column.Value(i) != values[row] {
+						t.Fatalf("row %d = %d, want %d", row, column.Value(i), values[row])
+					}
+					row++
+				}
+			}
+			if err := reader.Err(); err != nil || row != 3001 {
+				t.Fatalf("decoded %d rows, err = %v", row-1, err)
+			}
+		})
 	}
 }
 

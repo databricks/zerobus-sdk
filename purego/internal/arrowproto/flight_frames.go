@@ -272,21 +272,22 @@ type chunkSearch struct {
 	hard      int
 }
 
-func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, error) {
-	if len(data) == 0 || rows <= 0 {
+func (p *Protocol) planCanonicalChunks(data []byte, batch arrow.RecordBatch) ([]int64, int, error) {
+	if len(data) == 0 || batch == nil || batch.NumRows() <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
 	}
-	if len(data) <= p.flightTarget-1024 {
-		if !p.hasViewColumns {
-			// IPC includes the schema and framing; allow extra Flight protobuf metadata.
-			return []int64{rows}, len(data) + 128, nil
+	if len(data) <= p.flightTarget-1024 && !p.hasViewColumns {
+		// IPC includes the schema and framing; allow extra Flight protobuf metadata.
+		return []int64{batch.NumRows()}, len(data) + 128, nil
+	}
+	// The stream length includes framing, so it cannot prove a body is oversized.
+	if int64(len(data)) > p.maxBodyBytes {
+		decoded, err := p.decodeCanonicalIPC(data)
+		if err != nil {
+			return nil, 0, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
 		}
+		decoded.Release()
 	}
-	batch, err := p.decodeCanonicalIPC(data)
-	if err != nil {
-		return nil, 0, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
-	}
-	defer batch.Release()
 	return p.planChunks(batch, len(data))
 }
 

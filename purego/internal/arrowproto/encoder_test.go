@@ -580,6 +580,25 @@ func TestEncodeRecordBatchClassifiesBodyLimit(t *testing.T) {
 	assertInvalidIPCContains(t, err, "arrow protocol: decode canonical IPC for Flight planning: arrow protocol: IPC: record batch read failed:", "16 exceeds limit 8")
 }
 
+func TestEncodeRecordBatchAllowsFramingAboveBodyLimit(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.StringView}}, nil)
+	builder := array.NewStringViewBuilder(memory.DefaultAllocator)
+	builder.Append("value")
+	column := builder.NewArray()
+	builder.Release()
+	defer column.Release()
+	batch := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+	defer batch.Release()
+	p, err := New(schema, Options{MaxBufferedPayloadBytes: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := p.EncodeRecordBatch(batch)
+	if err != nil || payload.UnitCount() != 1 || len(payload.ipcBytes) <= 16 {
+		t.Fatalf("payload = %v, error = %v", payload, err)
+	}
+}
+
 func TestEncodeIPCInputValidation(t *testing.T) {
 	schema := idSchema(nil)
 	allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)

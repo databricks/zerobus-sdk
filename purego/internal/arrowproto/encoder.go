@@ -210,7 +210,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: serialize RecordBatch: %w", err)
 	}
-	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, batch)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -253,7 +253,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 			err,
 		))
 	}
-	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, int64(batch.NumRows()))
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, batch)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -408,7 +408,7 @@ func (p *Protocol) Slice(payload *Payload, acknowledgedPrefix uint64) (*Payload,
 		copy(exact, serialized)
 		serialized = exact
 	}
-	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, suffix.NumRows())
+	chunkRows, maxWireBytes, err := p.planCanonicalChunks(serialized, suffix)
 	if err != nil {
 		return nil, err
 	}
