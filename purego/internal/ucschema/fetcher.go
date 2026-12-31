@@ -301,6 +301,12 @@ func isRetryableTransportError(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
+	// An error that says it is not retryable, such as a TLS setup error that
+	// net/http wraps in a *net.OpError for a proxy hop, is never retried.
+	var classified interface{ IsRetryable() bool }
+	if errors.As(err, &classified) && !classified.IsRetryable() {
+		return false
+	}
 	if ctx.Err() != nil {
 		return errors.Is(context.Cause(ctx), errRequestTimeout)
 	}

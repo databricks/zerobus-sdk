@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/net/idna"
 	"google.golang.org/grpc/credentials"
@@ -468,7 +469,7 @@ func newHTTPClient(m managedTLS) *http.Client {
 			cfg, err = m.clientConfig()
 		}
 		if err != nil {
-			return nil, err
+			return nil, &tlsSetupError{err: err}
 		}
 		cfg.ServerName = host
 		cfg.NextProtos = []string{"http/1.1"}
@@ -505,18 +506,40 @@ func newHTTPClient(m managedTLS) *http.Client {
 	return &http.Client{Timeout: sdkHTTPTimeout, Transport: tr}
 }
 
-// proxyDialAddr returns the address that net/http dials for proxy u: the host
-// in ASCII form and the port, 443 when u names none.
+// tlsSetupError is a TLS file that cannot be read or used before a handshake.
+// The same files fail again on a retry. net/http wraps the error of the hop to
+// a proxy in a *net.OpError, which the retry checks count as transient, so
+// this type marks it as not retryable.
+type tlsSetupError struct{ err error }
+
+func (e *tlsSetupError) Error() string   { return e.err.Error() }
+func (e *tlsSetupError) Unwrap() error   { return e.err }
+func (*tlsSetupError) IsRetryable() bool { return false }
+
+// proxyDialAddr returns the address that net/http dials for proxy u: the host,
+// converted to ASCII only when it has non-ASCII characters, and the port, 443
+// when u names none. An ASCII host keeps its case, as in net/http.
 func proxyDialAddr(u *url.URL) string {
 	host := u.Hostname()
-	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
-		host = ascii
+	if !isASCII(host) {
+		if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+			host = ascii
+		}
 	}
 	port := u.Port()
 	if port == "" {
 		port = "443"
 	}
 	return net.JoinHostPort(host, port)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // parseCertificates returns every CERTIFICATE block in data. Text outside PEM

@@ -610,6 +610,12 @@ func isHTTPSuccess(code int) bool { return code >= 200 && code < 300 }
 // transport wraps a WithTimeoutCause/WithCancelCause cause into the error, so
 // isContextError alone would miss the SDK's own budget. Check the context first.
 func isRetryableTransportError(ctx context.Context, err error) bool {
+	// An error that says it is not retryable, such as a TLS setup error that
+	// net/http wraps in a *net.OpError for a proxy hop, is never retried.
+	var classified interface{ IsRetryable() bool }
+	if errors.As(err, &classified) && !classified.IsRetryable() {
+		return false
+	}
 	if ctx.Err() != nil {
 		// Only the SDK's own header budget is retryable, and only when the
 		// returned error chain actually reflects that budget expiration.

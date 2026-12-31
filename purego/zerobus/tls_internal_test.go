@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -23,7 +24,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
+	"github.com/databricks/zerobus-sdk/purego/internal/ucschema"
 )
 
 func TestHTTPClientUsesHTTP1WhenHTTP2HandlerMissing(t *testing.T) {
@@ -341,16 +344,7 @@ func TestHTTPClientSendsNoClientIdentityToHTTPSProxy(t *testing.T) {
 		},
 	}), server.Listener.Addr().String())
 
-	original := http.DefaultTransport
-	base, ok := original.(*http.Transport)
-	if !ok {
-		t.Fatal("http.DefaultTransport is not an *http.Transport")
-	}
-	proxied := base.Clone()
-	proxied.Proxy = http.ProxyURL(&url.URL{Scheme: "https", Host: raw.Addr().String()})
-	http.DefaultTransport = proxied
-	t.Cleanup(func() { http.DefaultTransport = original })
-
+	useDefaultProxy(t, &url.URL{Scheme: "https", Host: raw.Addr().String()})
 	roots := server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 	client := newHTTPClient(managedTLS{roots: roots, identity: identityOf(t, serverCert)})
 	t.Cleanup(client.CloseIdleConnections)
@@ -365,6 +359,88 @@ func TestHTTPClientSendsNoClientIdentityToHTTPSProxy(t *testing.T) {
 	}
 	if got := <-proxyCerts; got != 0 {
 		t.Fatalf("proxy handshake got %d client certificates, want 0", got)
+	}
+}
+
+// useDefaultProxy makes http.DefaultTransport, which newHTTPClient clones, use
+// proxy until the test ends.
+func useDefaultProxy(t *testing.T, proxy *url.URL) {
+	t.Helper()
+	original := http.DefaultTransport
+	base, ok := original.(*http.Transport)
+	if !ok {
+		t.Fatal("http.DefaultTransport is not an *http.Transport")
+	}
+	proxied := base.Clone()
+	proxied.Proxy = http.ProxyURL(proxy)
+	http.DefaultTransport = proxied
+	t.Cleanup(func() { http.DefaultTransport = original })
+}
+
+// TestProxyDialAddrMatchesNetHTTP pins that proxyDialAddr gives the address
+// that net/http dials for an https:// proxy, so that hop gets no client
+// identity. An ASCII host keeps its case; a non-ASCII host is converted.
+func TestProxyDialAddrMatchesNetHTTP(t *testing.T) {
+	for _, raw := range []string{"https://Proxy.corp.example:3128", "https://proxy.example", "https://bücher.example"} {
+		proxy, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialed := make(chan string, 1)
+		tr := &http.Transport{
+			Proxy: http.ProxyURL(proxy),
+			DialTLSContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+				dialed <- addr
+				return nil, io.EOF
+			},
+		}
+		req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp, err := tr.RoundTrip(req); err == nil {
+			_ = resp.Body.Close()
+		}
+		if got, want := <-dialed, proxyDialAddr(proxy); got != want {
+			t.Errorf("%s: net/http dials %q, proxyDialAddr = %q", raw, got, want)
+		}
+	}
+}
+
+// TestTLSSetupErrorThroughProxyIsNotRetryable pins that a CA file that cannot
+// be read fails OAuth and Unity Catalog requests through an https:// proxy as
+// not retryable. net/http wraps the error of the proxy hop in a *net.OpError,
+// which alone counts as transient.
+func TestTLSSetupErrorThroughProxyIsNotRetryable(t *testing.T) {
+	useDefaultProxy(t, &url.URL{Scheme: "https", Host: "127.0.0.1:1"})
+	client := newHTTPClient(managedTLS{
+		roots:   x509.NewCertPool(),
+		caFiles: []pemSource{pemFile("WithCACertificateFile", filepath.Join(t.TempDir(), "missing.pem"))},
+	})
+	t.Cleanup(client.CloseIdleConnections)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	provider, err := auth.NewOAuthTokenProvider("id", "secret", "https://ws.zerobus.databricks.com",
+		"https://workspace.example.com", auth.WithHTTPClient(client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = provider.FetchToken(ctx, "main.sales.orders")
+	var tokenErr *auth.TokenError
+	if !errors.As(err, &tokenErr) || tokenErr.IsRetryable() || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("OAuth error = %v, want a non-retryable TokenError for the missing file", err)
+	}
+
+	fetcher, err := ucschema.New(ucschema.Config{WorkspaceEndpoint: "https://workspace.example.com",
+		ClientID: "id", ClientSecret: "secret", HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fetcher.FetchTableSchema(ctx, "main.sales.orders")
+	var fetchErr *ucschema.FetchError
+	if !errors.As(err, &fetchErr) || fetchErr.IsRetryable() || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Unity Catalog error = %v, want a non-retryable FetchError for the missing file", err)
 	}
 }
 
