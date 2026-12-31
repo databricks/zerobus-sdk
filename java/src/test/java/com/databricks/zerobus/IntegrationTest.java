@@ -11,6 +11,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletionException;
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericDatumWriter;
@@ -909,6 +910,9 @@ public class IntegrationTest {
     ZerobusProtoStream newStream = sdk.recreateStream(stream).join();
 
     try {
+      CompletionException again =
+          assertThrows(CompletionException.class, () -> sdk.recreateStream(stream).join());
+      assertEquals(RecreateGuard.CONSUMED_MESSAGE, again.getCause().getMessage());
       // Ingest more records on the new stream
       long lastOffset = -1;
       for (int i = 0; i < 11; i++) {
@@ -977,6 +981,9 @@ public class IntegrationTest {
     ZerobusJsonStream newStream = sdk.recreateStream(stream).join();
 
     try {
+      CompletionException again =
+          assertThrows(CompletionException.class, () -> sdk.recreateStream(stream).join());
+      assertEquals(RecreateGuard.CONSUMED_MESSAGE, again.getCause().getMessage());
       // Ingest more records on the new stream
       long lastOffset = -1;
       for (int i = 0; i < 11; i++) {
@@ -1064,6 +1071,9 @@ public class IntegrationTest {
     ZerobusStream<AirQuality> newStream = sdk.recreateStream(stream).join();
 
     try {
+      CompletionException again =
+          assertThrows(CompletionException.class, () -> sdk.recreateStream(stream).join());
+      assertEquals(RecreateGuard.CONSUMED_MESSAGE, again.getCause().getMessage());
       // Ingest more records on the new stream
       java.util.concurrent.CompletableFuture<Void> lastFuture = null;
       for (int i = 0; i < 11; i++) {
@@ -1251,6 +1261,9 @@ public class IntegrationTest {
     // Recreate from the closed stream and ingest one more record.
     ZerobusAvroStream recreated = sdk.recreateStream(stream).join();
     try {
+      CompletionException again =
+          assertThrows(CompletionException.class, () -> sdk.recreateStream(stream).join());
+      assertEquals(RecreateGuard.CONSUMED_MESSAGE, again.getCause().getMessage());
       recreated.ingestRecordOffset(avroRecord(schema, "test-avro-recreated", 1, 1L));
       recreated.flush();
     } finally {

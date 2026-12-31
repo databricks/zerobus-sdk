@@ -49,6 +49,9 @@
 
 - The JNI async creates free the new native stream when they cannot box its handle for
   Java. Release a `jni/v*` build from this source before the next Java release.
+- The JNI layer no longer makes JNI calls to build a new exception while a Java
+  exception is pending. Release a `jni/v*` build from this source before the next Java
+  release.
 - Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
 - Added regression tests for closing an idle `MultiplexedStream` with `recovery(false)`.
   The fix for its "closed by server without errors" close failure shipped in v3.5.0
