@@ -190,11 +190,15 @@ superviseLoop:
 					context.WithoutCancel(lifecycleCtx), cs.params.TableName,
 				)
 			}
-			// A server status read before Close cancelled the run still
-			// reaches Stats, by the same rule as the Close drain.
+			// A server status or bare EOF read before Close cancelled the run
+			// still reaches Stats, by the same rule as the Close drain.
 			var openErr *openFailure
-			if st, ok := status.FromError(runErr); ok && st.Code() != codes.Canceled &&
-				!errors.As(runErr, &openErr) {
+			switch st, ok := status.FromError(runErr); {
+			case errors.Is(runErr, errServerClosedStream):
+				if cs.buf.outstandingRecords.Load() > 0 {
+					cs.recordError(runErr)
+				}
+			case ok && st.Code() != codes.Canceled && !errors.As(runErr, &openErr):
 				cs.recordError(runErr)
 			}
 			return

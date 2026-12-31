@@ -1175,6 +1175,11 @@ waitLoop:
 			// budget and reaches credential invalidation rather than being masked
 			// by an earlier pause.
 			cause = receiverErr
+			if cause == nil {
+				// A bare server EOF: name it, so a Close that cancels the run
+				// right after still sees why the run ended.
+				cause = errServerClosedStream
+			}
 			break waitLoop
 		case <-pauseCh:
 			recordPause()

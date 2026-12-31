@@ -584,29 +584,93 @@ func TestCoreStreamCloseRecordsDrainStatus(t *testing.T) {
 	}
 }
 
-// A server status that the run read before Close cancelled it still reaches
-// LastError: the run waits for a stuck Send while Close cancels.
+// A server status or a bare EOF that ends the stream with a record still
+// unacknowledged reaches LastError the same way, whether the run reads it
+// before Close cancels, while Close cancels the run that took it, or in the
+// Close drain.
 func TestCoreStreamCloseRecordsStatusReadBeforeCancel(t *testing.T) {
-	rpc := &stuckSendRPC{blockedSendTerminalRPC: newBlockedSendTerminalRPC(), release: make(chan struct{})}
-	cfg := testConfig()
-	cfg.FlushTimeout = 10 * time.Millisecond
-	cs := newCoreForTest(testParams(), cfg, &stuckSendOpener{rpc: rpc}, nil)
-	cancelled := make(chan struct{})
-	cancel := cs.cancelSupervisor
-	cs.cancelSupervisor = func() { cancel(); close(cancelled) }
-	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
-		t.Fatal(err)
-	}
-	<-rpc.started
-	rpc.recvErr <- status.Error(codes.Unavailable, "server closing")
-	<-rpc.aborted // the run took the status and aborts the stream
-	done := make(chan error, 1)
-	go func() { done <- cs.Close() }()
-	<-cancelled
-	close(rpc.release)
-	<-done
-	if got := cs.Counters().LastError; status.Code(got) != codes.Unavailable {
-		t.Fatalf("LastError = %v, want the Unavailable status", got)
+	unavailable := status.Error(codes.Unavailable, "server closing")
+	for _, tc := range []struct {
+		name   string
+		order  string
+		endErr error // nil is a bare EOF
+		want   error
+	}{
+		{"status before cancel", "run", unavailable, unavailable},
+		{"EOF before cancel", "run", nil, errServerClosedStream},
+		{"status while Close cancels", "cancel", unavailable, unavailable},
+		{"EOF while Close cancels", "cancel", nil, errServerClosedStream},
+		{"status in the drain", "drain", unavailable, unavailable},
+		{"EOF in the drain", "drain", nil, errServerClosedStream},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recvErr := tc.endErr
+			if recvErr == nil {
+				recvErr = io.EOF
+			}
+			cfg := testConfig()
+			cfg.FlushTimeout = 10 * time.Millisecond
+			var cs *testStream
+			switch tc.order {
+			case "run":
+				// The run reads the end and fails the stream before Close.
+				rpc := newBlockedSendTerminalRPC()
+				cfg.Recovery = RecoveryDisabled
+				cs = newCoreForTest(testParams(), cfg, &blockedSendTerminalOpener{rpc: rpc}, nil)
+				if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+				<-rpc.started
+				rpc.recvErr <- recvErr
+				waitCondition(t, func() bool { return cs.Counters().LastError != nil }, time.Second)
+				_ = cs.Close()
+			case "cancel":
+				// The run took the end and waits for a stuck Send while Close
+				// cancels it.
+				rpc := &stuckSendRPC{blockedSendTerminalRPC: newBlockedSendTerminalRPC(), release: make(chan struct{})}
+				cs = newCoreForTest(testParams(), cfg, &stuckSendOpener{rpc: rpc}, nil)
+				cancelled := make(chan struct{})
+				cancel := cs.cancelSupervisor
+				cs.cancelSupervisor = func() { cancel(); close(cancelled) }
+				if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+				<-rpc.started
+				rpc.recvErr <- recvErr
+				<-rpc.aborted // the run took the end and aborts the stream
+				done := make(chan error, 1)
+				go func() { done <- cs.Close() }()
+				<-cancelled
+				close(rpc.release)
+				<-done
+			case "drain":
+				// Close cancels first; the end arrives after its half-close.
+				rpc := newGracefulFakeRPC()
+				rpc.endErr = tc.endErr
+				cs = newCoreForTest(testParams(), cfg, &gracefulOpener{rpc: rpc}, nil)
+				if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+				waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+				done := make(chan error, 1)
+				go func() { done <- cs.Close() }()
+				select {
+				case <-rpc.closeSent:
+				case <-time.After(time.Second):
+					t.Fatal("Close did not half-close the send side")
+				}
+				rpc.serverEnd()
+				<-done
+			}
+			got := cs.Counters().LastError
+			match := errors.Is(got, tc.want)
+			if tc.want == unavailable {
+				match = status.Code(got) == codes.Unavailable
+			}
+			if !match {
+				t.Fatalf("LastError = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
