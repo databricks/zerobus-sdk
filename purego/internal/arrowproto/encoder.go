@@ -966,9 +966,12 @@ func (p *Protocol) decodeIPCWithValidation(
 
 	source := bytes.NewReader(data)
 	// In arrow-go v18.7.0, NewReader does not pass size limits to its message
-	// reader. Construct it separately so the configured body limit is enforced.
+	// reader. Construct it separately so the configured body limit and the
+	// metadata limit that Flight planning relies on are enforced.
 	messages := ipc.NewMessageReader(source,
-		ipc.WithAllocator(p.allocator), ipc.WithBodySizeLimit(p.maxBodyBytes))
+		ipc.WithAllocator(p.allocator),
+		ipc.WithBodySizeLimit(p.maxBodyBytes),
+		ipc.WithMetadataSizeLimit(canonicalMetadataLimitBytes))
 	reader, err := ipc.NewReaderFromMessageReader(messages, ipc.WithAllocator(p.allocator))
 	if err != nil {
 		messages.Release()

@@ -17,7 +17,9 @@ import (
 // TargetFlightDataBytes is the Arrow Flight encoder's approximate split target.
 const TargetFlightDataBytes = 2 * 1024 * 1024
 
-// The IPC reader's default metadata limit in arrow-go v18.7.0.
+// canonicalMetadataLimitBytes bounds the metadata of each IPC message that
+// decodeCanonicalIPC reads. Flight planning decodes a payload only when it is
+// larger than this or the body limit, because a smaller one cannot exceed them.
 const canonicalMetadataLimitBytes = 64 * 1024 * 1024
 
 // FlightBatchMetadata rides on record-batch FlightData frames. The server assigns
@@ -275,6 +277,9 @@ type chunkSearch struct {
 	hard      int
 }
 
+// planCanonicalChunks splits batch into Flight chunks. batch must be the batch
+// that data encodes, after dictionary hydration. data is decoded only to check
+// the IPC reader limits; the plan is measured on batch.
 func (p *Protocol) planCanonicalChunks(data []byte, batch arrow.RecordBatch) ([]int64, int, error) {
 	if len(data) == 0 || batch == nil || batch.NumRows() <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
