@@ -1,7 +1,6 @@
 package arrowproto
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -31,9 +30,9 @@ func TestSingleChunkFlightMessageDirectPath(t *testing.T) {
 				t.Fatalf("EncodeRecordBatch chunks=%v, error=%v", payload.chunkRows, err)
 			}
 
-			header, body, direct, err := p.singleChunkFlightMessage(payload)
-			if err != nil || !direct || len(header) == 0 || len(body) == 0 {
-				t.Fatalf("direct=%v header=%d body=%d error=%v", direct, len(header), len(body), err)
+			header, body, direct := p.singleChunkFlightMessage(payload)
+			if !direct || len(header) == 0 || len(body) == 0 {
+				t.Fatalf("direct=%v header=%d body=%d", direct, len(header), len(body))
 			}
 		})
 	}
@@ -53,9 +52,9 @@ func TestSingleChunkFlightMessageFallsBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		payload.chunkRows = []int64{2, 2}
-		_, _, direct, err := p.singleChunkFlightMessage(payload)
-		if err != nil || direct {
-			t.Fatalf("direct=%v error=%v, want fallback", direct, err)
+		_, _, direct := p.singleChunkFlightMessage(payload)
+		if direct {
+			t.Fatalf("direct=%v, want fallback", direct)
 		}
 	})
 
@@ -72,46 +71,9 @@ func TestSingleChunkFlightMessageFallsBack(t *testing.T) {
 			if err != nil || len(payload.chunkRows) != 1 {
 				t.Fatalf("EncodeRecordBatch chunks=%v, error=%v", payload.chunkRows, err)
 			}
-			_, _, direct, err := p.singleChunkFlightMessage(payload)
-			if err != nil || direct {
-				t.Fatalf("direct=%v error=%v, want fallback for view schema", direct, err)
-			}
-		})
-	}
-}
-
-func TestSingleChunkFlightMessageRejectsBrokenFraming(t *testing.T) {
-	schema := idSchema(nil)
-	p, err := New(schema, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	batch := idBatch(t, memory.DefaultAllocator, schema, []int32{1, 2})
-	defer batch.Release()
-	payload, err := p.EncodeRecordBatch(batch)
-	if err != nil || len(payload.chunkRows) != 1 {
-		t.Fatalf("EncodeRecordBatch chunks=%v, error=%v", payload.chunkRows, err)
-	}
-	valid := payload.ipcBytes
-	// The end marker is the last eight bytes. Dropping one byte truncates a
-	// marker; dropping all eight leaves a stream with no end marker.
-	for _, tc := range []struct {
-		name    string
-		data    []byte
-		wantMsg string
-	}{
-		{name: "truncated", data: valid[:len(valid)-1]},
-		{name: "no end marker", data: valid[:len(valid)-8], wantMsg: "no end marker"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			broken := *payload
-			broken.ipcBytes = tc.data
-			_, _, direct, err := p.singleChunkFlightMessage(&broken)
-			if err == nil || direct {
-				t.Fatalf("direct=%v error=%v, want framing error", direct, err)
-			}
-			if tc.wantMsg != "" && !strings.Contains(err.Error(), tc.wantMsg) {
-				t.Fatalf("error = %v, want it to contain %q", err, tc.wantMsg)
+			_, _, direct := p.singleChunkFlightMessage(payload)
+			if direct {
+				t.Fatalf("direct=%v, want fallback for view schema", direct)
 			}
 		})
 	}

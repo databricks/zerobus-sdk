@@ -571,6 +571,58 @@ func TestFlightCoreBufferLimitReachesEncoderAndAdmission(t *testing.T) {
 	}
 }
 
+func TestFlightCoreCustomMetadataWithinPayloadLimit(t *testing.T) {
+	for _, ingestIPC := range []bool{false, true} {
+		name := "record batch"
+		if ingestIPC {
+			name = "IPC"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := coreConfig()
+			cfg.MaxPayloadBytes = 1 << 20
+			ctx, s, fake := coreFlightSetup(t, cfg, false)
+			c := coreConnection(t, ctx, fake)
+			base := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{42})
+			defer base.Release()
+			metadata := arrow.NewMetadata([]string{"large"}, []string{strings.Repeat("x", 3<<19)})
+			batch := array.NewRecordBatchWithMetadata(base.Schema(), base.Columns(), 1, metadata)
+			defer batch.Release()
+			if ingestIPC {
+				data, err := s.protocol.serialize(batch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.IngestIPC(ctx, data); err != nil {
+					t.Fatalf("IngestIPC: %v", err)
+				}
+			} else if _, err := s.IngestRecordBatch(ctx, batch); err != nil {
+				t.Fatalf("IngestRecordBatch: %v", err)
+			}
+			event := coreEvent(t, ctx, c)
+			if event.err != nil {
+				t.Fatal(event.err)
+			}
+			if size := proto.Size(event.frame); size > cfg.MaxPayloadBytes {
+				t.Fatalf("frame size = %d, limit = %d", size, cfg.MaxPayloadBytes)
+			}
+			header, err := ipcRootTable(event.frame.DataHeader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, has, err := ipcTableField(header, messageCustomMetadataSlot, 4); err != nil || has {
+				t.Fatalf("record batch header has custom metadata = %v, err = %v", has, err)
+			}
+			if got := coreRows(t, c, event.frame); !reflect.DeepEqual(got, []int32{42}) {
+				t.Fatalf("frame rows = %v", got)
+			}
+			coreAck(c, 0, 1)
+			if err := s.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestFlightCoreChunksWithinPayloadLimit(t *testing.T) {
 	cfg := coreConfig()
 	cfg.MaxPayloadBytes = 1 << 20
