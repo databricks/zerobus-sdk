@@ -1060,6 +1060,58 @@ public class MultiplexedStreamTests
         }
     }
 
+    // An interrupt while the lifetime dispose waits for its write lock, behind a blocking call,
+    // must not skip the teardown either.
+    [Test]
+    public void Dispose_InterruptedWaitingForLifetimeLock_StillTearsDownAndRearms()
+    {
+        var closes = 0;
+        var freed = 0;
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ =>
+        {
+            Interlocked.Increment(ref closes);
+            return new CResult { Success = true };
+        };
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freed);
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(FakeHandle);
+        // Stand in for a blocking Flush, which holds the read lock for its native call.
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(StreamLifetime)
+            .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(LifetimeOf(stream))!;
+        lifetimeLock.EnterReadLock();
+        var held = true;
+        try
+        {
+            Exception? disposeError = null;
+            var pendingInterrupt = false;
+            var dispose = new Thread(() =>
+            {
+                try { stream.Dispose(); }
+                catch (Exception e) { disposeError = e; }
+                try { Thread.Sleep(TimeSpan.FromSeconds(30)); } catch (ThreadInterruptedException) { pendingInterrupt = true; }
+            });
+            dispose.Start();
+            Assert.That(SpinWait.SpinUntil(
+                () => dispose.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(120)), Is.True);
+            dispose.Interrupt();
+            lifetimeLock.ExitReadLock();
+            held = false;
+
+            Assert.That(dispose.Join(TimeSpan.FromSeconds(120)), Is.True);
+            Assert.That(disposeError, Is.Null);
+            Assert.That(pendingInterrupt, Is.True, "The interrupt was lost");
+            Assert.That(closes, Is.EqualTo(1));
+            Assert.That(freed, Is.EqualTo(1));
+        }
+        finally
+        {
+            if (held) lifetimeLock.ExitReadLock();
+            ClearMuxHooks();
+        }
+    }
+
     // A listener that disposes the stream while a close error is traced must not block.
     [Test]
     public void Dispose_CloseErrorTraceListenerDisposingStream_DoesNotBlock()

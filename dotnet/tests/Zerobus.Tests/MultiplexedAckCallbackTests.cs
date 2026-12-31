@@ -307,11 +307,13 @@ public class MultiplexedAckCallbackTests
             Assert.That(events, Is.Empty, "the handle must stay alive while flush is pending");
             // The native mux is still open, but the draining dispose admits no new calls.
             Assert.That(SpinWait.SpinUntil(stream.IsClosed, TimeSpan.FromSeconds(30)), Is.True);
+            Assert.Throws<ObjectDisposedException>(() => stream.FlushAsync(CancellationToken.None));
             Assert.That(events, Is.Empty, "the handle must stay alive while flush is pending");
 
             flushCompletion.TrySetResult();
             await flush;
             await dispose;
+            Assert.Throws<ObjectDisposedException>(() => stream.FlushAsync(CancellationToken.None));
             Assert.That(events, Is.EqualTo(new[] { "close", "free" }));
         }
         finally
