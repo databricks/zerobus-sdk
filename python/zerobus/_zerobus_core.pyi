@@ -394,6 +394,12 @@ def _block_on_noop(sdk: sync.ZerobusSdk) -> None:
     call does. Present only in a wheel built with ``--features testing``."""
     ...
 
+def _recreate_with_handoff(handoff: Any, stream: Any, *, pending: bool = False) -> Awaitable[Any]:
+    """TESTING ONLY: runs the native async recreate future with ``stream`` as a fake
+    core result, or one that never ends with ``pending``, and ends ``handoff`` the way
+    a real recreate does. Present only in a wheel built with ``--features testing``."""
+    ...
+
 # =============================================================================
 # SYNC SDK
 # =============================================================================
@@ -1177,7 +1183,9 @@ class aio:
             """
             ...
 
-        async def recreate_stream(self, old_stream: "ZerobusStream") -> "ZerobusStream":
+        async def recreate_stream(
+            self, old_stream: "ZerobusStream", *, handoff: Optional[Any] = None
+        ) -> "ZerobusStream":
             """
             Recreate a closed stream with the same configuration.
 
@@ -1195,15 +1203,17 @@ class aio:
                 except asyncio.TimeoutError:
                     new_stream = await task
 
-            If the task is cancelled, the new stream can be lost after records were
-            queued on it. The old stream can then be used up. As a fallback, ingest
-            records from `await old_stream.get_unacked_records()` into a new stream.
-            This can write records twice because the lost stream may already have sent
-            them. For a JSON stream, decode each returned `bytes` record with
-            `.decode("utf-8")` before ingesting it.
+            Through `zerobus.sdk.aio.ZerobusSdk`, if the task is cancelled, keep
+            `old_stream` and call `recreate_stream(old_stream)` again, then use, flush
+            and close the stream it returns. A recreate that finished keeps its new
+            stream on `old_stream` until that call, which returns it with no second
+            replay. If the cancel stopped the recreate first, the call recreates
+            again, which can write records twice. A call made while the cancelled
+            recreate still runs waits for it to end.
 
             Args:
                 old_stream: The closed stream to recreate
+                handoff: Internal to `zerobus.sdk.aio`; leave it unset.
 
             Returns:
                 A new ZerobusStream

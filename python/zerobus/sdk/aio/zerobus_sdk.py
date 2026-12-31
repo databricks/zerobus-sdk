@@ -42,6 +42,9 @@ Example:
     >>> asyncio.run(main())
 """
 
+import asyncio
+import concurrent.futures
+import threading
 from typing import Any, Iterator, List, Optional, Union
 
 # Import Rust-backed implementations
@@ -62,6 +65,133 @@ _RustAsyncZerobusArrowStream = _core.arrow.AsyncZerobusArrowStream
 _RustPersistentStream = _core.aio.PersistentStream
 
 
+# The core's error text for a recreate that starts while another runs.
+_RECREATE_RUNNING = (
+    "Stream is in invalid state: the stream is already being recreated; use the stream that recreate returns"
+)
+
+
+class _RecreateCall:
+    """One recreate call of a source stream, and the future it awaits now."""
+
+    __slots__ = ("waiter", "resumed")
+
+    def __init__(self):
+        # The future this call awaits, or None between awaits.
+        self.waiter = None
+        # Completes when this call awaits again or lets go of the handoff. A
+        # concurrent.futures.Future, so a call on another event loop or thread can
+        # wait for it.
+        self.resumed = concurrent.futures.Future()
+
+
+class _RecreateHandoff:
+    """Keeps a recreated stream until a recreate call of the same source returns it.
+
+    The native recreate calls ``finish`` when it ends: with the new stream as soon
+    as the core recreate returns, or with no stream when it fails or its future is
+    dropped. A cancel can reach the awaiting task before that, so:
+
+    - While a call awaits the recreate, another call raises, as the core would.
+    - A call after a cancel waits for the native recreate to end. Then it returns
+      the kept stream, or calls the core again if no stream was kept.
+    """
+
+    __slots__ = ("_lock", "_stream", "_owner", "_running")
+
+    def __init__(self):
+        # finish() runs on a core thread, so every field change takes the lock.
+        self._lock = threading.Lock()
+        self._stream = None
+        # The call that awaits the recreate, or None.
+        self._owner = None
+        # Completes when the native recreate ends. A concurrent.futures.Future, not an
+        # asyncio one, so a retry on another event loop or thread can wait for it.
+        self._running = None
+
+    def finish(self, stream=None):
+        """Records the end of the native recreate. Called on a core thread."""
+        with self._lock:
+            if stream is not None:
+                self._stream = stream
+            running, self._running = self._running, None
+        if running is not None:
+            try:
+                running.set_result(None)
+            except concurrent.futures.InvalidStateError:
+                pass
+
+    async def _claim(self, call):
+        """Makes ``call`` the awaiting call, or raises while another call awaits."""
+        while True:
+            with self._lock:
+                owner = self._owner
+                waiter = owner.waiter if owner is not None else None
+                # task.cancel() cancels the future the task awaits at once, but the
+                # task leaves recreate() only when it runs again. A call whose future
+                # is cancelled no longer awaits, so this call takes over at once.
+                if owner is None or (waiter is not None and waiter.cancelled()):
+                    self._owner = call
+                    return
+                if waiter is not None and not waiter.done():
+                    raise _core.NonRetriableException(_RECREATE_RUNNING)
+                resumed = owner.resumed
+            # The owner's future is done, or the owner is between awaits. It may still
+            # be cancelled, return the stream or await again. Wait until it awaits
+            # again or lets go, then look again.
+            await asyncio.shield(asyncio.wrap_future(resumed))
+
+    async def _wait(self, call, awaitable):
+        with self._lock:
+            call.waiter = asyncio.ensure_future(awaitable)
+            awaited, call.resumed = call.resumed, concurrent.futures.Future()
+        # This call awaits now: wake the calls that wait for it, so they raise.
+        awaited.set_result(None)
+        try:
+            return await call.waiter
+        finally:
+            with self._lock:
+                call.waiter = None
+
+    async def recreate(self, start):
+        """Returns the kept stream, or the result of ``start(self)``."""
+        call = _RecreateCall()
+        await self._claim(call)
+        try:
+            while True:
+                with self._lock:
+                    stream, self._stream = self._stream, None
+                    if stream is not None:
+                        return stream
+                    running = self._running
+                    if running is None:
+                        self._running = concurrent.futures.Future()
+                        break
+                # A cancelled recreate still runs: wait for it to end. The shield keeps
+                # a cancel of this call from cancelling the shared future.
+                await self._wait(call, asyncio.shield(asyncio.wrap_future(running)))
+            try:
+                recreate = start(self)
+            except BaseException:
+                # The native recreate did not start, so it never calls finish().
+                self.finish()
+                raise
+            stream = await self._wait(call, recreate)
+            with self._lock:
+                # finish() kept the stream too; this call returns it instead.
+                if self._stream is stream:
+                    self._stream = None
+            return stream
+        finally:
+            with self._lock:
+                # A call that took over after a cancel owns the handoff now.
+                if self._owner is call:
+                    self._owner = None
+            # Wake the waiting calls only after this call lets go, so none of them
+            # sees it still own the handoff while it awaits nothing.
+            call.resumed.set_result(None)
+
+
 class ZerobusStream:
     """
     Python wrapper around Rust ZerobusStream that provides optimized ingest_record.
@@ -77,6 +207,8 @@ class ZerobusStream:
     def __init__(self, rust_stream: _RustZerobusStream, avro_encoder=None):
         self._inner = rust_stream
         self._avro = avro_encoder  # AvroEncoder for an Avro stream, else None
+        # Made with the stream, so concurrent recreates of it share one handoff.
+        self._recreate_handoff = _RecreateHandoff()
 
     def _encode_payload(self, payload):
         """Encode payload to Avro bytes on an Avro stream; else pass through."""
@@ -216,6 +348,8 @@ class ZerobusArrowStream:
 
     def __init__(self, rust_stream: _RustAsyncZerobusArrowStream):
         self._inner = rust_stream
+        # Made with the stream, so concurrent recreates of it share one handoff.
+        self._recreate_handoff = _RecreateHandoff()
 
     async def ingest_batch(self, batch) -> int:
         """
@@ -521,16 +655,20 @@ class ZerobusSdk:
 
         To apply a timeout without cancelling the recreate, keep its task and use
         `asyncio.shield`, as shown in `recreate_stream`. If the task is cancelled,
-        the new stream can be lost after batches were queued on it. The old stream
-        can then be used up. As a fallback, ingest batches from
-        `await old_stream.get_unacked_batches()` into a new stream. This can write
-        batches twice because the lost stream may already have sent them.
+        keep `old_stream` and call `recreate_arrow_stream(old_stream)` again, then
+        use, flush and close the stream it returns. A recreate that finished keeps
+        its new stream on `old_stream` until that call, which returns it with no
+        second replay. If the cancel stopped the recreate first, the call recreates
+        again, which can write batches twice. A call made while the cancelled
+        recreate still runs waits for it to end.
 
         Raises:
             NonRetriableException: The stream was already recreated, or another
                 recreate of it is running.
         """
-        rust_stream = await self._inner.recreate_arrow_stream(old_stream._inner)
+        rust_stream = await old_stream._recreate_handoff.recreate(
+            lambda handoff: self._inner.recreate_arrow_stream(old_stream._inner, handoff=handoff)
+        )
         return ZerobusArrowStream(rust_stream)
 
     async def create_stream(
@@ -690,18 +828,20 @@ class ZerobusSdk:
             except asyncio.TimeoutError:
                 new_stream = await task
 
-        If the task is cancelled, the new stream can be lost after records were
-        queued on it. The old stream can then be used up. As a fallback, ingest
-        records from `await old_stream.get_unacked_records()` into a new stream.
-        This can write records twice because the lost stream may already have sent
-        them. For a JSON stream, decode each returned `bytes` record with
-        `.decode("utf-8")` before ingesting it.
+        If the task is cancelled, keep `old_stream` and call
+        `recreate_stream(old_stream)` again, then use, flush and close the stream it
+        returns. A recreate that finished keeps its new stream on `old_stream` until
+        that call, which returns it with no second replay. If the cancel stopped the
+        recreate first, the call recreates again, which can write records twice. A
+        call made while the cancelled recreate still runs waits for it to end.
 
         Raises:
             NonRetriableException: The stream was already recreated, or another
                 recreate of it is running.
         """
-        rust_stream = await self._inner.recreate_stream(old_stream._inner)
+        rust_stream = await old_stream._recreate_handoff.recreate(
+            lambda handoff: self._inner.recreate_stream(old_stream._inner, handoff=handoff)
+        )
         return ZerobusStream(rust_stream, avro_encoder=old_stream._avro)
 
 

@@ -729,7 +729,8 @@ failure does. An enqueue failure leaves the stream active, so those calls fail; 
 the original error and keep the stream. `recreate_stream()` re-queues records that were
 already accepted; it does not retry a payload that failed to enqueue. After a successful
 recreate, a second `recreate_stream()` of the same stream raises `NonRetriableException`,
-so recreate the stream it returned instead. If opening the new stream or replaying the
+so recreate the stream it returned instead. An async recreate whose task was cancelled is
+the exception, as described below. If opening the new stream or replaying the
 records fails, the old stream can be retried, but the retry can write records twice.
 `recreate_arrow_stream()` follows the same rule for batches.
 
@@ -748,11 +749,11 @@ except asyncio.TimeoutError:
 ```
 
 The same pattern works for `recreate_arrow_stream()`. If the recreate task is cancelled,
-the new stream can be lost after records or batches were queued on it, and the old stream
-can be used up. As a fallback, get its unacknowledged records or Arrow batches and ingest
-them into a new stream. This can write data twice because the lost stream may already have
-sent it. For a JSON stream, decode each `bytes` record returned by
-`get_unacked_records()` with `.decode("utf-8")` before ingesting it.
+keep the old stream and call `recreate_stream()` (or `recreate_arrow_stream()`) on it again,
+then use, flush and close the stream it returns. A recreate that finished keeps its new
+stream on the old stream until that call, which returns it with no second replay. If the
+cancel stopped the recreate first, the call recreates again, which can write records twice.
+A call made while the cancelled recreate still runs waits for it to end.
 
 ```python
 from zerobus.sdk.shared import ZerobusException

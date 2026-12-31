@@ -741,11 +741,12 @@ pub fn recreate_arrow_stream_async<'py>(
     sdk: &Arc<RwLock<RustSdk>>,
     py: Python<'py>,
     old_stream: &AsyncZerobusArrowStream,
+    handoff: Option<Py<PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let sdk = sdk.clone();
     let old = old_stream.inner.clone();
 
-    pyo3_async_runtimes::tokio::future_into_py(py, async move {
+    crate::async_wrapper::recreate_into_py(py, handoff, async move {
         let old_guard = old.read().await;
         let sdk_guard = sdk.read().await;
         let stream = sdk_guard

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use pyo3::prelude::*;
 use pyo3::types::PyString;
+use pyo3::IntoPyObjectExt;
 use pyo3::{PyTraverseError, PyVisit};
 use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::RwLock;
@@ -717,19 +718,31 @@ impl ZerobusSdk {
     }
 
     /// Recreate a closed Arrow stream (async).
+    ///
+    /// `handoff` is internal: see `recreate_stream`.
+    #[pyo3(signature = (old_stream, *, handoff = None))]
     fn recreate_arrow_stream<'py>(
         &self,
         py: Python<'py>,
         old_stream: &AsyncZerobusArrowStream,
+        handoff: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        arrow::recreate_arrow_stream_async(&self.inner, py, old_stream)
+        arrow::recreate_arrow_stream_async(&self.inner, py, old_stream, handoff)
     }
 
     /// Recreate a stream from an old stream (async)
+    ///
+    /// `handoff` is internal to `zerobus.sdk.aio`: an object whose `finish` is
+    /// called when this recreate ends, with the new stream as soon as the core
+    /// recreate returns, or with no stream when it fails or its future is
+    /// dropped. If the awaiting task is cancelled first, the new stream stays in
+    /// `handoff`, and a retry waits for `finish` instead of racing this recreate.
+    #[pyo3(signature = (old_stream, *, handoff = None))]
     fn recreate_stream<'py>(
         &self,
         py: Python<'py>,
         old_stream: &ZerobusStream,
+        handoff: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let sdk = self.inner.clone();
         let old_stream_inner = old_stream.inner.clone();
@@ -738,19 +751,152 @@ impl ZerobusSdk {
         // supplier's weak reference would resolve to None on the new stream.
         let idp_holder = old_stream.idp_holder.as_ref().map(|h| h.clone_ref(py));
 
-        future_into_py(py, async move {
+        recreate_into_py(py, handoff, async move {
             let guard = old_stream_inner.read().await;
             let sdk_guard = sdk.read().await;
             let new_stream = sdk_guard
                 .recreate_stream(&*guard)
                 .await
                 .map_err(map_error)?;
-
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(new_stream)),
                 format,
                 idp_holder,
             })
         })
+    }
+}
+
+/// Runs a native recreate as an asyncio future that ends `handoff` (see
+/// [`RecreateHandoff`]): `finish(stream)` before the new stream reaches the
+/// event loop, or `finish()` when `recreate` fails or the future is dropped.
+pub(crate) fn recreate_into_py<'py, F, T>(
+    py: Python<'py>,
+    handoff: Option<Py<PyAny>>,
+    recreate: F,
+) -> PyResult<Bound<'py, PyAny>>
+where
+    F: Future<Output = PyResult<T>> + Send + 'static,
+    T: for<'a> IntoPyObject<'a> + Send + 'static,
+{
+    // Made outside the future, so dropping a future that never ran still ends
+    // the handoff.
+    let handoff = RecreateHandoff::new(handoff);
+
+    future_into_py(py, async move {
+        let stream = recreate.await?;
+        Python::attach(|py| {
+            let stream = stream.into_py_any(py)?;
+            handoff.finish(py, &stream);
+            Ok(stream)
+        })
+    })
+}
+
+/// TESTING ONLY: runs `handoff` through [`recreate_into_py`] with a fake core
+/// recreate. It returns `stream`, or with `pending` it never ends, so a cancel
+/// drops it. Python tests use it to check when the native recreate calls
+/// `finish`.
+#[cfg(feature = "testing")]
+#[pyfunction]
+#[pyo3(signature = (handoff, stream, *, pending = false))]
+pub(crate) fn _recreate_with_handoff<'py>(
+    py: Python<'py>,
+    handoff: Py<PyAny>,
+    stream: Py<PyAny>,
+    pending: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    recreate_into_py(py, Some(handoff), async move {
+        if pending {
+            std::future::pending::<()>().await;
+        }
+        Ok(stream)
+    })
+}
+
+/// Ends the caller's recreate handoff: `finish(stream)` once the core recreate
+/// returns, or `finish()` when the recreate fails or its future is dropped, for
+/// example after the awaiting task was cancelled. A retry waits for this, so it
+/// never races the recreate it follows.
+pub(crate) struct RecreateHandoff(Option<Py<PyAny>>);
+
+impl RecreateHandoff {
+    pub(crate) fn new(handoff: Option<Py<PyAny>>) -> Self {
+        Self(handoff)
+    }
+
+    /// Gives the new stream to the handoff before the result reaches the event
+    /// loop, so a cancel at that point does not drop the stream.
+    pub(crate) fn finish(mut self, py: Python<'_>, stream: &Py<PyAny>) {
+        if let Some(handoff) = self.0.take() {
+            // A failed `finish` must not lose the stream: the caller still gets it.
+            let _ = handoff.call_method1(py, "finish", (stream.clone_ref(py),));
+        }
+    }
+}
+
+impl Drop for RecreateHandoff {
+    fn drop(&mut self) {
+        if let Some(handoff) = self.0.take() {
+            Python::attach(|py| {
+                // Nothing to report to: the recreate failed or was dropped.
+                let _ = handoff.call_method0(py, "finish");
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pyo3::ffi::c_str;
+    use pyo3::types::PyDict;
+
+    use super::*;
+
+    #[test]
+    fn recreate_handoff_finishes_once_with_the_stream_or_on_drop() {
+        Python::initialize();
+        Python::attach(|py| {
+            let locals = PyDict::new(py);
+            py.run(
+                c_str!(
+                    r#"
+class Handoff:
+    def __init__(self):
+        self.calls = []
+    def finish(self, *args):
+        self.calls.append(args)
+finished = Handoff()
+dropped = Handoff()
+stream = object()
+"#
+                ),
+                Some(&locals),
+                Some(&locals),
+            )
+            .unwrap();
+            let get = |name: &str| locals.get_item(name).unwrap().unwrap().unbind();
+            let stream = get("stream");
+
+            RecreateHandoff::new(Some(get("finished"))).finish(py, &stream);
+            drop(RecreateHandoff::new(Some(get("dropped"))));
+            // Without a handoff, neither path calls anything.
+            RecreateHandoff::new(None).finish(py, &stream);
+            drop(RecreateHandoff::new(None));
+
+            let calls: (usize, bool, Vec<usize>) = py
+                .eval(
+                    c_str!(
+                        "(len(finished.calls), finished.calls[0] == (stream,), [len(c) for c in dropped.calls])"
+                    ),
+                    Some(&locals),
+                    Some(&locals),
+                )
+                .unwrap()
+                .extract()
+                .unwrap();
+            // finish(stream) once after the core recreate; finish() once on drop.
+            assert_eq!(calls, (1, true, vec![0]));
+        });
     }
 }
