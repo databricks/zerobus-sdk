@@ -38,8 +38,9 @@ namespace Databricks.Zerobus;
 /// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
 /// The remarks of <see cref="IMultiplexedAckCallback"/> list each rejected call, including
 /// <c>DisposeAsync</c>. A rejected Dispose or DisposeAsync leaves the stream open.
-/// The ordinary <see cref="IAckCallback"/> methods reject the same calls. The SDK does not check them from a federated token supplier, but they
-/// must not be made there. Call Close or Flush outside callbacks.
+/// The ordinary <see cref="IAckCallback"/> methods reject the same calls. The SDK does
+/// not check them from a federated token supplier, but they must not be made there.
+/// Call Close or Flush outside callbacks.
 /// </para>
 /// <para>
 /// Blocking: while <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/> runs, it

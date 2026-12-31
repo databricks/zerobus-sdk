@@ -296,8 +296,7 @@ public class StreamLifetimeTests
         var lifetime = new StreamLifetime(new object(), FakeHandle, _ => true,
             _ => throw error, _ => Task.FromException(error), _ => { }, closeAlreadyClosed: true);
         Task? first = null;
-        // Pause the first observer until the second joins. The second then waits for the
-        // first to claim the error before it tries to read the same error.
+        // Pause the first observer until the second joins; the second reads after the claim.
         StreamLifetime.BeforeCloseErrorClaimForTest = () =>
         {
             if (beforeClaim.TrySetResult())
@@ -344,6 +343,22 @@ public class StreamLifetimeTests
         Assert.ThrowsAsync<ZerobusException>(() => close.WaitAsync(TimeSpan.FromSeconds(5)));
         await lifetime.DisposeAsync();
         Assert.That(frees, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task MuxCloseAsync_CallbackObserverFaultsAfterOutsideClaim()
+    {
+        var native = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var error = new ZerobusException("close failed", isRetryable: false);
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => native.Task.IsCompleted,
+            _ => { }, _ => Task.CompletedTask, _ => { }, closeAlreadyClosed: true, reportEachJoinedClose: false);
+        var outside = lifetime.MuxCloseAsync(admit => { admit(); return native.Task; }, CancellationToken.None);
+        native.SetException(error);
+        Assert.That(Assert.ThrowsAsync<ZerobusException>(() => outside.WaitAsync(TimeSpan.FromSeconds(5))), Is.SameAs(error));
+        Task fromCallback;
+        using (MultiplexedCallbackScope.Enter()) fromCallback = lifetime.CloseObserverForTest()();
+        Assert.That(Assert.ThrowsAsync<ZerobusException>(() => fromCallback.WaitAsync(TimeSpan.FromSeconds(5))), Is.SameAs(error));
+        await lifetime.DisposeAsync();
     }
 
     [TestCase(false)]
@@ -415,8 +430,7 @@ public class StreamLifetimeTests
         Assert.That(frees, Is.EqualTo(1));
     }
 
-    // Once Dispose owns the dispose, an interrupt while it waits (for a running close, or for
-    // an in-flight async call) must not skip the free. The interrupt is re-armed after it.
+    // An interrupt while Dispose waits (for a close or an async call) must not skip the free; it is re-armed.
     [Test]
     public void Dispose_InterruptedWhileWaiting_FreesAndRearms([Values] bool waitForClose)
     {
@@ -462,8 +476,7 @@ public class StreamLifetimeTests
         finally { release.TrySetResult(); }
     }
 
-    // An interrupted sync Close that joined a running close must not claim its failure: the
-    // starter's wait was canceled, so only a later close can still report it.
+    // An interrupted sync joiner (starter canceled) leaves the failure for a later close.
     [Test]
     public void Close_InterruptedJoiner_LeavesFailureForLaterClose([Values] bool reportEach)
     {

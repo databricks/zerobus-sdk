@@ -368,8 +368,7 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         AssertDisposeTracesCloseError(stream);
     }
 
-    // A close failure is reported once across Close and CloseAsync: once a caller
-    // has received it, a later close call succeeds without a new native close.
+    // One caller gets a close failure; a later close succeeds without a new native close.
     [TestCase("closeThenCloseAsync")]
     [TestCase("closeAsyncThenCloseAsync")]
     [TestCase("closeAsyncThenClose")]

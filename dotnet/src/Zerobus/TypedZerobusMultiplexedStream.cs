@@ -150,10 +150,9 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
     /// caller, and a later close tries again. A canceled wait, an interrupted Close, or a
     /// CloseAsync started in an SDK callback (its own task still faults) does not take the
     /// failure, so a later close reports it.
-    /// CloseAsync waits for calls in progress
-    /// and accepted async ingests. It takes no managed lock; calls started afterward can still
-    /// be accepted until the native close starts. You may start CloseAsync in an SDK callback,
-    /// but do not await it there. A callback can run
+    /// CloseAsync waits for calls in progress and accepted async ingests. It takes no managed
+    /// lock; calls started afterward can still be accepted until the native close starts. You
+    /// may start CloseAsync in an SDK callback, but do not await it there. A callback can run
     /// after close returns; see <see cref="IMultiplexedAckCallback"/>.
     /// </remarks>
     /// <param name="cancellationToken">Cancels the wait, not the native close. The stream may still be closed afterward.</param>

@@ -379,8 +379,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A DisposeAsync whose native close reports BlockingInAckCallback is undone too:
-    // the stream admits async calls again, and a later DisposeAsync frees once.
+    // A DisposeAsync rejected with BlockingInAckCallback reopens; a later one frees once.
     [Test]
     public async Task DisposeAsync_RejectedWithBlockingInAckCallback_ReopensTheStream()
     {
@@ -416,9 +415,8 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A close failure is reported once across Close and CloseAsync: once a caller has
-    // received it, later close calls succeed without a second native close, and Dispose
-    // does not log it again.
+    // One caller gets a close failure; later closes succeed without a second native close,
+    // and Dispose does not log it again.
     [TestCase("sync")]
     [TestCase("async")]
     public async Task CloseFailure_IsReportedOnceAcrossCloseAndCloseAsync(string first)
@@ -476,8 +474,7 @@ public class MultiplexedStreamTests
         }
         finally
         {
-            // Dispose while the hooks still stand, so a failed assertion cannot
-            // leave the fake handle to the finalizer. A second Dispose is a no-op.
+            // Dispose while the hooks stand, so a failed assertion leaves no fake handle.
             stream.Dispose();
             NativeInterop.MultiplexedCloseForTest = null;
             NativeInterop.MultiplexedCloseAsyncForTest = null;
@@ -546,9 +543,8 @@ public class MultiplexedStreamTests
         finally { release.TrySetResult(); stream.Dispose(); ClearMuxHooks(); }
     }
 
-    // A CloseAsync started from a mux ack callback, or from a federated token supplier (native
-    // callback scope only), does not claim the close failure, so the later main-path close
-    // still reports it, once.
+    // A CloseAsync from a mux ack callback or a federated token supplier (native callback
+    // scope only) does not claim the close failure, so a later close reports it, once.
     [Test]
     public async Task CloseAsyncFromSdkCallback_LeavesFailureForLaterClose([Values] bool tokenSupplier)
     {
@@ -812,8 +808,7 @@ public class MultiplexedStreamTests
             Assert.That(frees, Is.Zero);
             Assert.That(probes, Is.EqualTo(1));
             release.TrySetResult();
-            // Dispose began before the retry was admitted: both callers get the rejection,
-            // and Dispose runs the native close itself.
+            // Dispose began before the retry's admission: both get the rejection; Dispose closes.
             Assert.CatchAsync<ObjectDisposedException>(async () => await retry.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.CatchAsync<ObjectDisposedException>(async () => await join.WaitAsync(TimeSpan.FromSeconds(5)));
             await dispose.WaitAsync(TimeSpan.FromSeconds(5));
@@ -921,8 +916,7 @@ public class MultiplexedStreamTests
         finally { native.TrySetResult(); ZerobusMultiplexedStream.DisposeJoinedForTest = null; stream.Dispose(); ClearMuxHooks(); }
     }
 
-    // A listener that disposes the stream with DisposeAsync while the close error is traced
-    // must not block: DisposeAsync ends the dispose before it traces.
+    // A trace listener that calls DisposeAsync must not block: the dispose ends before the trace.
     [Test]
     public async Task DisposeAsync_CloseErrorTraceListenerDisposingStream_DoesNotBlock()
     {
@@ -1065,8 +1059,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // An interrupt while the lifetime dispose waits for its write lock, behind a blocking call,
-    // must not skip the teardown either.
+    // An interrupt while the dispose waits for its write lock must not skip the teardown.
     [Test]
     public void Dispose_InterruptedWaitingForLifetimeLock_StillTearsDownAndRearms()
     {
@@ -1117,8 +1110,7 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A rejected dispose reopens the stream under the async gate. A pending interrupt must not
-    // skip the reopen while an async operation holds that gate, or a later dispose waits forever.
+    // A pending interrupt must not skip a rejected dispose's reopen while an async call holds the gate.
     [Test]
     public void Dispose_RejectedWithPendingInterruptAndContendedGate_ReopensAndRearms()
     {

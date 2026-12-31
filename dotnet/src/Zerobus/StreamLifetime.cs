@@ -210,9 +210,9 @@ internal sealed class StreamLifetime
             if (attempt.Done.IsFaulted) BeforeCloseErrorClaimForTest?.Invoke();
 #endif
             var error = ClaimCloseError(attempt, claim);
-            // A failure before admission (the native close never ran) goes to every caller
-            // and stays unclaimed, so Dispose still closes the stream.
-            if ((reportEach || !attempt.Admitted) && attempt.Done.IsFaulted)
+            // A failure before admission goes to every caller and stays unclaimed, so Dispose
+            // still closes the stream. A close from a callback always sees the failure.
+            if ((!claim || reportEach || !attempt.Admitted) && attempt.Done.IsFaulted)
                 error = attempt.Done.Exception!.InnerException;
             if (error is not null) ExceptionDispatchInfo.Capture(error).Throw();
         }
