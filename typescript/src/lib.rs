@@ -2936,9 +2936,9 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `stream` - The terminally failed Arrow stream to recreate. A stream that failed for
-    ///   good can be recreated even though `isClosed` is `true`. Once `close()` was called
-    ///   on it, the recreate rejects with "Arrow stream has been closed", also while
-    ///   `close()` still runs.
+    ///   good can be recreated even though `isClosed` is `true`. A recreate called after
+    ///   `close()` rejects with "Arrow stream has been closed", also while `close()`
+    ///   still runs.
     ///
     /// # Returns
     ///

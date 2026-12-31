@@ -1176,13 +1176,16 @@ describe('Arrow stream isClosed', () => {
             const offset = await stream.ingestBatch(batch());
 
             const closing = stream.close();
-            // An early assertion failure must not leave this rejection unhandled.
+            // Started before any await, so close()'s future cannot hold the mutex yet.
+            const recreating = sdk.recreateArrowStream(stream);
+            // An early assertion failure must not leave these rejections unhandled.
             closing.catch(() => {});
+            recreating.catch(() => {});
             assert.strictEqual(stream.isClosed, true);
             await assert.rejects(stream.ingestBatch(batch()), /Arrow stream has been closed/);
             await assert.rejects(stream.flush(), /Arrow stream has been closed/);
             await assert.rejects(stream.waitForOffset(offset), /Arrow stream has been closed/);
-            await assert.rejects(sdk.recreateArrowStream(stream), /Arrow stream has been closed/);
+            await assert.rejects(recreating, /Arrow stream has been closed/);
             assert.strictEqual(stream.isClosed, true);
             // The endpoint holds the batch's ack, so close() must not have returned.
             const pending = Symbol('pending');
