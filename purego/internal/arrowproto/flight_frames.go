@@ -1,9 +1,9 @@
 package arrowproto
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -59,6 +59,10 @@ func (p *Protocol) EncodeFlightData(
 }
 
 func (p *Protocol) writeFlightPayload(payload *Payload, emitter *flightFrameEmitter) error {
+	if header, body, ok := p.singleChunkFlightMessage(payload); ok {
+		return emitter.sendCanonicalRecordBatch(header, body)
+	}
+
 	options, err := p.flightWriterOptions()
 	if err != nil {
 		return err
@@ -74,13 +78,39 @@ func (p *Protocol) writeFlightPayload(payload *Payload, emitter *flightFrameEmit
 	return nil
 }
 
+func (p *Protocol) singleChunkFlightMessage(
+	payload *Payload,
+) (header, body []byte, direct bool) {
+	if payload == nil || len(payload.chunkRows) != 1 || payload.chunkRows[0] <= 0 ||
+		uint64(payload.chunkRows[0]) != payload.rows || payload.recordHeaderStart == 0 ||
+		p.hasViewColumns {
+		return nil, nil, false
+	}
+	return payload.ipcBytes[payload.recordHeaderStart:payload.recordBodyStart],
+		payload.ipcBytes[payload.recordBodyStart:payload.recordBodyEnd], true
+}
+
+// schemaHasViewColumns reports whether any field is a string or binary view.
+func schemaHasViewColumns(schema *arrow.Schema) bool {
+	for _, field := range schema.Fields() {
+		switch field.Type.ID() {
+		case arrow.STRING_VIEW, arrow.BINARY_VIEW:
+			return true
+		}
+	}
+	return false
+}
+
 // flightFrameEmitter stamps record-batch offsets and sends each frame to its sink.
+// A sink copies any frame it keeps past the call: the next frame rewrites offsetMetadata.
 type flightFrameEmitter struct {
-	frames     []*flight.FlightData
-	sink       func(*flight.FlightData) error
-	nextOffset int64
-	exhausted  bool
-	wantSchema bool
+	frames         []*flight.FlightData
+	sink           func(*flight.FlightData) error
+	nextOffset     int64
+	exhausted      bool
+	wantSchema     bool
+	directFrame    flight.FlightData
+	offsetMetadata [33]byte
 }
 
 func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
@@ -105,20 +135,34 @@ func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
 		return fmt.Errorf("arrow protocol: Flight encoder omitted its schema frame")
 	}
 
-	switch messageType {
-	case ipc.MessageRecordBatch:
-		if e.exhausted {
-			return fmt.Errorf("arrow protocol: Flight frame offset space exhausted")
-		}
-	default:
+	if messageType != ipc.MessageRecordBatch {
 		return fmt.Errorf("arrow protocol: unsupported Flight IPC message type %d", messageType)
 	}
+	return e.deliver(frame)
+}
 
-	metadata, err := json.Marshal(FlightBatchMetadata{OffsetID: e.nextOffset})
-	if err != nil {
-		return fmt.Errorf("arrow protocol: marshal Flight frame metadata: %w", err)
+func (e *flightFrameEmitter) sendCanonicalRecordBatch(header, body []byte) error {
+	if !e.wantSchema {
+		return fmt.Errorf("arrow protocol: Flight encoder emitted a duplicate schema frame")
 	}
-	frame.AppMetadata = metadata
+	e.wantSchema = false
+	frame := &e.directFrame
+	frame.DataHeader = header
+	frame.DataBody = body
+	return e.deliver(frame)
+}
+
+func appendOffsetMetadata(dst []byte, offset int64) []byte {
+	dst = append(dst, `{"offset_id":`...)
+	dst = strconv.AppendInt(dst, offset, 10)
+	return append(dst, '}')
+}
+
+func (e *flightFrameEmitter) deliver(frame *flight.FlightData) error {
+	if e.exhausted {
+		return fmt.Errorf("arrow protocol: Flight frame offset space exhausted")
+	}
+	frame.AppMetadata = appendOffsetMetadata(e.offsetMetadata[:0], e.nextOffset)
 	if err := e.sink(frame); err != nil {
 		return err
 	}
@@ -233,11 +277,7 @@ func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, e
 		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
 	}
 	if len(data) <= p.flightTarget-1024 {
-		views := false
-		for _, field := range p.schema.Fields() {
-			views = views || field.Type.ID() == arrow.STRING_VIEW || field.Type.ID() == arrow.BINARY_VIEW
-		}
-		if !views {
+		if !p.hasViewColumns {
 			// IPC includes the schema and framing; allow extra Flight protobuf metadata.
 			return []int64{rows}, len(data) + 128, nil
 		}

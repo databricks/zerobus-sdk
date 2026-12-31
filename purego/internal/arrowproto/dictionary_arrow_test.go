@@ -173,7 +173,7 @@ func TestDictionaryIPCNonNativeEndian(t *testing.T) {
 	flipBuffer(record, body, 1)
 
 	p := newDictionaryProtocol(t, schema, mem)
-	expansion, err := preflightIPCExpansion(input, p.inputSchema)
+	expansion, err := preflightIPCExpansion(input, p.inputSchema, p.maxBodyBytes)
 	requireNoError(t, err)
 	if expansion.dictionaryPerRow >= 1000 {
 		t.Fatalf("non-native dictionary bound = %d, want below 1000", expansion.dictionaryPerRow)
@@ -305,6 +305,25 @@ func TestDictionaryHydrationWithNullDictionaryValues(t *testing.T) {
 	if got.Value(0) != "valid" || !got.IsNull(1) || !got.IsNull(2) {
 		t.Fatalf("hydrated values = %v", got)
 	}
+}
+
+// A valid index that selects a null dictionary value is a null in a
+// non-nullable field once hydrated.
+func TestDictionaryNullValueRejectedForNonNullableField(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	values.Append("valid")
+	values.AppendNull()
+	indices := array.NewInt8Builder(mem)
+	indices.AppendValues([]int8{0, 1}, nil)
+	schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int8, buildTestArray(values), buildTestArray(indices), false)
+	defer batch.Release()
+	input := serializeRecords(t, schema, batch)
+	_, err := p.EncodeRecordBatch(batch)
+	assertInvalidIPC(t, err, `arrow protocol: column 0 ("value") is non-nullable but has 1 nulls`)
+	_, err = p.EncodeIPC(input)
+	assertInvalidIPC(t, err, `arrow protocol: column 0 ("value") is non-nullable but has 1 nulls`)
 }
 
 func TestDictionaryIndexWidths(t *testing.T) {
@@ -503,9 +522,9 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 					"large string": arrow.BinaryTypes.LargeString, "large binary": arrow.BinaryTypes.LargeBinary,
 				}
 				b := array.NewBinaryBuilder(mem, types[name])
-				b.Append([]byte(strings.Repeat("x", 120)))
-				b.AppendNull()
 				b.Append([]byte("short"))
+				b.AppendNull()
+				b.Append([]byte(strings.Repeat("x", 120)))
 				values = buildTestArray(b)
 			}
 			if strings.HasPrefix(name, "extension ") {
@@ -538,16 +557,24 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 			if bound < actual {
 				t.Fatalf("bound %d, hydrated buffers %d", bound, actual)
 			}
-			input := serializeRecords(t, schema, batch)
-			expansion, err := preflightIPCExpansion(input, p.inputSchema)
-			requireNoError(t, err)
-			bound = saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
-			bound = saturatingSum(bound, saturatingProduct(bitmapBytes(expansion.rows), expansion.dictionaryBitmaps))
-			bound = saturatingSum(bound, expansion.dictionaryOverhead)
-			if bound < actual {
-				t.Fatalf("IPC dictionary bound %d, hydrated buffers %d", bound, actual)
+			codecs := []struct {
+				name string
+				opts []ipc.Option
+			}{{"none", nil}, {"lz4", []ipc.Option{ipc.WithLZ4()}}, {"zstd", []ipc.Option{ipc.WithZstd()}}}
+			for _, codec := range codecs {
+				t.Run(codec.name, func(t *testing.T) {
+					input := serializeRecordsWithOptions(t, schema, codec.opts, batch)
+					expansion, err := preflightIPCExpansion(input, p.inputSchema, p.maxBodyBytes)
+					requireNoError(t, err)
+					bound := saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
+					bound = saturatingSum(bound, saturatingProduct(bitmapBytes(expansion.rows), expansion.dictionaryBitmaps))
+					bound = saturatingSum(bound, expansion.dictionaryOverhead)
+					if bound < actual {
+						t.Fatalf("IPC dictionary bound %d, hydrated buffers %d", bound, actual)
+					}
+					estimateAndEncodeDictionary(t, p, batch, input)
+				})
 			}
-			estimateAndEncodeDictionary(t, p, batch, input)
 		})
 	}
 }
@@ -691,7 +718,7 @@ func TestDictionaryTypedExpansionUsesSelectedNestedEntries(t *testing.T) {
 
 func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
 	const rows, distinct = 1_000_000, 100
-	for _, name := range []string{"int64", "string"} {
+	for _, name := range []string{"int64", "string", "large string"} {
 		t.Run(name, func(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 			defer mem.AssertSize(t, 0)
@@ -703,9 +730,13 @@ func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
 				}
 				values = buildTestArray(b)
 			} else {
-				b := array.NewStringBuilder(mem)
+				typ := arrow.BinaryTypes.String
+				if name == "large string" {
+					typ = arrow.BinaryTypes.LargeString
+				}
+				b := array.NewBinaryBuilder(mem, typ)
 				for i := range distinct {
-					b.Append(fmt.Sprintf("%08d", i))
+					b.Append([]byte(fmt.Sprintf("%08d", i)))
 				}
 				values = buildTestArray(b)
 			}
@@ -717,19 +748,19 @@ func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
 			schema, batch, p := newDictionaryRecord(t, mem, arrow.PrimitiveTypes.Int32, values, indexArray, false)
 			defer batch.Release()
 			typed, _ := estimateAndEncodeDictionary(t, p, batch, nil)
-			for _, compressed := range []bool{false, true} {
+			for _, codec := range []string{"none", "lz4", "zstd"} {
 				var options []ipc.Option
-				if compressed {
+				switch codec {
+				case "lz4":
 					options = append(options, ipc.WithLZ4())
+				case "zstd":
+					options = append(options, ipc.WithZstd())
 				}
 				input := serializeRecordsWithOptions(t, schema, options, batch)
 				estimate, payload := estimateAndEncodeDictionary(t, p, batch, input)
-				t.Logf("%s lz4=%v: typed %d, IPC %d, retained %d", name, compressed, typed, estimate, payload.RetainedSize())
-				if !(name == "string" && compressed) && estimate >= 2*typed {
-					t.Fatalf("IPC estimate %d >= twice typed %d", estimate, typed)
-				}
-				if name == "string" && compressed && estimate < 2*typed {
-					t.Fatal("compressed binary estimate must use the coarse bound")
+				t.Logf("%s %s: typed %d, IPC %d, retained %d", name, codec, typed, estimate, payload.RetainedSize())
+				if estimate >= 2*typed {
+					t.Fatalf("%s IPC estimate %d >= twice typed %d", codec, estimate, typed)
 				}
 			}
 		})

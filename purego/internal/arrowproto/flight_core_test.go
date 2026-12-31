@@ -3,6 +3,7 @@
 package arrowproto
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,8 +43,9 @@ type coreFlightConnection struct {
 	commands chan coreFlightCommand
 }
 type coreFlightServer struct {
-	connections chan *coreFlightConnection
-	holdEOF     bool
+	connections                   chan *coreFlightConnection
+	holdEOF                       bool
+	failFirstConnectionAfterFrame bool
 }
 
 func (s *coreFlightServer) doPut(rpc flight.FlightService_DoPutServer) error {
@@ -59,6 +61,26 @@ func (s *coreFlightServer) doPut(rpc flight.FlightService_DoPutServer) error {
 	}
 	if err := rpc.Send(&flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)}); err != nil {
 		return err
+	}
+	failFirstFrame := s.failFirstConnectionAfterFrame
+	s.failFirstConnectionAfterFrame = false
+	if failFirstFrame {
+		frame, err := rpc.Recv()
+		if err != nil {
+			return err
+		}
+		c.events <- coreFlightEvent{frame: frame}
+		select {
+		case cmd := <-c.commands:
+			if cmd.ack != "" {
+				if err := rpc.Send(&flight.PutResult{AppMetadata: []byte(cmd.ack)}); err != nil {
+					return err
+				}
+			}
+			return cmd.err
+		case <-rpc.Context().Done():
+			return rpc.Context().Err()
+		}
 	}
 	reads := make(chan coreFlightEvent)
 	go func() {
@@ -118,12 +140,30 @@ func coreFlightSetup(t *testing.T, cfg stream.Config, holdEOF bool, options ...O
 }
 
 func coreFlightSetupSchema(t *testing.T, cfg stream.Config, holdEOF bool, schema *arrow.Schema, options ...Options) (context.Context, *FlightCore, *coreFlightServer) {
+	return coreFlightSetupSchemaWithFailure(t, cfg, holdEOF, schema, false, options...)
+}
+
+func coreFlightSetupFailAfterFirstFrame(t *testing.T, cfg stream.Config) (context.Context, *FlightCore, *coreFlightServer) {
+	return coreFlightSetupSchemaWithFailure(t, cfg, false, idSchema(nil), true)
+}
+
+func coreFlightSetupSchemaWithFailure(
+	t *testing.T,
+	cfg stream.Config,
+	holdEOF bool,
+	schema *arrow.Schema,
+	failFirstConnectionAfterFrame bool,
+	options ...Options,
+) (context.Context, *FlightCore, *coreFlightServer) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
-	fake := &coreFlightServer{connections: make(chan *coreFlightConnection, 8), holdEOF: holdEOF}
+	fake := &coreFlightServer{
+		connections: make(chan *coreFlightConnection, 8), holdEOF: holdEOF,
+		failFirstConnectionAfterFrame: failFirstConnectionAfterFrame,
+	}
 	flight.RegisterFlightServiceServer(server, &wireFlightServer{control: fake})
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(listener) }()
@@ -207,6 +247,69 @@ func coreConfig() stream.Config {
 	cfg.RecoveryBackoff = time.Millisecond
 	cfg.DrainTimeout = 3 * time.Second
 	return cfg
+}
+
+func TestFlightCoreOneChunkSendsCanonicalMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		compression Compression
+	}{
+		{name: "none", compression: CompressionNone},
+		{name: "lz4", compression: CompressionLZ4},
+		{name: "zstd", compression: CompressionZstd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, fake := coreFlightSetup(t, coreConfig(), false, Options{Compression: tc.compression})
+			c := coreConnection(t, ctx, fake)
+			rows := []int32{3, 5, 8, 13}
+			batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), rows)
+			defer batch.Release()
+
+			payload, err := s.protocol.EncodeRecordBatch(batch)
+			if err != nil || len(payload.chunkRows) != 1 {
+				t.Fatalf("EncodeRecordBatch chunks=%v, error=%v", payload.chunkRows, err)
+			}
+			canonical := &flightDataCollector{}
+			options, err := s.protocol.flightWriterOptions()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := flight.NewRecordWriter(canonical, options...)
+			if err := writer.Write(batch); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if len(canonical.frames) != 2 {
+				t.Fatalf("canonical frames = %d, want schema and one batch", len(canonical.frames))
+			}
+
+			if _, err := s.IngestRecordBatch(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			event := coreEvent(t, ctx, c)
+			if event.err != nil {
+				t.Fatal(event.err)
+			}
+			want := canonical.frames[1]
+			if !bytes.Equal(event.frame.DataHeader, want.DataHeader) ||
+				!bytes.Equal(event.frame.DataBody, want.DataBody) {
+				t.Fatal("sent frame differs from canonical Flight IPC message")
+			}
+			if got := coreRows(t, c, event.frame); !reflect.DeepEqual(got, rows) {
+				t.Fatalf("server decoded rows = %v, want %v", got, rows)
+			}
+			metadata, err := ParseFlightBatchMetadata(event.frame.AppMetadata)
+			if err != nil || metadata.OffsetID != 0 {
+				t.Fatalf("frame metadata = %+v, error = %v", metadata, err)
+			}
+			coreAck(c, 0, len(rows))
+			if err := s.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestFlightCoreCumulativeAckFlushAndCloseDrain(t *testing.T) {
@@ -356,6 +459,80 @@ func TestFlightCoreFailureRecoveryAndTerminalStatus(t *testing.T) {
 	}
 }
 
+func TestFlightCoreReplaysUnackedRowsAfterMidPayloadFailure(t *testing.T) {
+	cfg := coreConfig()
+	cfg.MaxPayloadBytes = 1 << 20
+	ctx, s, fake := coreFlightSetupFailAfterFirstFrame(t, cfg)
+	first := coreConnection(t, ctx, fake)
+
+	const rowCount = 400_000
+	rows := make([]int32, rowCount)
+	for i := range rows {
+		rows[i] = int32(i)
+	}
+	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), rows)
+	defer batch.Release()
+	payload, err := s.protocol.EncodeRecordBatch(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.chunkRows) < 2 {
+		t.Fatalf("planned chunks = %d, want multiple frames", len(payload.chunkRows))
+	}
+	if _, err := s.IngestRecordBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+
+	initial := coreEvent(t, ctx, first)
+	if initial.err != nil {
+		t.Fatal(initial.err)
+	}
+	firstRows := coreRows(t, first, initial.frame)
+	if len(firstRows) == 0 || len(firstRows) >= len(rows) ||
+		!reflect.DeepEqual(firstRows, rows[:len(firstRows)]) {
+		t.Fatalf("first frame rows = %d, want a non-empty prefix shorter than the batch", len(firstRows))
+	}
+	metadata, err := ParseFlightBatchMetadata(initial.frame.AppMetadata)
+	if err != nil || metadata.OffsetID != 0 {
+		t.Fatalf("first frame metadata = %+v, error = %v", metadata, err)
+	}
+	first.commands <- coreFlightCommand{
+		ack: fmt.Sprintf(`{"ack_up_to_offset":0,"ack_up_to_records":%d}`, len(firstRows)),
+		err: status.Error(codes.Unavailable, "failure after first frame"),
+	}
+
+	second := coreConnection(t, ctx, fake)
+	replayed, replayOffset := 0, int64(0)
+	for replayed < len(rows)-len(firstRows) {
+		event := coreEvent(t, ctx, second)
+		if event.err != nil {
+			t.Fatal(event.err)
+		}
+		metadata, err := ParseFlightBatchMetadata(event.frame.AppMetadata)
+		if err != nil || metadata.OffsetID != replayOffset {
+			t.Fatalf("replay frame metadata = %+v, error = %v, want offset %d", metadata, err, replayOffset)
+		}
+		got := coreRows(t, second, event.frame)
+		if len(got) == 0 || replayed+len(got) > len(rows)-len(firstRows) {
+			t.Fatalf("replayed frame has %d rows at position %d", len(got), replayed)
+		}
+		for index, row := range got {
+			if want := rows[len(firstRows)+replayed+index]; row != want {
+				t.Fatalf("replayed row %d = %d, want %d", len(firstRows)+replayed+index, row, want)
+			}
+		}
+		replayed += len(got)
+		coreAck(second, int(replayOffset), replayed)
+		replayOffset++
+	}
+	if replayed != len(rows)-len(firstRows) {
+		t.Fatalf("replayed rows = %d, want %d", replayed, len(rows)-len(firstRows))
+	}
+	if err := s.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFlightCoreBufferLimitReachesEncoderAndAdmission(t *testing.T) {
 	cfg := coreConfig()
 	cfg.MaxBufferedPayloadBytes = 1024
@@ -391,6 +568,58 @@ func TestFlightCoreBufferLimitReachesEncoderAndAdmission(t *testing.T) {
 	_, err = s.protocol.EncodeIPC(largePayload.IPCBytes())
 	if err == nil || !strings.Contains(err.Error(), "exceeds limit 1024") || stream.IsRetryable(err) {
 		t.Fatalf("encoder = %v, want non-retryable body limit 1024", err)
+	}
+}
+
+func TestFlightCoreCustomMetadataWithinPayloadLimit(t *testing.T) {
+	for _, ingestIPC := range []bool{false, true} {
+		name := "record batch"
+		if ingestIPC {
+			name = "IPC"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := coreConfig()
+			cfg.MaxPayloadBytes = 1 << 20
+			ctx, s, fake := coreFlightSetup(t, cfg, false)
+			c := coreConnection(t, ctx, fake)
+			base := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{42})
+			defer base.Release()
+			metadata := arrow.NewMetadata([]string{"large"}, []string{strings.Repeat("x", 3<<19)})
+			batch := array.NewRecordBatchWithMetadata(base.Schema(), base.Columns(), 1, metadata)
+			defer batch.Release()
+			if ingestIPC {
+				data, err := s.protocol.serialize(batch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.IngestIPC(ctx, data); err != nil {
+					t.Fatalf("IngestIPC: %v", err)
+				}
+			} else if _, err := s.IngestRecordBatch(ctx, batch); err != nil {
+				t.Fatalf("IngestRecordBatch: %v", err)
+			}
+			event := coreEvent(t, ctx, c)
+			if event.err != nil {
+				t.Fatal(event.err)
+			}
+			if size := proto.Size(event.frame); size > cfg.MaxPayloadBytes {
+				t.Fatalf("frame size = %d, limit = %d", size, cfg.MaxPayloadBytes)
+			}
+			header, err := ipcRootTable(event.frame.DataHeader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, has, err := ipcTableField(header, messageCustomMetadataSlot, 4); err != nil || has {
+				t.Fatalf("record batch header has custom metadata = %v, err = %v", has, err)
+			}
+			if got := coreRows(t, c, event.frame); !reflect.DeepEqual(got, []int32{42}) {
+				t.Fatalf("frame rows = %v", got)
+			}
+			coreAck(c, 0, 1)
+			if err := s.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -442,8 +671,9 @@ func TestFlightCoreRejectsUnusablePayloadLimit(t *testing.T) {
 	cfg := coreConfig()
 	cfg.MaxPayloadBytes = 128
 	_, err := NewFlightCore(context.Background(), &transport.Conn{}, stream.StreamParams{}, cfg, idSchema(nil), Options{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "MaxPayloadBytes must be at least 129") {
-		t.Fatalf("NewFlightCore = %v, want minimum limit", err)
+	if err == nil || !errors.Is(err, transport.ErrInvalidParams) ||
+		!strings.Contains(err.Error(), "MaxPayloadBytes must be at least 129") {
+		t.Fatalf("NewFlightCore = %v, want minimum limit error wrapping invalid parameters", err)
 	}
 }
 

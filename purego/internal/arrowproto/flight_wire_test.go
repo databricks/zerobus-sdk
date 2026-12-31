@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -140,5 +141,83 @@ func TestFlightWireSendsBeforeEncodingLaterChunks(t *testing.T) {
 	receipt, err := w.SendWithReceipt(payload)
 	if err == nil || receipt.SubmittedUnits != 2 || len(rpc.frames) != 1 {
 		t.Fatalf("receipt = %+v, frames = %d, error = %v", receipt, len(rpc.frames), err)
+	}
+}
+
+type discardFlightRPC struct{}
+
+func (*discardFlightRPC) ServerID() string                 { return "benchmark" }
+func (*discardFlightRPC) Send(*flight.FlightData) error    { return nil }
+func (*discardFlightRPC) Recv() (*flight.PutResult, error) { return nil, io.EOF }
+func (*discardFlightRPC) CloseSend() error                 { return nil }
+func (*discardFlightRPC) Close()                           {}
+
+// aliasFlightRPC keeps each frame as sent, without cloning it.
+type aliasFlightRPC struct {
+	discardFlightRPC
+	frames []*flight.FlightData
+}
+
+func (r *aliasFlightRPC) Send(frame *flight.FlightData) error {
+	r.frames = append(r.frames, frame)
+	return nil
+}
+
+func TestFlightWireOneChunkBodyAliasesPayload(t *testing.T) {
+	p, payload := wirePayload(t, []int32{1, 2, 3, 4}, 4)
+	rpc := &aliasFlightRPC{}
+	w := &flightWire{rpc: rpc, protocol: p}
+	if _, err := w.SendWithReceipt(payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(rpc.frames) != 1 || len(rpc.frames[0].DataBody) == 0 {
+		t.Fatalf("frames = %d, want one frame with a body", len(rpc.frames))
+	}
+	body := rpc.frames[0].DataBody
+	// A sub-slice of ipcBytes has the same backing array, so its offset is
+	// the difference of the capacities.
+	full := payload.ipcBytes[:cap(payload.ipcBytes)]
+	offset := cap(payload.ipcBytes) - cap(body)
+	if offset < 0 || offset+len(body) > len(full) || &full[offset] != &body[0] {
+		t.Fatal("sent DataBody does not alias payload.ipcBytes")
+	}
+}
+
+func BenchmarkFlightWireOneChunkSend(b *testing.B) {
+	for _, tc := range []struct {
+		name        string
+		compression Compression
+	}{
+		{name: "none", compression: CompressionNone},
+		{name: "lz4", compression: CompressionLZ4},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			schema := idSchema(nil)
+			p, err := New(schema, Options{Compression: tc.compression})
+			if err != nil {
+				b.Fatal(err)
+			}
+			values := make([]int32, 1024)
+			builder := array.NewInt32Builder(memory.DefaultAllocator)
+			builder.AppendValues(values, nil)
+			column := builder.NewArray()
+			builder.Release()
+			batch := array.NewRecordBatch(schema, []arrow.Array{column}, int64(len(values)))
+			column.Release()
+			defer batch.Release()
+			payload, err := p.EncodeRecordBatch(batch)
+			if err != nil || len(payload.chunkRows) != 1 {
+				b.Fatalf("EncodeRecordBatch: chunks=%v, error=%v", payload.chunkRows, err)
+			}
+			w := &flightWire{rpc: &discardFlightRPC{}, protocol: p}
+			b.SetBytes(int64(len(payload.ipcBytes)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, err := w.SendWithReceipt(payload); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
