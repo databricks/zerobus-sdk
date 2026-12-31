@@ -1448,10 +1448,11 @@ func TestNonNullableFieldRejectsNulls(t *testing.T) {
 }
 
 // A Null-type field counts nulls as arrow-rs counts them. A top-level column
-// has none, also under an extension type or as dictionary values. Under a
-// struct, it is null in every slot, so a valid struct slot over a non-nullable
-// Null child is rejected. Each case also checks that the IPC reader's Null
-// arrays get their buffer slot.
+// has none, also under an extension type, as dictionary values, or as list or
+// fixed-size list elements. Under a struct, it is null in every slot, so a
+// valid struct slot over a non-nullable Null child is rejected. Each case also
+// checks that the IPC reader's Null arrays get their buffer slot, and each
+// accepted case decodes both payloads.
 func TestNonNullableNullTypeField(t *testing.T) {
 	nullField := arrow.Field{Name: "n", Type: arrow.Null}
 	structType := arrow.StructOf(nullField)
