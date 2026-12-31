@@ -27,6 +27,14 @@ const admissionSlopBytes = int64(64 * 1024)
 // overhead one custom metadata entry costs beyond its UTF-8 contents.
 const metadataEntryOverheadBytes = int64(32)
 
+// compressedBufferEntryBytes covers one buffer entry's compression framing: an
+// 8-byte size prefix and padding to 8 bytes. Unsized output can reach 2x length.
+const compressedBufferEntryBytes = int64(16)
+
+// uncompressedBufferEntryBytes covers one entry's padding and 16-byte metadata
+// slot, which the decoded body bound leaves out.
+const uncompressedBufferEntryBytes = int64(24)
+
 // Compression selects the compression used when serializing Arrow IPC batches.
 type Compression uint8
 
@@ -130,6 +138,56 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()))
 }
 
+// EncodeIPC accepts an Arrow IPC stream with the exact protocol schema,
+// including metadata, and exactly one non-empty RecordBatch. An end-of-stream
+// marker is optional; no bytes may follow it. The stream can use LZ4_FRAME or
+// ZSTD compression. Invalid inputs are non-retryable. Reserve
+// EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
+// returned payload keeps no reference to data.
+func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
+	expansion, err := preflightIPCExpansion(data)
+	if err != nil {
+		return nil, invalidIPC(err)
+	}
+	batch, err := p.decodeIPC(data)
+	if err != nil {
+		return nil, invalidIPC(err)
+	}
+	defer batch.Release()
+
+	serialized, err := p.serializeIPC(batch, len(data), expansion)
+	if err != nil {
+		return nil, invalidIPC(fmt.Errorf(
+			"arrow protocol: canonicalize IPC RecordBatch: %w",
+			err,
+		))
+	}
+	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()))
+}
+
+// EstimateIPCRetainedSize reserves for the EncodeIPC contract: an Arrow IPC
+// stream with the exact schema and metadata, and one non-empty RecordBatch. An
+// end-of-stream marker is optional; no bytes may follow it. It supports
+// LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same unmodified bytes.
+// Invalid input is non-retryable, and EncodeIPC does not retain a reference to
+// data.
+func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
+	expansion, err := preflightIPCExpansion(data)
+	if err != nil {
+		return 0, err
+	}
+	inputBytes := int64(len(data))
+	if err := addDeclaredBufferBytes(&inputBytes, expansion.extraBytes); err != nil {
+		return 0, invalidIPC(err)
+	}
+	if p.compression != CompressionNone {
+		if err := addDeclaredBufferBytes(&inputBytes, expansion.bufferEntries*compressedBufferEntryBytes); err != nil {
+			return 0, invalidIPC(err)
+		}
+	}
+	return p.admissionEstimate(inputBytes), nil
+}
+
 // EstimateRecordBatchRetainedSize returns a conservative pre-materialization
 // reservation: the batch sized from the rows it covers plus its custom
 // metadata, doubled to cover framing, compression, and buffer growth, plus the
@@ -183,7 +241,7 @@ func (p *Protocol) Slice(payload *Payload, acknowledgedPrefix uint64) (*Payload,
 		)
 	}
 
-	batch, err := p.decodeOne(payload.ipcBytes)
+	batch, err := p.decodeIPC(payload.ipcBytes)
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: decode payload for slicing: %w", err)
 	}
@@ -224,6 +282,27 @@ func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
 	}
 	if batch.NumRows() <= 0 {
 		return fmt.Errorf("arrow protocol: RecordBatch must contain at least one row")
+	}
+	return checkColumnRows(batch)
+}
+
+// checkColumnRows rejects a column whose length differs from the batch row
+// count, or a null in a non-nullable top-level field. NewRecordBatch only
+// rejects a column shorter than the batch.
+func checkColumnRows(batch arrow.RecordBatch) error {
+	for index, column := range batch.Columns() {
+		if int64(column.Len()) != batch.NumRows() {
+			return invalidIPC(fmt.Errorf(
+				"arrow protocol: column %d has %d rows, RecordBatch has %d",
+				index, column.Len(), batch.NumRows(),
+			))
+		}
+		if field := batch.Schema().Field(index); !field.Nullable && column.NullN() > 0 {
+			return invalidIPC(fmt.Errorf(
+				"arrow protocol: column %d (%q) is non-nullable but has %d nulls",
+				index, field.Name, column.NullN(),
+			))
+		}
 	}
 	return nil
 }
@@ -567,19 +646,24 @@ func cloneSchemaThroughIPC(
 	), nil
 }
 
-// decodeOne parses exactly one non-empty RecordBatch carrying the protocol
-// schema, rejecting anything the payload contract does not allow.
-func (p *Protocol) decodeOne(data []byte) (arrow.RecordBatch, error) {
+func (p *Protocol) decodeIPC(data []byte) (result arrow.RecordBatch, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("arrow protocol: IPC: invalid Arrow IPC stream: %v", recovered)
+		}
+		if err != nil && result != nil {
+			result.Release()
+			result = nil
+		}
+	}()
 	if len(data) == 0 {
 		return nil, fmt.Errorf("arrow protocol: IPC input is empty")
 	}
+
 	source := bytes.NewReader(data)
-	reader, err := ipc.NewReader(
-		source,
-		ipc.WithAllocator(p.allocator),
-	)
+	reader, err := ipc.NewReader(source, ipc.WithAllocator(p.allocator))
 	if err != nil {
-		return nil, fmt.Errorf("arrow protocol: invalid IPC stream: %w", err)
+		return nil, fmt.Errorf("arrow protocol: IPC: invalid Arrow IPC stream: %w", err)
 	}
 	defer reader.Release()
 	if !exactSchemaEqual(reader.Schema(), p.schema) {
@@ -587,44 +671,90 @@ func (p *Protocol) decodeOne(data []byte) (arrow.RecordBatch, error) {
 	}
 	if !reader.Next() {
 		if err := reader.Err(); err != nil {
-			return nil, fmt.Errorf("arrow protocol: read IPC RecordBatch: %w", err)
+			return nil, fmt.Errorf("arrow protocol: IPC: record batch read failed: %w", err)
 		}
 		return nil, fmt.Errorf("arrow protocol: IPC stream contains no RecordBatch")
 	}
 	batch := reader.RecordBatch()
+	if batch == nil {
+		return nil, fmt.Errorf("arrow protocol: IPC stream contains an invalid RecordBatch")
+	}
 	batch.Retain()
+	result = batch
 	if batch.NumRows() <= 0 {
-		batch.Release()
-		return nil, fmt.Errorf("arrow protocol: IPC RecordBatch must contain at least one row")
+		return result, fmt.Errorf("arrow protocol: IPC RecordBatch must contain at least one row")
+	}
+	if err := checkColumnRows(batch); err != nil {
+		return result, err
+	}
+	if err := array.ValidateRecordFull(batch); err != nil {
+		return result, fmt.Errorf("arrow protocol: IPC RecordBatch is invalid: %w", err)
 	}
 	if reader.Next() {
-		batch.Release()
-		return nil, fmt.Errorf(
-			"arrow protocol: IPC stream must contain exactly one RecordBatch",
+		return result, fmt.Errorf(
+			"arrow protocol: IPC stream must contain exactly one RecordBatch (found extra batch)",
 		)
 	}
 	if err := reader.Err(); err != nil {
-		batch.Release()
-		return nil, fmt.Errorf("arrow protocol: read trailing IPC data: %w", err)
+		return result, fmt.Errorf("arrow protocol: IPC: trailing message read failed: %w", err)
 	}
 	if source.Len() != 0 {
-		batch.Release()
-		return nil, fmt.Errorf(
+		return result, fmt.Errorf(
 			"arrow protocol: IPC stream contains %d trailing bytes",
 			source.Len(),
 		)
 	}
-	return batch, nil
+	return result, nil
 }
 
 func (p *Protocol) serialize(batch arrow.RecordBatch) ([]byte, error) {
 	var output bytes.Buffer
+	return p.serializeInto(&output, batch)
+}
+
+func (p *Protocol) serializeIPC(
+	batch arrow.RecordBatch,
+	inputBytes int,
+	expansion ipcExpansion,
+) ([]byte, error) {
+	var output bytes.Buffer
+	// Pre-size only uncompressed output. The payload keeps the whole backing
+	// array, so a compressed output that was sized to the decoded bytes would be
+	// charged at its uncompressed size.
+	if p.compression == CompressionNone {
+		// The body is the decoded buffers plus per-entry framing. The wire input
+		// bounds the same bytes, so the larger of the two sizes it.
+		bodyBytes, err := addInt64Saturating(
+			expansion.decodedBodyBytes,
+			expansion.bufferEntries*uncompressedBufferEntryBytes,
+		)
+		if err != nil {
+			return nil, err
+		}
+		capacity := max(int64(inputBytes), bodyBytes)
+		schemaCapacity := p.admissionBaseBytes - admissionSlopBytes
+		capacity, err = addInt64Saturating(capacity, schemaCapacity)
+		if err != nil {
+			return nil, err
+		}
+		if uint64(capacity) > uint64(^uint(0)>>1) {
+			return nil, fmt.Errorf("arrow protocol: IPC output size exceeds platform limit")
+		}
+		output.Grow(int(capacity))
+	}
+	return p.serializeInto(&output, batch)
+}
+
+func (p *Protocol) serializeInto(
+	output *bytes.Buffer,
+	batch arrow.RecordBatch,
+) ([]byte, error) {
 	options, err := p.ipcOptions()
 	if err != nil {
 		return nil, err
 	}
 	options = append(options, ipc.WithSchema(p.schema))
-	writer := ipc.NewWriter(&output, options...)
+	writer := ipc.NewWriter(output, options...)
 	if err := writer.Write(batch); err != nil {
 		_ = writer.Close()
 		return nil, err
