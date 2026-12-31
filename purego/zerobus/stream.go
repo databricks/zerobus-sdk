@@ -137,7 +137,9 @@ func (s *Stream) Close() error {
 // records stay in GetUnackedRecords. Later closes return the same result. One
 // exception: a close that runs during another close returns the ctx error if
 // ctx ends before that close finishes, even when every record is already
-// durable.
+// durable. After SDK.Close, Close does not flush: it returns nil only when
+// every record was acknowledged, else a non-retryable error; GetUnackedRecords
+// returns the other records.
 func (s *Stream) CloseContext(ctx context.Context) error {
 	return s.shutdown(ctx, func() error { return s.core.CloseContext(ctx) })
 }
@@ -150,7 +152,9 @@ func (s *Stream) terminate() error {
 // shutdown runs teardown once. The first caller owns it: it stops the core
 // with stop, then closes the dedicated connection, so a recovery cannot dial a
 // new connection after the close. Every other caller waits for the owner's
-// result or for its own ctx, and never closes the connection itself.
+// result or for its own ctx, and never closes the connection itself. When the
+// owner's result is nil, a later caller asks the stopped core again, so a
+// Close after SDK.Close reports records that are still unacknowledged.
 func (s *Stream) shutdown(ctx context.Context, stop func() error) error {
 	owner := false
 	s.closeOnce.Do(func() { owner = true })
@@ -177,7 +181,10 @@ func (s *Stream) shutdown(ctx context.Context, stop func() error) error {
 			return wrapErr("Close", ctx.Err())
 		}
 	}
-	return s.closeErr
+	if s.closeErr != nil {
+		return s.closeErr
+	}
+	return wrapErr("Close", stop())
 }
 
 // IsClosed reports whether the stream has been closed or has failed terminally.

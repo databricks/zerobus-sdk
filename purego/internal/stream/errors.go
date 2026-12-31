@@ -23,6 +23,13 @@ var errClosedBeforeReady = errors.New("stream: closed before first open complete
 // configured per-message limit.
 var ErrPayloadTooLarge = errors.New("stream: ingest payload too large")
 
+// errAbortedUnacked is returned by a Close that runs after Terminate left
+// records unacknowledged. It wraps errClosed, so it is not retryable.
+func errAbortedUnacked(acked, last int64) error {
+	return fmt.Errorf("%w: stream was aborted with records unacknowledged "+
+		"(acknowledged through offset %d, last offset %d)", errClosed, acked, last)
+}
+
 // ErrStreamStillActive is returned by GetUnacked when called before the stream
 // reaches a terminal/closed state.
 var ErrStreamStillActive = errors.New("stream: cannot get unacked records from an active stream")
