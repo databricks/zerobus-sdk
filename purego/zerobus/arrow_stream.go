@@ -253,9 +253,11 @@ func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()
 // batch was acknowledged, even if the stream failed later; else the stream's
 // own failure, with its own classification; else a non-retryable error that
 // the batches were not flushed, which also wraps the ctx error when ctx ended
-// the flush wait. GetUnackedBatches returns batches not acknowledged. Replay
-// can duplicate a batch whose ack was lost. A CloseContext during another close
-// returns the ctx error if ctx ends before that close finishes.
+// the flush wait. Only a stream failure recorded before teardown counts: a
+// server status that ends the stream during the close drain is not reported.
+// GetUnackedBatches returns batches not acknowledged. Replay can duplicate a
+// batch whose ack was lost. A CloseContext during another close returns the
+// ctx error if ctx ends before that close finishes.
 func (s *ArrowStream) CloseContext(ctx context.Context) error {
 	return s.shutdown(ctx, "Close", func() error { return s.core.CloseContext(ctx) })
 }
