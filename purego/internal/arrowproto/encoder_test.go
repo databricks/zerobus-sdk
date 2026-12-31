@@ -1905,15 +1905,18 @@ func TestListOffsetsShorterThanDeclaredLength(t *testing.T) {
 	rows := math.MaxInt/4 + 1
 	data := array.NewData(short.DataType(), rows, short.Buffers(), short.Children(), 0, 0)
 	defer data.Release()
+	// The null walk skips offsets it cannot read.
+	if _, _, ok, err := listChildRange(data.DataType(), data, 0, int64(rows), "v"); ok || err != nil {
+		t.Fatalf("listChildRange = ok %v, error %v; want ok false and no error", ok, err)
+	}
 	column := array.MakeFromData(data)
 	defer column.Release()
 	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: column.DataType(), Nullable: true}}, nil)
 	record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
 	defer record.Release()
-	// The null walk skips offsets it cannot read; the IPC writer rejects them.
-	_, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record)
-	if err == nil || !strings.HasPrefix(err.Error(), "arrow protocol: serialize RecordBatch: ") {
-		t.Fatalf("EncodeRecordBatch = %v, want a serialize error", err)
+	// A later check rejects them; which one is not pinned here.
+	if _, err := newProtocol(t, schema, Options{}).EncodeRecordBatch(record); err == nil {
+		t.Fatal("EncodeRecordBatch accepted list offsets shorter than the declared length")
 	}
 }
 
