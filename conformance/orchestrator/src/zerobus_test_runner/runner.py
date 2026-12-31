@@ -145,16 +145,37 @@ async def _execute(sc: Scenario, sdk: str, runnable: list[Plan], run_dir: Path) 
     harness = HarnessClient(harness_proc.endpoint)
     mock = MockAdminClient(mock_proc.endpoint)
     results: list[RunResult] = []
+    alive_at_teardown = False
+    rc, signaled = None, False
     try:
         for plan in runnable:
-            results.append(await _run_one(sc, plan, harness, mock, mock_proc.endpoint))
+            results.append(await _run_one(sc, plan, harness, mock, mock_proc.endpoint, harness_proc))
     finally:
-        await _teardown(harness_proc, harness, mock_proc, mock)
-    return results
+        alive_at_teardown = harness_proc.proc.returncode is None
+        rc, signaled = await _teardown(harness_proc, harness, mock_proc, mock)
+    return _score_shutdown_crash(results, alive_at_teardown, rc, signaled)
 
 
-async def _run_one(sc: Scenario, plan: Plan, harness, mock, server_endpoint: str) -> RunResult:
+def _score_shutdown_crash(
+    results: list[RunResult], alive_at_teardown: bool, rc: Optional[int], signaled: bool
+) -> list[RunResult]:
+    """A harness alive going into teardown that then exits non-zero on its own (the Shutdown RPC,
+    not a signal we sent) crashed while disposing -- e.g. the .NET harness freeing a closed stream's
+    native handle. The cells already scored, so fail the ones that passed: a crash at shutdown
+    invalidates their clean result. A clean exit (0), a still-live proc, or one we had to signal is
+    left alone.
+    """
+    if not (alive_at_teardown and not signaled and rc not in (0, None)):
+        return results
+    crash = f"harness crashed at shutdown (rc={rc})"
+    return [RunResult(r.plan, State.FAIL, crash, r.checks, r.seconds) if r.state is State.PASS else r for r in results]
+
+
+async def _run_one(sc: Scenario, plan: Plan, harness, mock, server_endpoint: str, harness_proc=None) -> RunResult:
     t0 = time.monotonic()
+    # Only a harness that was alive when this cell started and then exits counts as this cell's crash.
+    # A harness already dead from an earlier cell (the proc is shared and not restarted) is infra here.
+    alive_at_start = harness_proc is None or harness_proc.proc.returncode is None
     ex = Executor(
         harness=harness,
         mock=mock,
@@ -169,9 +190,35 @@ async def _run_one(sc: Scenario, plan: Plan, harness, mock, server_endpoint: str
         checks: list[Check] = await ex.run(sc.steps)
     except ScenarioError:
         raise  # author error (e.g. bad schema content): abort the invocation -> exit 2
-    except Exception as e:  # harness/mock/infra fault: ERROR, but keep any checks already recorded
+    except Exception as e:  # harness/mock/infra fault, or an SDK crash that killed the harness
         detail = f"{type(e).__name__}: {e}"
+        # The harness is a thin pass-through, so if its process died mid-cell the SDK crashed (e.g. a
+        # use-after-free) -- a FAIL, not infra. The RPC error and the OS exit reach the loop in no
+        # fixed order, so give the exit a short bounded wait before reading it. A harness already dead
+        # before the cell, or a still-live one (a mock-RPC or timeout fault), stays ERROR.
+        if alive_at_start and harness_proc is not None:
+            await harness_proc._wait(1.0)
+            if harness_proc.proc.returncode is not None:
+                return RunResult(
+                    plan,
+                    State.FAIL,
+                    f"harness crashed (SDK process exited, rc={harness_proc.proc.returncode}): {detail}",
+                    list(ex.checks),
+                    seconds=time.monotonic() - t0,
+                )
         return RunResult(plan, State.ERROR, detail, list(ex.checks), seconds=time.monotonic() - t0)
+    # ex.run returned without an RPC error, but a crash just after the cell's last reply raises
+    # nothing: in ingest_after_close_rejected the post-close ingest is the last call and the closed
+    # stream is not re-closed at teardown, so a freed-handle reuse would otherwise score PASS. Read
+    # the exit once more (a bounded wait, since the OS exit and the reply race) and score it FAIL.
+    if alive_at_start and harness_proc is not None and await harness_proc._wait(0.05):
+        return RunResult(
+            plan,
+            State.FAIL,
+            f"harness exited after the cell's last RPC (rc={harness_proc.proc.returncode})",
+            checks,
+            seconds=time.monotonic() - t0,
+        )
     failed = [c for c in checks if not c.passed]
     state = State.FAIL if failed else State.PASS
     if state is State.PASS and ex.probe_done and checks:
@@ -183,23 +230,29 @@ async def _run_one(sc: Scenario, plan: Plan, harness, mock, server_endpoint: str
     return RunResult(plan, state, detail, checks, time.monotonic() - t0)
 
 
-async def _teardown(harness_proc, harness, mock_proc, mock) -> None:
+async def _teardown(harness_proc, harness, mock_proc, mock) -> tuple[Optional[int], bool]:
     # Harness first (it is a client of the mock), then the mock. Every step runs even if an earlier
     # one fails or is cancelled, so one failure never leaves the other process/channel alive. A
     # cancellation is held and re-raised after all steps so the invariant holds on cancel too.
+    # Returns the harness's (returncode, signaled) from stop() so the caller can spot a crash at
+    # shutdown; (None, False) when there was no harness process.
     cancelled: Optional[BaseException] = None
+    harness_exit: tuple[Optional[int], bool] = (None, False)
 
-    async def _quiet(coro) -> None:
+    async def _quiet(coro):
         nonlocal cancelled
         try:
-            await coro
+            return await coro
         except asyncio.CancelledError as e:
             cancelled = e
         except Exception as e:
             log.warning("teardown step failed: %s", e)
+        return None
 
     if harness_proc is not None:
-        await _quiet(harness_proc.stop(shutdown=harness.shutdown if harness else None))
+        exit_info = await _quiet(harness_proc.stop(shutdown=harness.shutdown if harness else None))
+        if exit_info is not None:
+            harness_exit = exit_info
     if harness is not None:
         await _quiet(harness.aclose())
     if mock_proc is not None:
@@ -208,6 +261,7 @@ async def _teardown(harness_proc, harness, mock_proc, mock) -> None:
         await _quiet(mock.aclose())
     if cancelled is not None:
         raise cancelled
+    return harness_exit
 
 
 def render_summary(
@@ -226,7 +280,8 @@ def render_summary(
     counts = Counter(r.state for r in results)
     totals = " ".join(f"{s.value}={counts[s]}" for s in State)
     lines += ["", f"totals: {totals}"]
-    if run_dir is not None and any(r.state == State.ERROR for r in results):
+    # Point at the logs for an ERROR (infra) or a FAIL -- a crash FAIL's output is in the harness log.
+    if run_dir is not None and any(r.state in (State.ERROR, State.FAIL) for r in results):
         lines.append(f"logs: {run_dir}  ({process.MOCK_LOG}, {process.harness_log(sdk)}, build-*.log)")
     if guard:
         lines.append(f"guard: {guard}")

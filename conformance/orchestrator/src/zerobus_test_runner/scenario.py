@@ -198,10 +198,13 @@ class ExpectTerminalFailure:
 
 @dataclass(eq=False)
 class ExpectSdkError:
-    """Validation: the stream surfaced a terminal SDK error whose retryable flag equals `retryable`."""
+    """Validation: the stream surfaced an SDK error. retryable True/False pins the exposed class;
+    retryable=None accepts either class. after_close requires the fault to arrive after a clean
+    close(), not from the close itself."""
 
     stream: StreamRef
-    retryable: bool
+    retryable: Optional[bool]
+    after_close: bool = False
 
 
 @dataclass(eq=False)
@@ -257,14 +260,16 @@ class Recorder:
         self._check_stream(stream, "expect_ingest_rejected()")
         self.steps.append(ExpectIngestRejected(stream))
 
-    def expect_sdk_error(self, stream: Any, *, retryable: bool) -> None:
-        """Assert the stream surfaced a terminal SDK error with this retryable class. Pair with
-        inject_stream_error: retryable=False surfaces at once; a persistent retryable fault surfaces
-        after recovery gives up."""
+    def expect_sdk_error(self, stream: Any, *, retryable: Optional[bool], after_close: bool = False) -> None:
+        """Assert the stream surfaced an SDK error. retryable (required) True/False pins the exposed
+        class (pair with inject_stream_error); retryable=None accepts either class. after_close=True
+        requires the fault to come after a clean close(), not from the close itself."""
         self._check_stream(stream, "expect_sdk_error()")
-        if not isinstance(retryable, bool):
-            raise ScenarioError("expect_sdk_error(): retryable must be a bool")
-        self.steps.append(ExpectSdkError(stream, retryable))
+        if retryable is not None and not isinstance(retryable, bool):
+            raise ScenarioError("expect_sdk_error(): retryable must be a bool or None")
+        if not isinstance(after_close, bool):
+            raise ScenarioError("expect_sdk_error(): after_close must be a bool")
+        self.steps.append(ExpectSdkError(stream, retryable, after_close))
 
     def _check_stream(self, stream: Any, what: str) -> StreamRef:
         if not isinstance(stream, StreamRef) or stream.owner is not self:
@@ -418,6 +423,7 @@ class Scenario:
     fn: Callable[[Recorder], None]
     applies: Optional[Gate]
     input_mode: str = "object"
+    allow_use_after_close: bool = False
     _recorder: Optional[Recorder] = None
 
     def recording(self) -> Recorder:
@@ -444,11 +450,13 @@ class Scenario:
 REGISTRY: dict[str, Scenario] = {}
 
 
-def scenario(applies: Optional[Gate] = None, input_mode: str = "object"):
+def scenario(applies: Optional[Gate] = None, input_mode: str = "object", allow_use_after_close: bool = False):
     """Register a scenario function. Does not execute the body.
 
     input_mode "bytes" hands the SDK pre-encoded proto wire bytes instead of a structured record
-    (see capability.INPUT_MODES); it is proto-only and gate the scenario to proto/gRPC."""
+    (see capability.INPUT_MODES); it is proto-only and gate the scenario to proto/gRPC.
+    allow_use_after_close lifts the ingest/flush/close-after-close guard, for the lifecycle suite
+    that drives a deliberate misuse and asserts a clean closed-stream error (never a crash)."""
     if applies is not None and not isinstance(applies, Gate):
         raise ScenarioError("scenario(applies=...) must be a Gate (e.g. formats('proto')) or None")
     if input_mode not in INPUT_MODES:
@@ -463,7 +471,7 @@ def scenario(applies: Optional[Gate] = None, input_mode: str = "object"):
         existing = REGISTRY.get(fn.__name__)
         if existing is not None and origin(existing.fn) != origin(fn):
             raise ScenarioError(f"duplicate scenario name '{fn.__name__}'")
-        REGISTRY[fn.__name__] = Scenario(fn.__name__, fn, applies, input_mode)
+        REGISTRY[fn.__name__] = Scenario(fn.__name__, fn, applies, input_mode, allow_use_after_close)
         return fn
 
     return decorate
@@ -534,24 +542,24 @@ def validate(sc: Scenario) -> list[str]:
                 problems.append(f"step {idx}: unknown schema '{step.schema}' (no directory under conformance/schemas/)")
         elif isinstance(step, Ingest):
             if not bad_ref(step.stream, StreamRef, idx, "ingest stream"):
-                if id(step.stream) in closed:
+                if id(step.stream) in closed and not sc.allow_use_after_close:
                     problems.append(f"step {idx}: ingest after close")
                 ingested.add(id(step.stream))
             produced.add(id(step.out))
         elif isinstance(step, IngestMany):
             if not bad_ref(step.stream, StreamRef, idx, "ingest_many stream"):
-                if id(step.stream) in closed:
+                if id(step.stream) in closed and not sc.allow_use_after_close:
                     problems.append(f"step {idx}: ingest_many after close")
                 ingested.add(id(step.stream))
             produced.add(id(step.out))
             batch_refs.add(id(step.out))
         elif isinstance(step, Flush):
             if not bad_ref(step.stream, StreamRef, idx, "flush stream"):
-                if id(step.stream) in closed:
+                if id(step.stream) in closed and not sc.allow_use_after_close:
                     problems.append(f"step {idx}: flush after close")
         elif isinstance(step, Close):
             if not bad_ref(step.stream, StreamRef, idx, "close stream"):
-                if id(step.stream) in closed:
+                if id(step.stream) in closed and not sc.allow_use_after_close:
                     problems.append(f"step {idx}: close after close")
                 closed.add(id(step.stream))
         elif isinstance(step, AwaitWrite):
@@ -570,7 +578,11 @@ def validate(sc: Scenario) -> list[str]:
         elif isinstance(step, ExpectSdkError):
             n_expect += 1
             n_sdk_error += 1
-            bad_ref(step.stream, StreamRef, idx, "expect_sdk_error stream")
+            if not bad_ref(step.stream, StreamRef, idx, "expect_sdk_error stream"):
+                if step.after_close and id(step.stream) not in closed:
+                    problems.append(
+                        f"step {idx}: expect_sdk_error(after_close=True) needs an s.sdk.close() on the stream first"
+                    )
         elif isinstance(step, ExpectIngestRejected):
             n_expect += 1
             if not bad_ref(step.stream, StreamRef, idx, "expect_ingest_rejected stream"):

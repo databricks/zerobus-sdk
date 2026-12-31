@@ -2,7 +2,9 @@
 
 Method names mirror the step executor's vocabulary. A transport failure is re-raised as a
 typed error that names the failing side (HarnessError / MockError) so the runner reports
-ERROR. An error the SDK under test reported is returned in-band as an SdkFault, not raised.
+ERROR -- unless the harness process exited during the cell, which the runner reads as an SDK
+crash and scores FAIL. An error the SDK under test reported is returned in-band as an
+SdkFault, not raised.
 """
 
 from __future__ import annotations

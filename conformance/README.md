@@ -185,6 +185,6 @@ A cell that runs reads as the combination of Layer A's expectation (is the mode 
 | mode not wired | `unwired` | `PASS` | the absence is proven — nothing to do |
 | mode not wired | `ok` | `FAIL` | a capability appeared — update the table, wire the body |
 | mode not wired | `sdk-error` | `FAIL` | the harness called the SDK instead of answering `unwired` |
-| either | `crash` | `ERROR` | the harness process failed at create |
+| either | `crash` | `FAIL` | the harness (SDK) process exited during the cell |
 
-An `ERROR` at any step — a build or launch failure, a harness or mock RPC failure, a timeout — is infra, not an SDK bug. Fix the infra and rerun.
+A harness process that exits during a cell is the SDK crashing (the harness is a thin pass-through), so it is a `FAIL`, not infra. Everything else that goes wrong — a build or launch failure, an RPC failure from a still-live harness, a mock RPC failure, a timeout — is `ERROR`: infra, not an SDK bug. Fix the infra and rerun.
