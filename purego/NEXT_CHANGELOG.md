@@ -13,9 +13,9 @@
   address, including IPs.
 - With TLS file options, the SDK reads the files again before each stream open,
   stream recovery and unary attempt, and uses a new gRPC connection when they
-  changed, as the Rust SDK does. A stream or call on the old connection keeps it
-  until it ends. If the files cannot be read or used, the current connection is
-  kept.
+  changed. A stream or call on the old connection keeps it until it ends. If
+  the files cannot be read or parsed, or the key does not match the
+  certificate, the current connection is kept.
 
 ### Bug Fixes
 

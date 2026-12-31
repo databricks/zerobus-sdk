@@ -615,7 +615,9 @@ func TestTLSRotationReachesSharedConnections(t *testing.T) {
 		}
 	}
 
-	first := openTLSStream(t, sdk, provider)
+	// Without recovery, a stream that lost its connection cannot pass Flush
+	// below on a new one.
+	first := openTLSStream(t, sdk, provider, zerobus.WithRecovery(zerobus.RecoveryDisabled))
 	if got := receiveWithin(t, peerNames); got != "first-client" {
 		t.Fatalf("first stream client certificate = %q, want first-client", got)
 	}

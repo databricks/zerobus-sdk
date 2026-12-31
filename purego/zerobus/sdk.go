@@ -458,20 +458,21 @@ func (s *SDK) createStreamConfigured(
 // one. The bool is true for a connection of its own.
 func (s *SDK) connectionForStream() (*transport.Shared, bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	closed, perStream, shared, dial := s.closed, s.connectionPerStream, s.streamConns, s.dialConn
+	s.mu.Unlock()
+	switch {
+	case closed:
 		return nil, false, fmt.Errorf("SDK is closed")
-	}
-	if !s.connectionPerStream {
-		if s.streamConns == nil {
-			return nil, false, fmt.Errorf("connection is unavailable")
-		}
-		return s.streamConns, false, nil
-	}
-	if s.dialConn == nil {
+	case !perStream && shared == nil:
+		return nil, false, fmt.Errorf("connection is unavailable")
+	case !perStream:
+		return shared, false, nil
+	case dial == nil:
 		return nil, false, fmt.Errorf("connection dialer is unavailable")
 	}
-	conns, err := s.dialShared(s.dialConn)
+	// The dial can read TLS files, so it runs without s.mu. CreateStream checks
+	// the closed flag again before it keeps the stream.
+	conns, err := s.dialShared(dial)
 	return conns, true, err
 }
 

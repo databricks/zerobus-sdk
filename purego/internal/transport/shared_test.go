@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
@@ -111,4 +112,48 @@ func TestSharedCloseClosesHeldReplacedConn(t *testing.T) {
 	}
 	held.Release()
 	current.Release()
+}
+
+// TestSharedDialRunsWithoutLock pins that a slow redial, which can read TLS
+// files, does not block a Release or Close on the same Shared.
+func TestSharedDialRunsWithoutLock(t *testing.T) {
+	dial, _ := sharedTestDial(t)
+	unblock := make(chan struct{})
+	entered := make(chan struct{})
+	var slow atomic.Bool
+	s := NewShared(nil, func() (*Conn, error) {
+		if slow.Load() {
+			close(entered)
+			<-unblock
+		}
+		return dial()
+	}, slow.Load)
+	held := acquire(t, s)
+	slow.Store(true)
+	redialed := make(chan error, 1)
+	go func() {
+		lease, err := s.Acquire()
+		if err == nil {
+			lease.Release()
+		}
+		redialed <- err
+	}()
+	<-entered
+
+	done := make(chan struct{})
+	go func() {
+		held.Release()
+		_ = s.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		close(unblock)
+		t.Fatal("Release and Close waited for a redial")
+	}
+	close(unblock)
+	if err := <-redialed; !errors.Is(err, errSharedClosed) {
+		t.Fatalf("Acquire during Close = %v, want errSharedClosed", err)
+	}
 }

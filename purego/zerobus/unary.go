@@ -228,22 +228,36 @@ func (s *SDK) newUnaryClient(op, tableName string, provider HeadersProvider, opt
 // WithConnectionPerStream says.
 func (s *SDK) unaryConnection() (*transport.Shared, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	closed, conns, dial := s.closed, s.unaryConns, s.dialUnaryConn
+	s.mu.Unlock()
+	switch {
+	case closed:
 		return nil, fmt.Errorf("SDK is closed")
-	}
-	if s.unaryConns != nil {
-		return s.unaryConns, nil
-	}
-	dial := s.dialUnaryConn
-	if dial == nil {
+	case conns != nil:
+		return conns, nil
+	case dial == nil:
 		return nil, fmt.Errorf("connection dialer is unavailable")
 	}
+	// The dial can read TLS files, so it runs without s.mu.
 	conns, err := s.dialShared(dial)
 	if err != nil {
 		return nil, err
 	}
-	s.unaryConns = conns
+	s.mu.Lock()
+	closed, first := s.closed, s.unaryConns
+	if !closed && first == nil {
+		s.unaryConns = conns
+	}
+	s.mu.Unlock()
+	switch {
+	case closed:
+		_ = conns.Close()
+		return nil, fmt.Errorf("SDK is closed")
+	case first != nil:
+		// Another client dialed first; use its connection.
+		_ = conns.Close()
+		return first, nil
+	}
 	return conns, nil
 }
 

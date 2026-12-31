@@ -176,10 +176,18 @@ func (m managedTLS) hasFiles() bool {
 		(m.identity != nil && (m.identity.cert.fromFile || m.identity.key.fromFile))
 }
 
-// fingerprint hashes the current contents of the CA and client identity
-// sources. ok is false when a file cannot be read or holds content that a
-// handshake cannot use.
-func (m managedTLS) fingerprint() (sum [sha256.Size]byte, ok bool) {
+// tlsFileState is what the TLS files held at one read.
+type tlsFileState struct {
+	// sum hashes the raw bytes of the file sources only. PEM bytes given in
+	// memory cannot change, so they are not read or hashed.
+	sum             [sha256.Size]byte
+	ca              [][]byte
+	certPEM, keyPEM []byte
+}
+
+// readFiles reads the file sources and hashes them. It does not parse them.
+func (m managedTLS) readFiles() (tlsFileState, error) {
+	var st tlsFileState
 	h := sha256.New()
 	add := func(data []byte) {
 		var size [8]byte
@@ -190,46 +198,76 @@ func (m managedTLS) fingerprint() (sum [sha256.Size]byte, ok bool) {
 	for _, ca := range m.caFiles {
 		data, err := ca.read()
 		if err != nil {
-			return sum, false
+			return st, err
 		}
-		if _, err := parseCertificates(data, ca.option); err != nil {
-			return sum, false
-		}
+		st.ca = append(st.ca, data)
 		add(data)
 	}
-	if m.identity != nil {
-		certPEM, keyPEM, err := m.identity.readPair()
+	if id := m.identity; id != nil && (id.cert.fromFile || id.key.fromFile) {
+		var err error
+		st.certPEM, st.keyPEM, err = id.readPair()
 		if err != nil {
-			return sum, false
+			return st, err
 		}
-		if _, err := parseCertificates(certPEM, m.identity.option); err != nil {
-			return sum, false
+		if id.cert.fromFile {
+			add(st.certPEM)
 		}
-		if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
-			return sum, false
+		if id.key.fromFile {
+			add(st.keyPEM)
 		}
-		add(certPEM)
-		add(keyPEM)
 	}
-	h.Sum(sum[:0])
-	return sum, true
+	h.Sum(st.sum[:0])
+	return st, nil
+}
+
+// check reports whether a handshake can use the files in st: each CA file
+// parses, and the client certificate parses and matches its key.
+func (m managedTLS) check(st tlsFileState) error {
+	for i, ca := range m.caFiles {
+		if _, err := parseCertificates(st.ca[i], ca.option); err != nil {
+			return err
+		}
+	}
+	if st.certPEM != nil {
+		if _, err := parseCertificates(st.certPEM, m.identity.option); err != nil {
+			return err
+		}
+		if _, err := tls.X509KeyPair(st.certPEM, st.keyPEM); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // tlsWatch tells a connection source when the TLS files changed since its
-// latest dial. A file that cannot be read or used keeps the connection, so a
-// rotation in progress does not drop a connection that still works.
+// latest dial. A file that cannot be read or parsed, or a key that does not
+// match its certificate, keeps the connection, so a rotation in progress does
+// not drop a connection that still works.
 type tlsWatch struct {
 	tls managedTLS
 
-	mu     sync.Mutex
+	mu sync.Mutex
+	// dialed is the sum of the files at the latest dial; known is false until
+	// a dial saw usable files.
 	dialed [sha256.Size]byte
 	known  bool
+	// next is the usable change that changed found, for the dial it causes.
+	next    [sha256.Size]byte
+	hasNext bool
 }
 
 // dialer wraps dial so each dial records the files it used.
 func (w *tlsWatch) dialer(dial func() (*transport.Conn, error)) func() (*transport.Conn, error) {
 	return func() (*transport.Conn, error) {
-		sum, ok := w.tls.fingerprint()
+		w.mu.Lock()
+		sum, ok := w.next, w.hasNext
+		w.hasNext = false
+		w.mu.Unlock()
+		if !ok {
+			// No check came first, as on the first dial or after a discard.
+			st, err := w.tls.readFiles()
+			sum, ok = st.sum, err == nil && w.tls.check(st) == nil
+		}
 		conn, err := dial()
 		if err == nil {
 			w.mu.Lock()
@@ -240,16 +278,23 @@ func (w *tlsWatch) dialer(dial func() (*transport.Conn, error)) func() (*transpo
 	}
 }
 
-// changed reports whether the files can be used and differ from the latest
-// dial.
+// changed reports whether the files differ from the latest dial and a
+// handshake can use them. It parses the files only when their bytes changed.
 func (w *tlsWatch) changed() bool {
-	sum, ok := w.tls.fingerprint()
-	if !ok {
+	st, err := w.tls.readFiles()
+	if err != nil {
 		return false
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	return !w.known || sum != w.dialed
+	same := w.known && st.sum == w.dialed
+	w.mu.Unlock()
+	if same || w.tls.check(st) != nil {
+		return false
+	}
+	w.mu.Lock()
+	w.next, w.hasNext = st.sum, true
+	w.mu.Unlock()
+	return true
 }
 
 // clientConfig returns the settings for one gRPC or direct HTTP handshake. It

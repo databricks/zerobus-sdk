@@ -67,9 +67,10 @@ sdk, err := zerobus.New(serverEndpoint, workspaceURL,
 ```
 
 Pass `WithConnectionPerStream(true)` to select dedicated connections explicitly.
-A stream keeps a shared connection through recovery. With a dedicated
-connection, an open attempt that times out after its stream RPC started on a
-connection that was up at that moment makes the stream dial a new one.
+A stream keeps a shared connection through recovery, unless TLS files changed
+(see [TLS](#tls)). With a dedicated connection, an open attempt that times out
+after its stream RPC started on a connection that was up at that moment makes
+the stream dial a new one, and so do changed TLS files.
 Unacknowledged records are resent in order either way, so ordering within the
 stream is unchanged.
 
@@ -114,8 +115,11 @@ connection, both for a connection per stream and for the shared connection of
 `WithConnectionPerStream(false)` and of unary clients. A stream or call that is
 already on the old connection keeps it until it ends; then the SDK closes it. A
 stream that does not reconnect keeps its connection. If the SDK cannot read or
-use the files at that point, it keeps the current connection. Each check reads
-and parses the files, so with file options every unary attempt reads them.
+parse the files at that point, or the key does not match the certificate, it
+keeps the current connection. Each check reads the files, so with file options
+every unary attempt reads them; it parses them only when they changed. A
+certificate that parses but that the server rejects, such as an expired one,
+still replaces the connection.
 Replace a client certificate and key as one pair, such as by switching a
 symlink after writing both files.
 
@@ -572,7 +576,9 @@ How a call behaves:
 **Connection:** all unary clients of one SDK share one HTTP/2 connection,
 separate from streams and not affected by `WithConnectionPerStream`. While a
 call is in flight, the connection sends keepalive pings, so a connection that
-dropped silently between calls is detected and the retry reconnects.
+dropped silently between calls is detected and the retry reconnects. With TLS
+file options, each attempt checks the files and can move to a new connection;
+see [TLS](#tls).
 
 **Settings:** `WithUnaryJSON`, `WithUnaryRecovery`, `WithUnaryRecoveryRetries`,
 `WithUnaryRecoveryBackoff`, `WithUnaryLackOfAckTimeout`, and

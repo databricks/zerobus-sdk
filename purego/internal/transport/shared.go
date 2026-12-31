@@ -18,6 +18,8 @@ type Shared struct {
 	dial  func() (*Conn, error)
 	stale func() bool
 
+	// dialMu lets one caller dial at a time. It is taken before mu.
+	dialMu  sync.Mutex
 	mu      sync.Mutex
 	cur     *sharedConn
 	retired map[*sharedConn]struct{}
@@ -54,38 +56,84 @@ func NewShared(conn *Conn, dial func() (*Conn, error), stale func() bool) *Share
 // none yet, or if stale reports that the current one must be replaced. If that
 // dial fails, a current connection is kept.
 func (s *Shared) Acquire() (*Lease, error) {
-	var seen *sharedConn
-	replace := false
-	if s.stale != nil {
-		s.mu.Lock()
-		seen = s.cur
-		s.mu.Unlock()
-		// stale can read files, so it runs without the lock.
-		replace = seen != nil && s.stale()
-	}
-
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return nil, errSharedClosed
 	}
-	if s.cur == nil || (replace && s.cur == seen) {
-		if s.dial == nil {
-			return nil, errors.New("transport: connection dialer is unavailable")
+	seen := s.cur
+	if seen != nil && s.stale == nil {
+		defer s.mu.Unlock()
+		return s.leaseLocked(), nil
+	}
+	s.mu.Unlock()
+
+	// stale and dial can read files, so they run without s.mu. A slow read then
+	// does not block other leases, Release or Close.
+	if seen != nil && !s.stale() {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, errSharedClosed
 		}
-		conn, err := s.dial()
-		if err != nil && s.cur == nil {
+		if s.cur != nil {
+			defer s.mu.Unlock()
+			return s.leaseLocked(), nil
+		}
+		s.mu.Unlock()
+		seen = nil
+	}
+	return s.replace(seen)
+}
+
+// replace dials a connection to take the place of seen, which is nil if there
+// is no current connection. One caller dials at a time; a caller that finds
+// seen already replaced uses the new connection.
+func (s *Shared) replace(seen *sharedConn) (*Lease, error) {
+	s.dialMu.Lock()
+	defer s.dialMu.Unlock()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, errSharedClosed
+	}
+	if s.cur != nil && s.cur != seen {
+		defer s.mu.Unlock()
+		return s.leaseLocked(), nil
+	}
+	s.mu.Unlock()
+	if s.dial == nil {
+		return nil, errors.New("transport: connection dialer is unavailable")
+	}
+	conn, err := s.dial()
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, errSharedClosed
+	}
+	defer s.mu.Unlock()
+	if err != nil {
+		if s.cur == nil {
 			return nil, err
 		}
-		if err == nil {
-			if s.cur != nil {
-				s.retireLocked(s.cur)
-			}
-			s.cur = &sharedConn{conn: conn}
-		}
+		return s.leaseLocked(), nil
 	}
+	// Only replace installs a connection, and dialMu is held, so s.cur is
+	// still seen, or nil after Discard.
+	if s.cur != nil {
+		s.retireLocked(s.cur)
+	}
+	s.cur = &sharedConn{conn: conn}
+	return s.leaseLocked(), nil
+}
+
+func (s *Shared) leaseLocked() *Lease {
 	s.cur.refs++
-	return &Lease{Conn: s.cur.conn, shared: s, entry: s.cur}, nil
+	return &Lease{Conn: s.cur.conn, shared: s, entry: s.cur}
 }
 
 // Release ends the lease. It closes a replaced connection when this was its

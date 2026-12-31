@@ -3,16 +3,26 @@ package zerobus
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
 func TestHTTPClientUsesHTTP1WhenHTTP2HandlerMissing(t *testing.T) {
@@ -186,4 +196,108 @@ func TestHTTPClientVerifiesTLSThroughProxy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// testPEMPair returns a self-signed certificate and its key as PEM.
+func testPEMPair(t *testing.T, name string) (certPEM, keyPEM []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+}
+
+// TestTLSWatchReportsOnlyUsableChanges pins when a TLS file check replaces a
+// connection: only for files that differ from the latest dial and that a
+// handshake can use.
+func TestTLSWatchReportsOnlyUsableChanges(t *testing.T) {
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client-key.pem")
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	caOne, _ := testPEMPair(t, "ca-one")
+	caTwo, _ := testPEMPair(t, "ca-two")
+	certOne, keyOne := testPEMPair(t, "client-one")
+	certTwo, keyTwo := testPEMPair(t, "client-two")
+	write(caPath, caOne)
+	write(certPath, certOne)
+	write(keyPath, keyOne)
+	managed, err := newManagedTLS(tlsSources{
+		ca: []pemSource{pemFile("WithCACertificateFile", caPath)},
+		identity: &clientIdentitySource{
+			option: "WithClientIdentityFiles",
+			cert:   pemFile("WithClientIdentityFiles", certPath),
+			key:    pemFile("WithClientIdentityFiles", keyPath),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := &tlsWatch{tls: managed}
+	dial := watch.dialer(func() (*transport.Conn, error) { return nil, nil })
+	mustDial := func() {
+		t.Helper()
+		if _, err := dial(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(step string, want bool) {
+		t.Helper()
+		if got := watch.changed(); got != want {
+			t.Errorf("%s: changed = %v, want %v", step, got, want)
+		}
+	}
+
+	mustDial()
+	expect("unchanged files", false)
+	write(certPath, certOne)
+	write(keyPath, keyOne)
+	expect("identical rewrite", false)
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	expect("missing key", false)
+	write(certPath, certTwo)
+	write(keyPath, keyOne)
+	expect("key of another certificate", false)
+	write(keyPath, keyTwo)
+	expect("new pair", true)
+	mustDial()
+	expect("after the dial for the new pair", false)
+	write(caPath, caTwo)
+	expect("new CA", true)
+
+	// A dial records the files that the check saw, also when they changed
+	// again in between, so a half-done rotation that is undone causes no
+	// second reconnect.
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	mustDial()
+	write(keyPath, keyTwo)
+	expect("files back to what the check saw", false)
 }
