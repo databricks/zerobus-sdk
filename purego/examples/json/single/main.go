@@ -1,7 +1,7 @@
 // Single-record JSON ingestion example.
 //
-// Queues records with IngestRecordOffset and lets Close flush them.
-// If Close fails, replays the unacknowledged records with RecreateStream.
+// Queues records with IngestRecordOffset and calls Flush once at the end.
+// If Flush fails, replays the unacknowledged records with RecreateStream.
 //
 // Set these environment variables before running:
 //
@@ -71,17 +71,22 @@ func run(cfg config.Settings) error {
 		log.Printf("Record %d queued with offset ID: %d", i+1, offset)
 	}
 
-	// 4. Close flushes once. If it fails, replay the unacknowledged batches.
-	if err := stream.Close(); err != nil {
-		log.Printf("close failed: %v", err)
+	// 4. Flush once, then close. If the flush fails, close the stream and
+	// replay its unacknowledged batches on a new stream. RecreateStream needs a
+	// closed or failed stream. After a flush timeout, Close waits up to one more
+	// flush timeout.
+	if err := stream.Flush(); err != nil {
+		log.Printf("flush failed: %v", err)
+		_ = stream.Close() // reports the same failure
 		retry, err := sdk.RecreateStream(context.Background(), stream)
 		if err != nil {
 			return fmt.Errorf("recreate stream: %w", err)
 		}
-		defer retry.Close()
 		if err := retry.Flush(); err != nil {
+			// sdk.Close tears retry down without another flush wait.
 			return fmt.Errorf("flush replayed records: %w", err)
 		}
+		return retry.Close()
 	}
-	return nil
+	return stream.Close()
 }

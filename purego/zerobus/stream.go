@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/dynamicproto"
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 )
@@ -27,11 +29,38 @@ type Stream struct {
 	// sdk is the SDK that created this stream. Close deregisters from it so a
 	// long-lived SDK does not retain streams the caller has already closed.
 	sdk *SDK
-	// tableName, provider and config are what the stream was created with, so
-	// RecreateStream can open a new stream the same way.
+	// recreate holds what the stream was created with, so RecreateStream can
+	// open a new stream the same way. It is a pointer so that printing a
+	// Stream does not print the headers provider.
+	recreate *recreateSource
+}
+
+// recreateSource is the input of RecreateStream and its once-only claim.
+type recreateSource struct {
 	tableName string
 	provider  HeadersProvider
 	config    streamConfig
+	// state is recreateAvailable, recreateInProgress or recreateDone.
+	state atomic.Uint32
+}
+
+const (
+	recreateAvailable uint32 = iota
+	recreateInProgress
+	recreateDone
+)
+
+// claim reserves the stream for one RecreateStream call. It fails while
+// another call holds the claim, or after a call returned a new stream.
+func (r *recreateSource) claim(op string) error {
+	if r.state.CompareAndSwap(recreateAvailable, recreateInProgress) {
+		return nil
+	}
+	msg := "the stream was already recreated; recreate the stream that RecreateStream returned instead"
+	if r.state.Load() == recreateInProgress {
+		msg = "the stream is already being recreated; use the stream that RecreateStream returns"
+	}
+	return &Error{Op: op, cause: sdkerrors.Mark(errors.New(msg), ErrStreamRecreated), retryable: false}
 }
 
 // IngestRecordOffset queues one record and returns its logical offset.

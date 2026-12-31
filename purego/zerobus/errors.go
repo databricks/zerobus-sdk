@@ -21,11 +21,22 @@ var ErrStreamStillActive = stream.ErrStreamStillActive
 // ErrOffsetExhausted matches an ingest after the logical offset space is full.
 var ErrOffsetExhausted = stream.ErrOffsetExhausted
 
+// ErrStreamRecreated matches a RecreateStream of a stream that was already
+// recreated, or that another RecreateStream call is recreating. Recreate the
+// stream that RecreateStream returned instead. It is not retryable.
+var ErrStreamRecreated = errors.New("zerobus: stream already recreated")
+
 // ErrInvalidArgument matches input rejected by SDK validation. It does not
 // match a server gRPC InvalidArgument status.
 var ErrInvalidArgument = sdkerrors.ErrInvalidArgument
 
 var errSDKClosed = sdkerrors.Mark(errors.New("SDK is closed"), sdkerrors.ErrClosed)
+
+// invalidArgErr wraps a caller input error as a non-retryable *Error that
+// matches ErrInvalidArgument.
+func invalidArgErr(op string, err error) error {
+	return &Error{Op: op, cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
+}
 
 // Error is the error type returned by SDK, Stream and UnaryClient operations.
 // It wraps the underlying cause and reports whether reconnecting or retrying

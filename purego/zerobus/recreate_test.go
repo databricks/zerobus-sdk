@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,15 +18,16 @@ import (
 )
 
 // newStreamWithUnacked returns a closed JSON stream that holds two unacked
-// batches: one single record, then two records.
-func newStreamWithUnacked(t *testing.T) *zerobus.Stream {
+// batches: one single record, then two records. opts are added to its
+// options.
+func newStreamWithUnacked(t *testing.T, opts ...zerobus.StreamOption) *zerobus.Stream {
 	t.Helper()
 	sdk := zerobus.NewWithConn(dialEcho(t, &echoServer{streamID: "old", noAcks: true}),
 		"https://ws.zerobus.databricks.com", "https://ws.databricks.com")
 	t.Cleanup(func() { _ = sdk.Close() })
+	opts = append([]zerobus.StreamOption{zerobus.WithJSON(), zerobus.WithFlushTimeout(50 * time.Millisecond)}, opts...)
 	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
-		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
-		zerobus.WithJSON(), zerobus.WithFlushTimeout(50*time.Millisecond))
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}), opts...)
 	if err != nil {
 		t.Fatalf("CreateStreamWithProvider: %v", err)
 	}
@@ -221,5 +224,111 @@ func TestRecreateStreamRequiresStream(t *testing.T) {
 	defer sdk.Close()
 	if got, err := sdk.RecreateStream(context.Background(), nil); got != nil || err == nil || zerobus.Retryable(err) {
 		t.Fatalf("RecreateStream(nil) = (%v, %v), want a non-retryable error", got, err)
+	}
+}
+
+// A stream is recreated once. A second call while the first runs, or after it
+// returned a stream, fails without a second replay; a failed call releases
+// the claim.
+func TestRecreateStreamOnlyOnce(t *testing.T) {
+	old := newStreamWithUnacked(t, zerobus.WithWaitForReady())
+	creates := make(chan *zerobuspb.CreateIngestStreamRequest, 3)
+	ingests := make(chan *zerobuspb.EphemeralStreamRequest, 4)
+	// The first create is held until its caller gives up.
+	sdk := zerobus.NewWithConn(dialEcho(t, &echoServer{
+		streamID: "new", holdCreate: 1, creates: creates, ingests: ingests,
+	}), "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	defer sdk.Close()
+
+	firstCtx, cancelFirst := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := sdk.RecreateStream(firstCtx, old)
+		first <- err
+	}()
+	<-creates // the first call holds the claim
+	const inProgress = "zerobus: RecreateStream: the stream is already being recreated; use the stream that RecreateStream returns"
+	if got, err := sdk.RecreateStream(context.Background(), old); got != nil ||
+		!errors.Is(err, zerobus.ErrStreamRecreated) || zerobus.Retryable(err) || err.Error() != inProgress {
+		t.Fatalf("concurrent RecreateStream = (%v, %v), want %q", got, err, inProgress)
+	}
+	cancelFirst()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("held RecreateStream = %v, want context.Canceled", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := sdk.RecreateStream(ctx, old)
+	if err != nil {
+		t.Fatalf("RecreateStream after a failed call: %v", err)
+	}
+	defer st.Close()
+	if err := st.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	const done = "zerobus: RecreateStream: the stream was already recreated; recreate the stream that RecreateStream returned instead"
+	if got, err := sdk.RecreateStream(ctx, old); got != nil ||
+		!errors.Is(err, zerobus.ErrStreamRecreated) || err.Error() != done {
+		t.Fatalf("second RecreateStream = (%v, %v), want %q", got, err, done)
+	}
+	if n := len(ingests); n != 2 {
+		t.Errorf("server got %d replayed batches, want 2 (one replay)", n)
+	}
+}
+
+// A stream that failed wakes Flush before its teardown ends. RecreateStream
+// right after that Flush waits for the teardown instead of reporting the
+// stream as still active. The window is short, so the test repeats it.
+func TestRecreateStreamAfterFailedFlush(t *testing.T) {
+	for i := range 50 {
+		oldSDK := zerobus.NewWithConn(dialEcho(t, &echoServer{streamID: "old", noAcks: true, endAfterCreate: 1}),
+			"https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+		old, err := oldSDK.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+			zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+			zerobus.WithJSON(), zerobus.WithRecovery(zerobus.RecoveryDisabled))
+		if err != nil {
+			t.Fatalf("CreateStreamWithProvider: %v", err)
+		}
+		if _, err := old.IngestRecordOffset([]byte(`{"id":1}`)); err != nil && !errors.Is(err, zerobus.ErrClosed) {
+			t.Fatalf("IngestRecordOffset: %v", err)
+		}
+		if err := old.Flush(); err == nil {
+			t.Fatal("Flush on a failed stream returned nil")
+		}
+		sdk := zerobus.NewWithConn(dialEcho(t, &echoServer{streamID: "new"}),
+			"https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+		st, err := sdk.RecreateStream(context.Background(), old)
+		if err != nil {
+			t.Fatalf("iteration %d: RecreateStream after a failed Flush: %v", i, err)
+		}
+		_ = st.Close()
+		_ = sdk.Close()
+		_ = oldSDK.Close()
+	}
+}
+
+// secretProvider is a value-type provider, so printing it prints its fields.
+type secretProvider struct{ token string }
+
+func (p secretProvider) GetHeaders(context.Context, string) (map[string]string, error) {
+	return map[string]string{"authorization": "Bearer " + p.token}, nil
+}
+func (secretProvider) Invalidate(context.Context, string) {}
+
+func TestStreamPrintDoesNotShowProvider(t *testing.T) {
+	sdk := zerobus.NewWithConn(dialEcho(t, &echoServer{streamID: "print"}),
+		"https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	defer sdk.Close()
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+		secretProvider{token: "s3cr3t-token"}, zerobus.WithJSON())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	defer st.Close()
+	for _, format := range []string{"%v", "%+v", "%#v"} {
+		if got := fmt.Sprintf(format, st); strings.Contains(got, "s3cr3t-token") {
+			t.Errorf("fmt %s of a Stream shows the provider secret: %s", format, got)
+		}
 	}
 }

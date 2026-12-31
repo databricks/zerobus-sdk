@@ -34,4 +34,8 @@
 - Add `SDK.RecreateStream`, which opens a new stream with the table, headers
   provider and options of a closed or failed stream and queues its
   unacknowledged records. Replay is at-least-once: a record that was not
-  acknowledged may already be durable.
+  acknowledged may already be durable. Each stream can be recreated once; a
+  second call returns an error that matches `ErrStreamRecreated`. When the
+  stream failed, `RecreateStream` waits for its teardown to end, bounded by the
+  context.
+- Add `ErrStreamRecreated` for use with `errors.Is`.

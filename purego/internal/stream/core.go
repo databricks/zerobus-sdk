@@ -832,6 +832,23 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 	return cs.closeErr
 }
 
+// WaitFailedTeardown waits, bounded by ctx, until the teardown of a stream
+// that failed terminally ends. A failure wakes Flush and WaitForOffset callers
+// before the teardown ends, so GetUnackedBatches can still report
+// ErrStreamStillActive right after them. It returns nil at once for a stream
+// that has not failed.
+func (cs *CoreStream[Req, Resp]) WaitFailedTeardown(ctx context.Context) error {
+	if cs.terminalErr() == nil {
+		return nil
+	}
+	select {
+	case <-cs.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // IsClosed reports whether the stream has been closed or failed terminally.
 func (cs *CoreStream[Req, Resp]) IsClosed() bool {
 	return cs.isClosed()

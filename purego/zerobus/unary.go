@@ -153,7 +153,7 @@ func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...U
 		authOpts...,
 	)
 	if err != nil {
-		return nil, &Error{Op: "NewUnaryClient", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
+		return nil, invalidArgErr("NewUnaryClient", err)
 	}
 	return s.newUnaryClient("NewUnaryClient", tableName, provider, opts)
 }
@@ -166,11 +166,7 @@ func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...U
 // connection cannot be set up.
 func (s *SDK) NewUnaryClientWithProvider(tableName string, provider HeadersProvider, opts ...UnaryOption) (*UnaryClient, error) {
 	if provider == nil {
-		return nil, &Error{
-			Op:        "NewUnaryClientWithProvider",
-			cause:     sdkerrors.Mark(fmt.Errorf("headers provider is required"), sdkerrors.ErrInvalidArgument),
-			retryable: false,
-		}
+		return nil, invalidArgErr("NewUnaryClientWithProvider", fmt.Errorf("headers provider is required"))
 	}
 	return s.newUnaryClient("NewUnaryClientWithProvider", tableName, provider, opts)
 }
@@ -191,17 +187,13 @@ func (s *SDK) newUnaryClient(op, tableName string, provider HeadersProvider, opt
 	cfg := resolveUnaryConfig(opts)
 	tableName = strings.TrimSpace(tableName)
 	if tableName == "" {
-		return nil, &Error{Op: op, cause: sdkerrors.Mark(fmt.Errorf("table name is required"), sdkerrors.ErrInvalidArgument), retryable: false}
+		return nil, invalidArgErr(op, fmt.Errorf("table name is required"))
 	}
 	if err := auth.ValidateTableName(tableName); err != nil {
-		return nil, &Error{Op: op, cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
+		return nil, invalidArgErr(op, err)
 	}
 	if !cfg.json {
-		return nil, &Error{
-			Op:        op,
-			cause:     sdkerrors.Mark(fmt.Errorf("record format is required: pass WithUnaryJSON"), sdkerrors.ErrInvalidArgument),
-			retryable: false,
-		}
+		return nil, invalidArgErr(op, fmt.Errorf("record format is required: pass WithUnaryJSON"))
 	}
 	conn, err := s.unaryConnection()
 	if err != nil {

@@ -141,12 +141,12 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 
 	target, err := grpcTarget(zerobusEndpoint)
 	if err != nil {
-		return nil, &Error{Op: "New", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
+		return nil, invalidArgErr("New", err)
 	}
 
 	ua, err := userAgent(cfg)
 	if err != nil {
-		return nil, &Error{Op: "New", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
+		return nil, invalidArgErr("New", err)
 	}
 
 	dialOpts := []transport.DialOption{
@@ -243,7 +243,7 @@ func (s *SDK) CreateStream(
 		authOpts...,
 	)
 	if err != nil {
-		return nil, &Error{Op: "CreateStream", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
+		return nil, invalidArgErr("CreateStream", err)
 	}
 	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
 }
@@ -256,11 +256,7 @@ func (s *SDK) CreateStreamWithProvider(
 	opts ...StreamOption,
 ) (*Stream, error) {
 	if provider == nil {
-		return nil, &Error{
-			Op:        "CreateStreamWithProvider",
-			cause:     sdkerrors.Mark(fmt.Errorf("headers provider is required"), sdkerrors.ErrInvalidArgument),
-			retryable: false,
-		}
+		return nil, invalidArgErr("CreateStreamWithProvider", fmt.Errorf("headers provider is required"))
 	}
 	return s.createStream(ctx, "CreateStreamWithProvider", tableName, provider, opts...)
 }
@@ -273,13 +269,16 @@ func (s *SDK) CreateStreamWithProvider(
 // from old can still arrive. old must be closed or failed: an open stream
 // returns ErrStreamStillActive and opens nothing.
 //
-// After a successful recreation, use only the newest stream for any later
-// recreation. Reusing old can write records twice and miss newer records.
-// Close old to release its registration and connection. Drop references to old
-// when its retained records are no longer needed.
+// A stream can be recreated once. A RecreateStream of old after one returned a
+// new stream, or while another RecreateStream of old runs, returns
+// ErrStreamRecreated and opens nothing: recreate the newest stream instead.
+// A RecreateStream that returns an error leaves old recreatable. Close old to
+// release its registration and connection. Drop references to old when its
+// retained records are no longer needed.
 //
-// ctx bounds the creation as for CreateStream, and the wait for stream
-// capacity while the records are queued. RecreateStream does not flush: call
+// ctx bounds the creation as for CreateStream, the wait for the teardown of a
+// stream that failed, and the wait for stream capacity while the records are
+// queued. RecreateStream does not flush: call
 // Flush on the new stream to wait for the replayed records.
 //
 // If queuing a record fails, RecreateStream stops the new stream without a
@@ -290,8 +289,26 @@ func (s *SDK) CreateStreamWithProvider(
 // acknowledged may already be durable.
 func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) {
 	const op = "RecreateStream"
-	if old == nil || old.core == nil {
-		return nil, &Error{Op: op, cause: sdkerrors.Mark(fmt.Errorf("stream is required"), sdkerrors.ErrInvalidArgument), retryable: false}
+	if old == nil || old.core == nil || old.recreate == nil {
+		return nil, invalidArgErr(op, fmt.Errorf("stream is required"))
+	}
+	// Claim before the snapshot, so two calls cannot both replay old.
+	src := old.recreate
+	if err := src.claim(op); err != nil {
+		return nil, err
+	}
+	recreated := false
+	defer func() {
+		if recreated {
+			src.state.Store(recreateDone)
+		} else {
+			src.state.Store(recreateAvailable)
+		}
+	}()
+	// A failed stream wakes its Flush callers before its teardown ends, so
+	// wait for the teardown, as Close does, before reading its records.
+	if err := old.core.WaitFailedTeardown(ctx); err != nil {
+		return nil, wrapErr(op, err)
 	}
 	batches, err := old.core.GetUnackedBatches()
 	if err != nil {
@@ -299,7 +316,7 @@ func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) 
 		// does not change either.
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	st, err := s.createStreamConfigured(ctx, op, old.tableName, old.provider, old.config)
+	st, err := s.createStreamConfigured(ctx, op, src.tableName, src.provider, src.config)
 	if err != nil {
 		return nil, err
 	}
@@ -323,6 +340,7 @@ func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) 
 		}
 		batches[i] = nil
 	}
+	recreated = true
 	return st, nil
 }
 
@@ -361,7 +379,7 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 func ColumnsFromDescriptor(raw []byte) (map[string]struct{}, error) {
 	columns, err := columnsFromDescriptor(raw)
 	if err != nil {
-		return nil, &Error{Op: "ColumnsFromDescriptor", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
+		return nil, invalidArgErr("ColumnsFromDescriptor", err)
 	}
 	return columns, nil
 }
@@ -392,7 +410,7 @@ func (s *SDK) createStreamConfigured(
 	sc streamConfig,
 ) (*Stream, error) {
 	if err := validateStreamArgs(tableName, sc); err != nil {
-		return nil, &Error{Op: op, cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
+		return nil, invalidArgErr(op, err)
 	}
 
 	params := stream.StreamParams{
@@ -428,9 +446,7 @@ func (s *SDK) createStreamConfigured(
 	st := &Stream{
 		core:                    core,
 		sdk:                     s,
-		tableName:               tableName,
-		provider:                provider,
-		config:                  sc,
+		recreate:                &recreateSource{tableName: tableName, provider: provider, config: sc},
 		recordType:              sc.recordType,
 		maxBatchRecords:         positiveOrDefault(sc.cfg.MaxBatchRecords, stream.DefaultMaxBatchRecords),
 		maxBufferedPayloadBytes: positiveOrDefault64(sc.cfg.MaxBufferedPayloadBytes, stream.DefaultMaxBufferedPayloadBytes),
