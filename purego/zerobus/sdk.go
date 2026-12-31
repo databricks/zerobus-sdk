@@ -75,10 +75,12 @@ type SDK struct {
 	// WithConnectionPerStream(false) is set; nil otherwise.
 	streamConns         *transport.Shared
 	connectionPerStream bool
-	dialConn            func() (*transport.Conn, error)
+	// dialConn dials a stream connection. With TLS files, its TLS settings
+	// use the file bytes it gets; nil means each handshake reads the files.
+	dialConn func(*tlsFileState) (*transport.Conn, error)
 	// dialUnaryConn dials the connection shared by unary clients. It differs from
 	// dialConn only in keepalive settings.
-	dialUnaryConn func() (*transport.Conn, error)
+	dialUnaryConn func(*tlsFileState) (*transport.Conn, error)
 	// unaryConns is shared by every unary client, dialed on first use and never
 	// used by streams. Guarded by mu.
 	unaryConns *transport.Shared
@@ -181,23 +183,26 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
 
-	dialOpts := []transport.DialOption{
-		transport.WithGRPCDialOptions(grpc.WithUserAgent(ua)),
-	}
-	if cfg.tlsConfig != nil {
-		dialOpts = append(dialOpts, transport.WithTLSConfig(cfg.tlsConfig))
-	}
-	if managed != nil {
-		dialOpts = append(dialOpts, transport.WithTransportCredentials(newGRPCTLSCredentials(*managed)))
-	}
-	if cfg.insecureForTesting {
-		// Testing only. Appended after the TLS credentials, so this option wins.
-		dialOpts = append(dialOpts, transport.WithGRPCDialOptions(
-			grpc.WithTransportCredentials(insecure.NewCredentials())))
+	dialOptions := func(files *tlsFileState, extra ...transport.DialOption) []transport.DialOption {
+		dialOpts := []transport.DialOption{
+			transport.WithGRPCDialOptions(grpc.WithUserAgent(ua)),
+		}
+		if cfg.tlsConfig != nil {
+			dialOpts = append(dialOpts, transport.WithTLSConfig(cfg.tlsConfig))
+		}
+		if managed != nil {
+			dialOpts = append(dialOpts, transport.WithTransportCredentials(newGRPCTLSCredentials(*managed, files)))
+		}
+		if cfg.insecureForTesting {
+			// Testing only. Appended after the TLS credentials, so this option wins.
+			dialOpts = append(dialOpts, transport.WithGRPCDialOptions(
+				grpc.WithTransportCredentials(insecure.NewCredentials())))
+		}
+		return append(dialOpts, extra...)
 	}
 
-	dialConn := func() (*transport.Conn, error) {
-		return transport.Dial(target, dialOpts...)
+	dialConn := func(files *tlsFileState) (*transport.Conn, error) {
+		return transport.Dial(target, dialOptions(files)...)
 	}
 	sdk := newSDK(nil, zerobusEndpoint, ucEndpoint, cfg)
 	if managed != nil && managed.hasFiles() {
@@ -210,9 +215,8 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 			return nil, &Error{Op: "New", cause: err, retryable: false}
 		}
 	}
-	unaryDialOpts := append(append([]transport.DialOption(nil), dialOpts...), transport.WithUnaryKeepalive())
-	sdk.dialUnaryConn = func() (*transport.Conn, error) {
-		return transport.Dial(target, unaryDialOpts...)
+	sdk.dialUnaryConn = func(files *tlsFileState) (*transport.Conn, error) {
+		return transport.Dial(target, dialOptions(files, transport.WithUnaryKeepalive())...)
 	}
 	return sdk, nil
 }
@@ -479,10 +483,10 @@ func (s *SDK) connectionForStream() (*transport.Shared, bool, error) {
 // dialShared returns a connection source over dial with its first connection
 // dialed. With TLS files, the source replaces the connection when the files
 // changed since its dial.
-func (s *SDK) dialShared(dial func() (*transport.Conn, error)) (*transport.Shared, error) {
+func (s *SDK) dialShared(dial func(*tlsFileState) (*transport.Conn, error)) (*transport.Shared, error) {
 	var conns *transport.Shared
 	if s.tlsFiles == nil {
-		conns = transport.NewShared(nil, dial, nil)
+		conns = transport.NewShared(nil, func() (*transport.Conn, error) { return dial(nil) }, nil)
 	} else {
 		watch := &tlsWatch{tls: *s.tlsFiles}
 		conns = transport.NewShared(nil, watch.dialer(dial), watch.changed)

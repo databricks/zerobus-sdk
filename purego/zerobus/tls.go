@@ -156,13 +156,26 @@ func (m managedTLS) currentRoots() (*x509.CertPool, error) {
 	if len(m.caFiles) == 0 {
 		return m.roots, nil
 	}
-	pool := m.roots.Clone()
-	for _, ca := range m.caFiles {
+	caData := make([][]byte, len(m.caFiles))
+	for i, ca := range m.caFiles {
 		data, err := ca.read()
 		if err != nil {
 			return nil, err
 		}
-		certs, err := parseCertificates(data, ca.option)
+		caData[i] = data
+	}
+	return m.rootsFrom(caData)
+}
+
+// rootsFrom returns m.roots plus the certificates in caData, one entry for
+// each CA file in m.caFiles.
+func (m managedTLS) rootsFrom(caData [][]byte) (*x509.CertPool, error) {
+	if m.roots == nil || len(m.caFiles) == 0 {
+		return m.roots, nil
+	}
+	pool := m.roots.Clone()
+	for i, ca := range m.caFiles {
+		certs, err := parseCertificates(caData[i], ca.option)
 		if err != nil {
 			return nil, err
 		}
@@ -255,26 +268,34 @@ type tlsWatch struct {
 	dialed [sha256.Size]byte
 	known  bool
 	// next is the usable change that changed found, for the dial it causes.
-	next    [sha256.Size]byte
+	next    tlsFileState
 	hasNext bool
 }
 
-// dialer wraps dial so each dial records the files it used.
-func (w *tlsWatch) dialer(dial func() (*transport.Conn, error)) func() (*transport.Conn, error) {
+// dialer wraps dial so each dial records the files it used. dial builds the
+// connection's TLS settings from the files it gets, the same bytes the dial
+// records, so a change after the check is seen by the next check. A nil
+// state means that no usable files were read; the handshake reads them.
+func (w *tlsWatch) dialer(dial func(*tlsFileState) (*transport.Conn, error)) func() (*transport.Conn, error) {
 	return func() (*transport.Conn, error) {
 		w.mu.Lock()
-		sum, ok := w.next, w.hasNext
-		w.hasNext = false
+		st, ok := w.next, w.hasNext
+		w.next, w.hasNext = tlsFileState{}, false
 		w.mu.Unlock()
 		if !ok {
 			// No check came first, as on the first dial or after a discard.
-			st, err := w.tls.readFiles()
-			sum, ok = st.sum, err == nil && w.tls.check(st) == nil
+			var err error
+			st, err = w.tls.readFiles()
+			ok = err == nil && w.tls.check(st) == nil
 		}
-		conn, err := dial()
+		files := &st
+		if !ok {
+			files = nil
+		}
+		conn, err := dial(files)
 		if err == nil {
 			w.mu.Lock()
-			w.dialed, w.known = sum, ok
+			w.dialed, w.known = st.sum, ok
 			w.mu.Unlock()
 		}
 		return conn, err
@@ -295,7 +316,7 @@ func (w *tlsWatch) changed() bool {
 		return false
 	}
 	w.mu.Lock()
-	w.next, w.hasNext = st.sum, true
+	w.next, w.hasNext = st, true
 	w.mu.Unlock()
 	return true
 }
@@ -318,13 +339,30 @@ func (m managedTLS) proxyConfig() (*tls.Config, error) {
 // the key's signature schemes. It has no server name: the caller
 // sets it, so crypto/tls checks the name it dialed.
 func (m managedTLS) clientConfig() (*tls.Config, error) {
-	roots, err := m.currentRoots()
+	return m.clientConfigFrom(nil)
+}
+
+// clientConfigFrom is clientConfig built from the file bytes in files. With
+// nil files, it reads the files.
+func (m managedTLS) clientConfigFrom(files *tlsFileState) (*tls.Config, error) {
+	var roots *x509.CertPool
+	var err error
+	if files != nil {
+		roots, err = m.rootsFrom(files.ca)
+	} else {
+		roots, err = m.currentRoots()
+	}
 	if err != nil {
 		return nil, err
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
 	if m.identity != nil {
-		cert, err := m.identity.load()
+		var cert tls.Certificate
+		if files != nil && files.certPEM != nil {
+			cert, err = m.identity.pair(files.certPEM, files.keyPEM)
+		} else {
+			cert, err = m.identity.load()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -385,17 +423,21 @@ func (m managedTLS) verifyChain(state tls.ConnectionState, name string) error {
 type grpcTLSCredentials struct {
 	credentials.TransportCredentials
 	tls managedTLS
+	// files holds the file bytes that the connection's dial checked. Nil
+	// means each handshake reads the files.
+	files *tlsFileState
 }
 
-func newGRPCTLSCredentials(m managedTLS) credentials.TransportCredentials {
+func newGRPCTLSCredentials(m managedTLS, files *tlsFileState) credentials.TransportCredentials {
 	return grpcTLSCredentials{
 		TransportCredentials: credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12}),
 		tls:                  m,
+		files:                files,
 	}
 }
 
 func (c grpcTLSCredentials) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
-	cfg, err := c.tls.clientConfig()
+	cfg, err := c.tls.clientConfigFrom(c.files)
 	if err != nil {
 		_ = raw.Close()
 		return nil, nil, err
@@ -614,6 +656,11 @@ func (s clientIdentitySource) load() (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
+	return s.pair(certPEM, keyPEM)
+}
+
+// pair parses a certificate and key that readPair returned.
+func (s clientIdentitySource) pair(certPEM, keyPEM []byte) (tls.Certificate, error) {
 	if _, err := parseCertificates(certPEM, s.option); err != nil {
 		return tls.Certificate{}, err
 	}

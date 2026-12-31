@@ -56,8 +56,8 @@ func NewWithDial(dial func() (*transport.Conn, error), zerobusEndpoint, ucEndpoi
 		}
 	}
 	sdk := newSDK(conn, zerobusEndpoint, ucEndpoint, cfg)
-	sdk.dialConn = dial
-	sdk.dialUnaryConn = dial
+	sdk.dialConn = func(*tlsFileState) (*transport.Conn, error) { return dial() }
+	sdk.dialUnaryConn = sdk.dialConn
 	return sdk, nil
 }
 

@@ -269,7 +269,7 @@ func TestTLSWatchReportsOnlyUsableChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	watch := &tlsWatch{tls: managed}
-	dial := watch.dialer(func() (*transport.Conn, error) { return nil, nil })
+	dial := watch.dialer(func(*tlsFileState) (*transport.Conn, error) { return nil, nil })
 	mustDial := func() {
 		t.Helper()
 		if _, err := dial(); err != nil {
@@ -311,6 +311,92 @@ func TestTLSWatchReportsOnlyUsableChanges(t *testing.T) {
 	mustDial()
 	write(keyPath, keyTwo)
 	expect("files back to what the check saw", false)
+}
+
+// TestTLSWatchDialUsesCheckedFiles pins that a dial builds its TLS settings
+// from the files that the check read, not from a later read. The files change
+// back between the check and the dial; the connection must still use what the
+// check saw, which is also what the dial records.
+func TestTLSWatchDialUsesCheckedFiles(t *testing.T) {
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client-key.pem")
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	caOne, _ := testPEMPair(t, "ca-one")
+	caTwo, _ := testPEMPair(t, "ca-two")
+	certOne, keyOne := testPEMPair(t, "client-one")
+	certTwo, keyTwo := testPEMPair(t, "client-two")
+	write(caPath, caOne)
+	write(certPath, certOne)
+	write(keyPath, keyOne)
+	managed, err := newManagedTLS(tlsSources{
+		ca: []pemSource{pemFile("WithCACertificateFile", caPath)},
+		identity: &clientIdentitySource{
+			option: "WithClientIdentityFiles",
+			cert:   pemFile("WithClientIdentityFiles", certPath),
+			key:    pemFile("WithClientIdentityFiles", keyPath),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := &tlsWatch{tls: managed}
+	var dialed *tls.Config
+	dial := watch.dialer(func(files *tlsFileState) (*transport.Conn, error) {
+		creds := newGRPCTLSCredentials(managed, files).(grpcTLSCredentials)
+		cfg, err := creds.tls.clientConfigFrom(creds.files)
+		dialed = cfg
+		return nil, err
+	})
+	if _, err := dial(); err != nil {
+		t.Fatal(err)
+	}
+
+	write(caPath, caTwo)
+	write(certPath, certTwo)
+	write(keyPath, keyTwo)
+	if !watch.changed() {
+		t.Fatal("changed = false for a new CA and pair")
+	}
+	write(caPath, caOne)
+	write(certPath, certOne)
+	write(keyPath, keyOne)
+	if _, err := dial(); err != nil {
+		t.Fatal(err)
+	}
+
+	cert, err := dialed.GetClientCertificate(&tls.CertificateRequestInfo{
+		Version:          tls.VersionTLS13,
+		SignatureSchemes: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf.Subject.CommonName != "client-two" {
+		t.Errorf("dial sent client %q, want the checked client-two", leaf.Subject.CommonName)
+	}
+	wantRoots, err := managed.rootsFrom([][]byte{caTwo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dialed.RootCAs.Equal(wantRoots) {
+		t.Error("dial roots are not the checked CA file")
+	}
+	// The dial recorded the checked files, so the files now on disk are a
+	// change that the next check reports.
+	if !watch.changed() {
+		t.Error("changed = false after the files went back")
+	}
 }
 
 // TestHTTPClientSendsNoClientIdentityToHTTPSProxy pins that the handshake
