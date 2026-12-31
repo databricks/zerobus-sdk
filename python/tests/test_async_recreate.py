@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import threading
 
 import pytest
 
@@ -201,3 +202,65 @@ def test_native_recreate_takes_a_keyword_handoff(method):
     assert handoff.kind is inspect.Parameter.KEYWORD_ONLY
     assert handoff.default is None
     assert callable(getattr(_RecreateHandoff, "finish"))
+
+
+class _CrossLoopInner:
+    """A native recreate that outlives the event loop that started it.
+
+    The first call never completes on its loop; the test ends it later from
+    another thread, as the core thread would. Later calls return at once.
+    """
+
+    def __init__(self):
+        self.calls = 0
+        self.handoff = None
+        self.new_stream = object()
+
+    def _recreate(self, old_inner, handoff):
+        self.calls += 1
+        future = asyncio.get_running_loop().create_future()
+        if self.calls == 1:
+            self.handoff = handoff
+        else:
+            handoff.finish(self.new_stream)
+            future.set_result(self.new_stream)
+        return future
+
+    def recreate_stream(self, old_inner, *, handoff=None):
+        return self._recreate(old_inner, handoff)
+
+    def recreate_arrow_stream(self, old_inner, *, handoff=None):
+        return self._recreate(old_inner, handoff)
+
+
+@pytest.mark.parametrize("keep_stream", [True, False], ids=["kept", "none-kept"])
+@pytest.mark.parametrize("make_old, method, wrapper", CASES)
+def test_retry_on_a_new_event_loop_wakes_when_the_recreate_ends(make_old, method, wrapper, keep_stream):
+    fake = _CrossLoopInner()
+    sdk = _sdk(fake)
+    old = make_old()
+
+    async def first():
+        # The timeout cancels the call; the native recreate keeps running.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(getattr(sdk, method)(old), timeout=0.01)
+
+    # The first event loop is closed when asyncio.run returns.
+    asyncio.run(first())
+
+    async def retry():
+        task = asyncio.ensure_future(getattr(sdk, method)(old))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not task.done()
+        # End the first recreate from another thread, as the core thread would.
+        ender = threading.Thread(target=fake.handoff.finish, args=(fake.new_stream if keep_stream else None,))
+        ender.start()
+        ender.join()
+        return await asyncio.wait_for(task, timeout=5)
+
+    new_stream = asyncio.run(retry())
+    assert isinstance(new_stream, wrapper)
+    assert new_stream._inner is fake.new_stream
+    # A kept stream is returned with no second recreate; with none kept, the retry recreates.
+    assert fake.calls == (1 if keep_stream else 2)

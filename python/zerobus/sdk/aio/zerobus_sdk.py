@@ -43,6 +43,7 @@ Example:
 """
 
 import asyncio
+import concurrent.futures
 import threading
 from typing import Any, Iterator, List, Optional, Union
 
@@ -87,7 +88,8 @@ class _RecreateHandoff:
         self._lock = threading.Lock()
         self._stream = None
         self._awaiting = False
-        # (event loop, asyncio.Event) of the native recreate, until it ends.
+        # Completes when the native recreate ends. A concurrent.futures.Future, not an
+        # asyncio one, so a retry on another event loop or thread can wait for it.
         self._running = None
 
     def finish(self, stream=None):
@@ -97,11 +99,9 @@ class _RecreateHandoff:
                 self._stream = stream
             running, self._running = self._running, None
         if running is not None:
-            loop, done = running
             try:
-                loop.call_soon_threadsafe(done.set)
-            except RuntimeError:
-                # The event loop is closed, so no call waits for this recreate.
+                running.set_result(None)
+            except concurrent.futures.InvalidStateError:
                 pass
 
     async def recreate(self, start):
@@ -118,10 +118,11 @@ class _RecreateHandoff:
                         return stream
                     running = self._running
                     if running is None:
-                        self._running = (asyncio.get_running_loop(), asyncio.Event())
+                        self._running = concurrent.futures.Future()
                         break
-                # A cancelled recreate still runs: wait for it to end.
-                await running[1].wait()
+                # A cancelled recreate still runs: wait for it to end. The shield keeps
+                # a cancel of this call from cancelling the shared future.
+                await asyncio.shield(asyncio.wrap_future(running))
             try:
                 recreate = start(self)
             except BaseException:
