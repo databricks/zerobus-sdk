@@ -244,9 +244,60 @@ extern bool    zerobus_arrow_stream_is_closed(CArrowStream *stream);
 
 // Shared cleanup helper (from ffi.go's translation unit).
 extern void zerobus_free_error_message(char *message);
+// Field offsets of the mirrored structs as this preamble lays them out, for
+// the ABI test. cgo merges a C type that both preambles declare into one Go
+// type, so unsafe.Offsetof cannot see a field order that differs in ffi.go.
+typedef struct { const char *type_name; const char *field; size_t offset; } zb_arrow_field_offset;
+#define ZB_ARROW_OFFSET(t, f) { #t, #f, offsetof(t, f) }
+static const zb_arrow_field_offset zb_arrow_field_offsets[] = {
+    ZB_ARROW_OFFSET(CResult, struct_size),
+    ZB_ARROW_OFFSET(CResult, success),
+    ZB_ARROW_OFFSET(CResult, error_message),
+    ZB_ARROW_OFFSET(CResult, is_retryable),
+    ZB_ARROW_OFFSET(CResult, error_code),
+    ZB_ARROW_OFFSET(CResult, grpc_code),
+    ZB_ARROW_OFFSET(CHeader, key),
+    ZB_ARROW_OFFSET(CHeader, value),
+    ZB_ARROW_OFFSET(CHeaders, struct_size),
+    ZB_ARROW_OFFSET(CHeaders, headers),
+    ZB_ARROW_OFFSET(CHeaders, count),
+    ZB_ARROW_OFFSET(CHeaders, error_message),
+    ZB_ARROW_OFFSET(CIdpToken, struct_size),
+    ZB_ARROW_OFFSET(CIdpToken, token),
+    ZB_ARROW_OFFSET(CIdpToken, error_message),
+    ZB_ARROW_OFFSET(CIdpToken, is_retryable),
+    ZB_ARROW_OFFSET(CIdpToken, reserved0),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, struct_size),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, max_inflight_batches),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, recovery),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, recovery_timeout_ms),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, recovery_backoff_ms),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, recovery_retries),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, server_lack_of_ack_timeout_ms),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, flush_timeout_ms),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, connection_timeout_ms),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, ipc_compression),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, has_stream_paused_max_wait_time_ms),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, stream_paused_max_wait_time_ms),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, dictionary_handling),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, reserved0),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, has_create_retries),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, create_retries),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, stats_callback),
+    ZB_ARROW_OFFSET(CArrowStreamConfigurationOptions, stats_user_data),
+    ZB_ARROW_OFFSET(CArrowBatchArray, batches),
+    ZB_ARROW_OFFSET(CArrowBatchArray, lengths),
+    ZB_ARROW_OFFSET(CArrowBatchArray, count),
+};
+static size_t zb_arrow_field_offsets_count(void) {
+    return sizeof(zb_arrow_field_offsets) / sizeof(zb_arrow_field_offsets[0]);
+}
+static zb_arrow_field_offset zb_arrow_field_offset_at(size_t i) { return zb_arrow_field_offsets[i]; }
+
 */
 import "C"
 import (
+	"reflect"
 	"runtime"
 	"unsafe"
 )
@@ -273,6 +324,35 @@ func ffiArrowMirrorStructSizes() map[int32]uintptr {
 		int32(C.ZEROBUS_STRUCT_IDP_TOKEN):                          uintptr(C.sizeof_CIdpToken),
 		int32(C.ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS): uintptr(C.sizeof_CArrowStreamConfigurationOptions),
 		int32(C.ZEROBUS_STRUCT_ARROW_BATCH_ARRAY):                  uintptr(C.sizeof_CArrowBatchArray),
+	}
+}
+
+// ffiArrowMirrorFieldOffsets returns the field offsets of the C structs mirrored in
+// arrow_ffi.go's cgo preamble, as its C compiler lays them out, keyed by struct
+// name and then field name. The ABI test compares them with the expected
+// offsets (pinned in rust/ffi), because a size check alone misses two swapped
+// fields of the same size. A new mirrored field goes in the preamble's
+// zb_arrow_field_offsets table and in headerFieldOffsets (abi_test.go).
+func ffiArrowMirrorFieldOffsets() map[string]map[string]uintptr {
+	out := map[string]map[string]uintptr{}
+	for i := C.size_t(0); i < C.zb_arrow_field_offsets_count(); i++ {
+		entry := C.zb_arrow_field_offset_at(i)
+		typeName := C.GoString(entry.type_name)
+		if out[typeName] == nil {
+			out[typeName] = map[string]uintptr{}
+		}
+		out[typeName][C.GoString(entry.field)] = uintptr(entry.offset)
+	}
+	return out
+}
+
+// ffiArrowMirrorGoTypes returns the Go types cgo made for the structs mirrored in this
+// file's preamble, so the ABI test can check that every field has an expected
+// offset. The types both preambles declare are listed in ffi.go only: cgo merges them into one Go type.
+func ffiArrowMirrorGoTypes() map[string]reflect.Type {
+	return map[string]reflect.Type{
+		"CArrowStreamConfigurationOptions": reflect.TypeOf(C.CArrowStreamConfigurationOptions{}),
+		"CArrowBatchArray":                 reflect.TypeOf(C.CArrowBatchArray{}),
 	}
 }
 
