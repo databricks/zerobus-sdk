@@ -8,6 +8,27 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `recreateStream()` and `recreateArrowStream()` now
+  allow one recreate per source stream
+  ([#1506](https://github.com/databricks/zerobus-sdk/issues/1506)). A second recreate
+  of the same stream, or one that starts while another runs, completes exceptionally
+  with a `NonRetriableException`. Before, each recreate replayed the same
+  unacknowledged records again, so they were written twice. A recreate whose new
+  stream fails to open or to take the replay, or whose returned future is completed
+  (for example with `cancel` or `orTimeout`) before the new stream opens, can be
+  retried; a failed replay may already have re-sent records, so a retry can write them
+  twice. Completing the returned future after replay starts does not stop replay; if
+  that replay fails, the SDK logs the error at warn level. Recreate the source again
+  to learn the outcome. If `get(timeout, unit)` times out, cancel the future; if
+  `cancel` returns false, join it and close the stream. If the error says "the stream
+  is already being recreated", try again later. If it says "the stream was already
+  recreated", replay and flush succeeded, and the SDK closed the new stream, so create
+  a new stream for later records. Otherwise, the call can replay the records; some may
+  be written twice if the first replay sent them before failing.
+
+  Migration: recreate the stream that the recreate returned instead of the original
+  stream again.
+
 - `isClosed()` returns without waiting for stream operations, reports `true` while the stream is closing, and works from an `AckCallback`. It is safe to call while another thread uses the stream. It can return `true` before `close()` returns. Wait for `close()` to return before recreating the stream or calling `getUnacked*`. Other stream methods are still not thread-safe ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
 
 - The deprecated `ZerobusStream.ingestRecord()` waits for queue space before returning and no longer waits for the previous record's acknowledgment ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
@@ -40,6 +61,8 @@
   library built for 1.12.0 or earlier (ABI 9) fails to load with this release.
 
 ### Breaking Changes
+
+- A second recreate of a source stream now fails. See Bug Fixes for migration steps.
 
 ### Deprecations
 
