@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
@@ -92,6 +93,14 @@ func startHTTPConnectProxy(t *testing.T, target string) *url.URL {
 	if err != nil {
 		t.Fatal(err)
 	}
+	serveConnectProxy(t, listener, target)
+	return &url.URL{Scheme: "http", Host: listener.Addr().String()}
+}
+
+// serveConnectProxy serves CONNECT requests on listener, each one tunneled to
+// target, until the test ends.
+func serveConnectProxy(t *testing.T, listener net.Listener, target string) {
+	t.Helper()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -130,7 +139,6 @@ func startHTTPConnectProxy(t *testing.T, target string) *url.URL {
 		_ = listener.Close()
 		<-done
 	})
-	return &url.URL{Scheme: "http", Host: listener.Addr().String()}
 }
 
 func TestHTTPClientVerifiesTLSThroughProxy(t *testing.T) {
@@ -185,5 +193,67 @@ func TestHTTPClientVerifiesTLSThroughProxy(t *testing.T) {
 				t.Fatalf("GET through proxy error = %v, want substring %q", err, tc.wantError)
 			}
 		})
+	}
+}
+
+// TestHTTPClientSendsNoClientIdentityToHTTPSProxy pins that the handshake
+// with an https:// proxy offers no client certificate, also when the proxy asks
+// for one: the client identity is only for the server.
+func TestHTTPClientSendsNoClientIdentityToHTTPSProxy(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The proxy and the client identity reuse the server certificate, which
+	// is valid for 127.0.0.1 and trusted by roots.
+	serverCert := server.TLS.Certificates[0]
+	proxyCerts := make(chan int, 4)
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveConnectProxy(t, tls.NewListener(raw, &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequestClientCert,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			proxyCerts <- len(state.PeerCertificates)
+			return nil
+		},
+	}), server.Listener.Addr().String())
+
+	original := http.DefaultTransport
+	base, ok := original.(*http.Transport)
+	if !ok {
+		t.Fatal("http.DefaultTransport is not an *http.Transport")
+	}
+	proxied := base.Clone()
+	proxied.Proxy = http.ProxyURL(&url.URL{Scheme: "https", Host: raw.Addr().String()})
+	http.DefaultTransport = proxied
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	keyDER, err := x509.MarshalPKCS8PrivateKey(serverCert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Certificate[0]})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	roots := server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	client := newHTTPClient(managedTLS{roots: roots, identity: &clientIdentitySource{
+		option: "WithClientIdentityPEM",
+		cert:   pemBytes("WithClientIdentityPEM", certPEM),
+		key:    pemBytes("WithClientIdentityPEM", keyPEM),
+	}})
+	t.Cleanup(client.CloseIdleConnections)
+	resp, err := client.Get("https://" + net.JoinHostPort("example.com", port))
+	if err != nil {
+		t.Fatalf("GET through the https proxy: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got := <-proxyCerts; got != 0 {
+		t.Fatalf("proxy handshake got %d client certificates, want 0", got)
 	}
 }

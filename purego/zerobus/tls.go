@@ -11,10 +11,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"golang.org/x/net/idna"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -165,6 +168,16 @@ func (m managedTLS) currentRoots() (*x509.CertPool, error) {
 	return pool, nil
 }
 
+// proxyConfig returns the settings for the handshake with an https:// proxy:
+// the same roots as clientConfig, and no client identity.
+func (m managedTLS) proxyConfig() (*tls.Config, error) {
+	roots, err := m.currentRoots()
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, nil
+}
+
 // clientConfig returns the settings for one gRPC or direct HTTP handshake. It
 // loads the client identity before the handshake, so a missing or invalid file
 // fails even when the server does not request a client certificate. It sends
@@ -279,6 +292,7 @@ func newHTTPTransport() *http.Transport {
 // direct TLS connection is verified against the host it dials, IP addresses
 // included. Requests through an HTTP proxy go through TLSClientConfig, which
 // does not see the dialed address, so they fail closed for an IP endpoint.
+// An https:// proxy gets no client identity: it is only for the server.
 // The caller owns the client and should call CloseIdleConnections when done.
 func newHTTPClient(m managedTLS) *http.Client {
 	tr := newHTTPTransport()
@@ -286,12 +300,30 @@ func newHTTPClient(m managedTLS) *http.Client {
 	if dial == nil {
 		dial = newSDKHTTPDialer().DialContext
 	}
+	// net/http also calls DialTLSContext for the hop to an https:// proxy, with
+	// the proxy address. Proxy records those addresses, so that hop is told
+	// apart from a server.
+	var proxyAddrs sync.Map
+	if proxy := tr.Proxy; proxy != nil {
+		tr.Proxy = func(req *http.Request) (*url.URL, error) {
+			u, err := proxy(req)
+			if err == nil && u != nil && u.Scheme == "https" {
+				proxyAddrs.Store(proxyDialAddr(u), struct{}{})
+			}
+			return u, err
+		}
+	}
 	tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, _, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
 		}
-		cfg, err := m.clientConfig()
+		var cfg *tls.Config
+		if _, toProxy := proxyAddrs.Load(addr); toProxy {
+			cfg, err = m.proxyConfig()
+		} else {
+			cfg, err = m.clientConfig()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -330,6 +362,20 @@ func newHTTPClient(m managedTLS) *http.Client {
 	return &http.Client{Timeout: sdkHTTPTimeout, Transport: tr}
 }
 
+// proxyDialAddr returns the address that net/http dials for proxy u: the host
+// in ASCII form and the port, 443 when u names none.
+func proxyDialAddr(u *url.URL) string {
+	host := u.Hostname()
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(host, port)
+}
+
 // parseCertificates returns every CERTIFICATE block in data. Text outside PEM
 // blocks and blocks of other types, such as a private key, are skipped, so a
 // bundle or a combined certificate and key file is accepted. It fails when
@@ -356,7 +402,14 @@ func parseCertificates(data []byte, option string) ([]*x509.Certificate, error) 
 	if len(certs) == 0 {
 		return nil, fmt.Errorf("%s: invalid PEM certificate: no CERTIFICATE block", option)
 	}
-	if begun := bytes.Count(data, []byte("-----BEGIN CERTIFICATE-----")); len(certs) < begun {
+	// pem.Decode finds a marker only at the start of data or of a line, so
+	// count only those, not a marker inside a comment line.
+	marker := []byte("-----BEGIN CERTIFICATE-----")
+	begun := bytes.Count(data, append([]byte("\n"), marker...))
+	if bytes.HasPrefix(data, marker) {
+		begun++
+	}
+	if len(certs) < begun {
 		return nil, fmt.Errorf("%s: invalid PEM certificate: %d of %d CERTIFICATE blocks do not decode", option, begun-len(certs), begun)
 	}
 	return certs, nil
