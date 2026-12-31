@@ -485,6 +485,99 @@ func TestFlightMixedNullableColumnsAcrossChunks(t *testing.T) {
 	}
 }
 
+// TestFlightListViewSlicesAndChunks writes list views at a non-zero offset:
+// a sliced caller batch, and the Flight chunks after the first. Each case
+// must encode, and the sent frames must read back as the input rows.
+func TestFlightListViewSlicesAndChunks(t *testing.T) {
+	const rows, span = 13, 1024
+	listView := arrow.ListViewOf(arrow.PrimitiveTypes.Uint8)
+	largeListView := arrow.LargeListViewOf(arrow.PrimitiveTypes.Uint8)
+	tests := []struct {
+		name   string
+		typ    arrow.DataType
+		column func(t *testing.T) arrow.Array
+	}{
+		{"list view", listView, func(t *testing.T) arrow.Array {
+			return listViewColumn(t, listView, rows, span)
+		}},
+		{"large list view", largeListView, func(t *testing.T) arrow.Array {
+			return listViewColumn(t, largeListView, rows, span)
+		}},
+		{"struct child", arrow.StructOf(arrow.Field{Name: "v", Type: listView, Nullable: true}),
+			func(t *testing.T) arrow.Array {
+				child := listViewColumn(t, listView, rows, span)
+				defer child.Release()
+				column, err := array.NewStructArray([]arrow.Array{child}, []string{"v"})
+				if err != nil {
+					t.Fatalf("NewStructArray: %v", err)
+				}
+				return column
+			}},
+	}
+	for _, test := range tests {
+		schema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: test.typ, Nullable: true}}, nil)
+		column := test.column(t)
+		whole := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+		column.Release()
+		sliced := whole.NewSlice(1, rows)
+		for name, input := range map[string]arrow.RecordBatch{"chunks": whole, "sliced input": sliced} {
+			t.Run(test.name+"/"+name, func(t *testing.T) {
+				protocol := newProtocol(t, schema, Options{})
+				protocol.flightTarget = 4 * span
+				payload, err := protocol.EncodeRecordBatch(input)
+				if err != nil {
+					t.Fatalf("EncodeRecordBatch: %v", err)
+				}
+				if len(payload.chunkRows) < 2 {
+					t.Fatalf("chunks = %d, want at least 2", len(payload.chunkRows))
+				}
+				frames, _, err := protocol.EncodeFlightData(payload, 0)
+				if err != nil {
+					t.Fatalf("EncodeFlightData: %v", err)
+				}
+				reader := readFlightFrames(t, protocol, frames)
+				defer reader.Release()
+				var offset int64
+				for reader.Next() {
+					got := reader.RecordBatch().Column(0)
+					end := offset + int64(got.Len())
+					want := array.NewSlice(input.Column(0), offset, end)
+					equal := array.Equal(want, got)
+					want.Release()
+					if !equal {
+						t.Fatalf("rows %d:%d differ", offset, end)
+					}
+					offset = end
+				}
+				if err := reader.Err(); err != nil {
+					t.Fatalf("read Flight frames: %v", err)
+				}
+				if offset != input.NumRows() {
+					t.Fatalf("decoded %d rows, want %d", offset, input.NumRows())
+				}
+			})
+		}
+		sliced.Release()
+		whole.Release()
+	}
+}
+
+// listViewColumn returns rows list views of span random bytes each.
+func listViewColumn(t *testing.T, typ arrow.DataType, rows, span int) arrow.Array {
+	t.Helper()
+	builder := array.NewBuilder(memory.DefaultAllocator, typ).(array.VarLenListLikeBuilder)
+	defer builder.Release()
+	values := builder.ValueBuilder().(*array.Uint8Builder)
+	random := rand.New(rand.NewPCG(uint64(rows), uint64(span)))
+	for range rows {
+		builder.AppendWithSize(true, span)
+		for range span {
+			values.Append(uint8(random.Uint32()))
+		}
+	}
+	return builder.NewArray()
+}
+
 func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
 	const valueBytes = 3 * 1024 * 1024
 	schema, record := binaryBatch(t, memory.DefaultAllocator, 1, valueBytes)
