@@ -300,7 +300,10 @@ func TestDictionaryNonIntegerIndexTypeIsRejected(t *testing.T) {
 		1, stringIndices.Data().Buffers(), 0, 0, batch.Column(0).Data().Dictionary().(*array.Data))
 	defer data.Release()
 	custom := columnBatch{RecordBatch: batch, cols: []arrow.Array{typedColumn{batch.Column(0), data}}}
-	_, err := p.EncodeRecordBatch(custom)
+	// The core asks for the estimate before it encodes.
+	_, err := p.EstimateRecordBatchRetainedSize(custom)
+	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "is not an integer type")
+	_, err = p.EncodeRecordBatch(custom)
 	assertInvalidIPCContains(t, err, "arrow protocol: RecordBatch is invalid:", "is not an integer type")
 }
 

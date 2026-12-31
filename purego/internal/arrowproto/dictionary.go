@@ -96,6 +96,11 @@ func dictionaryBatchExpansion(batch arrow.RecordBatch) int64 {
 		if col.DataType().ID() != arrow.DICTIONARY {
 			continue
 		}
+		// A custom column can report any index type; report it as invalid.
+		dict, ok := col.DataType().(*arrow.DictionaryType)
+		if !ok || !arrow.IsInteger(dict.IndexType.ID()) {
+			return -1
+		}
 		bound := dictionaryTypedExpansion(col.Data())
 		if bound < 0 {
 			return bound
@@ -241,7 +246,15 @@ func dictionaryIndex(data arrow.ArrayData, row int64) (uint64, bool, bool) {
 	if len(buffers) < 2 || buffers[1] == nil {
 		return 0, false, false
 	}
-	indexType := data.DataType().(*arrow.DictionaryType).IndexType.(arrow.FixedWidthDataType)
+	// A custom column can report any type; only an integer index is readable.
+	dict, ok := data.DataType().(*arrow.DictionaryType)
+	if !ok || !arrow.IsInteger(dict.IndexType.ID()) {
+		return 0, false, false
+	}
+	indexType, ok := dict.IndexType.(arrow.FixedWidthDataType)
+	if !ok {
+		return 0, false, false
+	}
 	width := int64(indexType.Bytes())
 	bytes := buffers[1].Bytes()
 	if width <= 0 || position > (int64(len(bytes))-width)/width || int64(len(bytes)) < width {
@@ -288,11 +301,20 @@ func validateDictionaryColumn(col arrow.Array, dict *arrow.DictionaryType) error
 	if !arrow.IsInteger(dict.IndexType.ID()) {
 		return fmt.Errorf("dictionary index type %s is not an integer type", dict.IndexType)
 	}
+	data := col.Data()
+	indexType := dict.IndexType.(arrow.FixedWidthDataType)
+	bits := uint(indexType.BitWidth())
+	signed := arrow.IsSignedInteger(dict.IndexType.ID())
+	// With no null slot and a signed bound that cannot wrap, arrow-go's own
+	// check is exact.
+	if data.NullN() == 0 && !absentArrayData(data.Dictionary()) &&
+		(!signed || data.Dictionary().Len() < 1<<(bits-1)) {
+		return array.ValidateFull(col)
+	}
 	if err := array.Validate(col); err != nil {
 		return err
 	}
-	data := col.Data()
-	if data.Dictionary() == nil {
+	if absentArrayData(data.Dictionary()) {
 		return nil // Validate allows it only for an empty column
 	}
 	values := array.MakeFromData(data.Dictionary())
@@ -301,14 +323,47 @@ func validateDictionaryColumn(col arrow.Array, dict *arrow.DictionaryType) error
 		return err
 	}
 	limit := uint64(values.Len())
-	if arrow.IsSignedInteger(dict.IndexType.ID()) {
-		bits := uint(dict.IndexType.(arrow.FixedWidthDataType).BitWidth())
+	if signed {
 		limit = min(limit, uint64(1)<<(bits-1))
 	}
-	for row := int64(0); row < int64(data.Len()); row++ {
-		index, valid, readable := dictionaryIndex(data, row)
-		if !readable || (valid && index >= limit) {
-			return fmt.Errorf("dictionary indices: contains out of bounds index")
+	outOfBounds := fmt.Errorf("dictionary indices: contains out of bounds index")
+	buffers := data.Buffers()
+	if len(buffers) < 2 || buffers[1] == nil {
+		return outOfBounds
+	}
+	offset, rows, width := int64(data.Offset()), int64(data.Len()), int64(bits/8)
+	indexBytes := buffers[1].Bytes()
+	if offset < 0 || width <= 0 || offset+rows > int64(len(indexBytes))/width {
+		return outOfBounds
+	}
+	// With no nulls, arrow-go's take reads every index and ignores the bitmap.
+	var bitmap []byte
+	if buffers[0] != nil && data.NullN() != 0 {
+		bitmap = buffers[0].Bytes()
+		if (offset+rows+7)/8 > int64(len(bitmap)) {
+			return outOfBounds
+		}
+	}
+	for position := offset; position < offset+rows; position++ {
+		if bitmap != nil && bitmap[position/8]&(1<<uint(position%8)) == 0 {
+			continue
+		}
+		var index uint64
+		start := position * width
+		switch width {
+		case 1:
+			index = uint64(indexBytes[start])
+		case 2:
+			index = uint64(binary.NativeEndian.Uint16(indexBytes[start:]))
+		case 4:
+			index = uint64(binary.NativeEndian.Uint32(indexBytes[start:]))
+		case 8:
+			index = binary.NativeEndian.Uint64(indexBytes[start:])
+		default:
+			return outOfBounds
+		}
+		if index >= limit {
+			return outOfBounds
 		}
 	}
 	return nil
