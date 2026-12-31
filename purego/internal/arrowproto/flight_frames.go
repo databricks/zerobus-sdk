@@ -3,6 +3,7 @@ package arrowproto
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -278,8 +279,8 @@ type chunkSearch struct {
 }
 
 // planCanonicalChunks splits batch into Flight chunks. batch must be the batch
-// that data encodes, after dictionary hydration. data is decoded only to check
-// the IPC reader limits; the plan is measured on batch.
+// that data encodes, after dictionary hydration. data is decoded to check the
+// IPC reader limits, and for a list view schema the plan is measured on it.
 func (p *Protocol) planCanonicalChunks(data []byte, batch arrow.RecordBatch) ([]int64, int, error) {
 	if len(data) == 0 || batch == nil || batch.NumRows() <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
@@ -289,14 +290,44 @@ func (p *Protocol) planCanonicalChunks(data []byte, batch arrow.RecordBatch) ([]
 		return []int64{batch.NumRows()}, len(data) + 128, nil
 	}
 	// Stream length alone cannot prove whether a message exceeds a reader limit.
-	if int64(len(data)) > p.maxBodyBytes || len(data) > canonicalMetadataLimitBytes {
+	// A list view must be planned on the batch that is sent: at offset 0 the IPC
+	// writer sends a list view's whole child, so the first chunk of the offset-0
+	// decode can be much larger than the same rows of a sliced input.
+	if int64(len(data)) > p.maxBodyBytes || len(data) > canonicalMetadataLimitBytes ||
+		p.hasListView {
 		decoded, err := p.decodeCanonicalIPC(data)
 		if err != nil {
 			return nil, 0, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
 		}
-		decoded.Release()
+		defer decoded.Release()
+		if p.hasListView {
+			batch = decoded
+		}
 	}
 	return p.planChunks(batch, len(data))
+}
+
+// schemaHasListView reports whether any field, at any depth, is a list view.
+func schemaHasListView(schema *arrow.Schema) bool {
+	return slices.ContainsFunc(schema.Fields(), func(field arrow.Field) bool {
+		return typeHasListView(field.Type)
+	})
+}
+
+func typeHasListView(typ arrow.DataType) bool {
+	switch typ := typ.(type) {
+	case *arrow.ListViewType, *arrow.LargeListViewType:
+		return true
+	case *arrow.DictionaryType:
+		return typeHasListView(typ.ValueType)
+	case arrow.ExtensionType:
+		return typeHasListView(typ.StorageType())
+	case arrow.NestedType:
+		return slices.ContainsFunc(typ.Fields(), func(field arrow.Field) bool {
+			return typeHasListView(field.Type)
+		})
+	}
+	return false
 }
 
 func (p *Protocol) planChunks(

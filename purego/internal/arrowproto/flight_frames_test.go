@@ -241,6 +241,47 @@ func TestFlightPlanMatchesSentFrames(t *testing.T) {
 	}
 }
 
+// TestFlightListViewPlansOnDecodedBatch passes a batch that differs from the
+// IPC bytes: a list view plan must come from the decoded bytes, the batch that
+// is sent. At offset 0 the IPC writer sends a list view's whole child, so a
+// plan from a sliced input could understate the sent frames. arrow-go v18.7.0
+// cannot write a list view at a non-zero offset, so the sent frames cannot
+// be compared here.
+func TestFlightListViewPlansOnDecodedBatch(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "bytes", Type: arrow.ListViewOf(arrow.PrimitiveTypes.Uint8), Nullable: true},
+	}, nil)
+	listView := func(rows int) arrow.RecordBatch {
+		builder := array.NewListViewBuilder(memory.DefaultAllocator, arrow.PrimitiveTypes.Uint8)
+		defer builder.Release()
+		values := builder.ValueBuilder().(*array.Uint8Builder)
+		for row := range rows {
+			builder.AppendWithSize(true, 1)
+			values.Append(uint8(row))
+		}
+		column := builder.NewArray()
+		defer column.Release()
+		batch := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
+		t.Cleanup(batch.Release)
+		return batch
+	}
+	protocol := newProtocol(t, schema, Options{})
+	sent := listView(3)
+	data, err := protocol.serialize(sent)
+	if err != nil {
+		t.Fatalf("serialize: %v", err)
+	}
+	// Skip the one-chunk shortcut; the whole batch still fits one chunk.
+	protocol.flightTarget = len(data) + 1023
+	chunkRows, _, err := protocol.planCanonicalChunks(data, listView(5))
+	if err != nil {
+		t.Fatalf("planCanonicalChunks: %v", err)
+	}
+	if !reflect.DeepEqual(chunkRows, []int64{3}) {
+		t.Fatalf("chunk rows = %v, want [3] from the decoded batch", chunkRows)
+	}
+}
+
 // TestFlightPlanningChecksReaderWhenMetadataMayExceedLimit proves that the
 // decode branch runs: the zeroed input is not valid IPC, so only a decode can
 // return the error. The plan alone measures the batch and would succeed.
