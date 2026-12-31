@@ -383,6 +383,37 @@ func TestCoreStreamCloseMemoizesFlushError(t *testing.T) {
 	}
 }
 
+// A CloseContext that runs while a Close waits for its flush returns its own
+// ctx error at once. After the first close ends, it returns that result.
+func TestCoreStreamConcurrentCloseContextHonorsItsContext(t *testing.T) {
+	rpc := newFakeRPC()
+	cfg := testConfig()
+	cfg.FlushTimeout = 5 * time.Second
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	<-rpc.sends
+
+	first := make(chan error, 1)
+	go func() { first <- cs.Close() }()
+	waitCondition(t, cs.closeStarted.Load, time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := cs.CloseContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("concurrent CloseContext error = %v, want context.Canceled", err)
+	}
+	rpc.ack(offset)
+	if err := <-first; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := cs.CloseContext(ctx); err != nil {
+		t.Fatalf("CloseContext after the first close = %v, want its nil result", err)
+	}
+}
+
 func TestCoreStreamCloseContextRechecksOnlyCallerErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -403,6 +434,8 @@ func TestCoreStreamCloseContextRechecksOnlyCallerErrors(t *testing.T) {
 				buf:  newBuffer[encodedMsg](1, 1024),
 				wm:   newWatermark(),
 				done: make(chan struct{}),
+
+				closeDone: make(chan struct{}),
 			}
 			if tc.terminal != nil {
 				cs.wm.fail(tc.terminal)

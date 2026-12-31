@@ -127,6 +127,9 @@ func (s *FlightCore) Close() error { return s.core.Close() }
 // CloseContext bounds the final flush wait and then closes the stream.
 func (s *FlightCore) CloseContext(ctx context.Context) error { return s.core.CloseContext(ctx) }
 
+// CloseFinished reports whether a close or Terminate has ended.
+func (s *FlightCore) CloseFinished() bool { return s.core.CloseFinished() }
+
 // Terminate stops the stream without flushing.
 func (s *FlightCore) Terminate() error { return s.core.Terminate() }
 

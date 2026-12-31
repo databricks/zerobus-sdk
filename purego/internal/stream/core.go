@@ -341,8 +341,10 @@ type CoreStream[Req, Resp any] struct {
 	retainedUnacked []item[Req]
 	termMu          sync.Mutex
 
-	closeOnce sync.Once
-	closeErr  error
+	// closeDone is closed when the first Close, CloseContext or Terminate ends.
+	closeStarted atomic.Bool
+	closeDone    chan struct{}
+	closeErr     error
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
 }
@@ -393,6 +395,7 @@ func NewCoreStream[Req, Resp any](
 		enc:              enc,
 		ackMdl:           ackMdl,
 		buf:              newBuffer[Req](cfg.MaxInflight, cfg.MaxBufferedPayloadBytes),
+		closeDone:        make(chan struct{}),
 		wm:               newWatermark(),
 		dispatcher:       newCallbackDispatcher(callback),
 		clientID:         newClientStreamID(),
@@ -792,12 +795,33 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 }
 
 // CloseContext limits the final flush wait with ctx, then completes teardown.
+// While another close runs, it returns ctx's error if ctx ends first.
 func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
 	return cs.close(ctx, true)
 }
 
+// runClose runs teardown if the caller is the first close.
+func (cs *CoreStream[Req, Resp]) runClose(teardown func()) bool {
+	if !cs.closeStarted.CompareAndSwap(false, true) {
+		return false
+	}
+	defer close(cs.closeDone)
+	teardown()
+	return true
+}
+
+// CloseFinished reports whether a Close, CloseContext or Terminate has ended.
+func (cs *CoreStream[Req, Resp]) CloseFinished() bool {
+	select {
+	case <-cs.closeDone:
+		return true
+	default:
+		return false
+	}
+}
+
 func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bool) error {
-	cs.closeOnce.Do(func() {
+	if !cs.runClose(func() {
 		// Publish closing under the same lock used for the final admission
 		// check. Every successful Ingest is therefore either included in target
 		// or linearizes after this boundary and returns errClosed.
@@ -816,7 +840,15 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bo
 			cs.wm.current() >= target {
 			cs.closeErr = nil
 		}
-	})
+	}) {
+		select {
+		case <-cs.closeDone:
+		case <-ctx.Done():
+			if !cs.CloseFinished() {
+				return ctx.Err()
+			}
+		}
+	}
 	return cs.closeErr
 }
 
@@ -827,10 +859,10 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bo
 // connection is going away and waiting for acknowledgements cannot succeed.
 //
 // It is idempotent, blocks until lifecycle teardown completes, and shares its
-// once-guard with Close, so whichever call runs first decides the result both
+// guard with Close, so whichever call runs first decides the result both
 // report. It returns any terminal stream failure, nil otherwise.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
-	cs.closeOnce.Do(func() {
+	cs.runClose(func() {
 		cs.offsetMu.Lock()
 		cs.closing = true
 		cs.offsetMu.Unlock()
@@ -840,6 +872,7 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 		<-cs.done // wait for the supervisor to exit
 		cs.closeErr = cs.terminalErr()
 	})
+	<-cs.closeDone
 	return cs.closeErr
 }
 
