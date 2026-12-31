@@ -12,7 +12,10 @@
 - Added TLS setters to the SDK builder: CA certificates and a client identity
   (PEM bytes or files), the TLS domain name, and turning off the system CA
   certificates ([#1130](https://github.com/databricks/zerobus-sdk/issues/1130)).
-  Certificate files are read again on each connect.
+  Certificate files are read again on each connect. With the system CA
+  certificates turned off and no CA entry that holds a certificate, stream
+  creation fails with "TLS settings trust no CA certificates: add a PEM CA
+  certificate or keep the system CA certificates".
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
   non-retryable. Stream creation fails after one attempt and a lost stream is
   not reconnected when the server answers with `FailedPrecondition` ("the system

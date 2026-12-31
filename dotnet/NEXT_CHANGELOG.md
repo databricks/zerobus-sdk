@@ -213,7 +213,10 @@
   `TlsDomainName`, and `TlsWithoutNativeRoots`. They add a private CA, set a
   client identity for mutual TLS, override the checked server name, or stop
   trusting the system CA certificates. The PEM methods take the PEM text as a
-  string. The last call between `DisableTls()` and a TLS method wins.
+  string. The last call between `DisableTls()` and a TLS method wins. With
+  `TlsWithoutNativeRoots()` and no CA entry that holds a certificate, stream
+  creation fails with "TLS settings trust no CA certificates: add a PEM CA
+  certificate or keep the system CA certificates".
 
 - `IHeadersProvider` can send binary gRPC metadata. Return the bytes in standard
   base64 (padding optional) under a key that ends in lowercase `-bin`, for example
