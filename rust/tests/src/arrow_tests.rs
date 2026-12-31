@@ -1227,9 +1227,8 @@ mod arrow_flight_tests {
             Ok(())
         }
 
-        /// A caller with no Arrow dependency of its own builds the schema, the batch and
-        /// the IPC bytes through the SDK's re-exported Arrow crates, and the SDK takes
-        /// them (#914).
+        /// Builds the schema, the batch and the IPC bytes only through the SDK's Arrow
+        /// re-exports, and ingests them.
         #[tokio::test]
         async fn test_ingest_through_reexported_arrow_crates(
         ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1285,10 +1284,11 @@ mod arrow_flight_tests {
                 .build_arrow()
                 .await?;
 
-            stream.ingest_batch(batch).await?;
-            stream.ingest_ipc_batch(ipc_bytes.into()).await?;
+            assert_eq!(stream.ingest_batch(batch).await?, 0);
+            assert_eq!(stream.ingest_ipc_batch(ipc_bytes.into()).await?, 1);
             stream.flush().await?;
             assert_eq!(mock_server.get_batch_count().await, 2);
+            assert_eq!(mock_server.get_total_records_received().await, 4);
 
             Ok(())
         }
