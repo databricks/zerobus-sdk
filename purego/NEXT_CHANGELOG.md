@@ -6,6 +6,10 @@
 
 ### Bug Fixes
 
+- `Close` returns nil when the last acknowledgments arrive during teardown, also
+  after `WithFlushTimeout` ended the flush wait or the stream failed later. When
+  the flush wait ends first and the stream has failed, `Close` returns the
+  stream's failure instead of the timeout error.
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
   next retry dials a new one. Previously every retry reused a connection that had
@@ -52,4 +56,4 @@
 ### API Changes
 
 - Added `Stream.CloseContext(ctx)`: `Close` with a `ctx` that bounds the final
-  flush wait. `Close` is unchanged.
+  flush wait.

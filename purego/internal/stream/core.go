@@ -812,10 +812,10 @@ func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
 		cs.offsetMu.Unlock()
 
 		cs.closeErr = cs.flushThrough(ctx, target)
-		// The flush wait returns the bare ctx error when the caller ctx or
+		// The flush wait returns a ctx error when the caller ctx or
 		// FlushTimeout ends first.
-		waitEnded := cs.closeErr == context.Canceled ||
-			cs.closeErr == context.DeadlineExceeded
+		waitEnded := errors.Is(cs.closeErr, context.Canceled) ||
+			errors.Is(cs.closeErr, context.DeadlineExceeded)
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit

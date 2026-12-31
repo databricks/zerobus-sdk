@@ -1460,31 +1460,38 @@ func TestBatchResultAndNegativeWait(t *testing.T) {
 	}
 }
 
-// stallingCloser closes the wrapped connection, then holds Close until release
-// closes. A non-nil result replaces the close result.
+// stallingCloser holds Close until release closes, then closes the wrapped
+// connection. While it holds, the stream's core is torn down but its
+// connection is still open. A non-nil result replaces the close result.
+// coreClosed records whether the stream's core had ended when Close ran.
 type stallingCloser struct {
 	io.Closer
-	closing chan struct{}
-	release chan struct{}
-	result  error
-	calls   atomic.Int32
+	stream     *zerobus.Stream
+	closing    chan struct{}
+	release    chan struct{}
+	result     error
+	calls      atomic.Int32
+	coreClosed atomic.Bool
 }
 
 func (c *stallingCloser) Close() error {
-	c.calls.Add(1)
-	err := c.Closer.Close()
-	close(c.closing)
+	if c.calls.Add(1) == 1 {
+		c.coreClosed.Store(c.stream.IsClosed())
+		close(c.closing)
+	}
 	<-c.release
+	err := c.Closer.Close()
 	if c.result != nil {
 		return c.result
 	}
 	return err
 }
 
-// A CloseContext during another close returns at its ctx while the first close
-// still closes the dedicated connection, and stays registered with the SDK
-// until that close ends. With a live ctx, it returns the first close result.
-// The connection closes once.
+// A CloseContext that arrives after the first close has torn down the core,
+// but before the connection is closed, waits for that close. With an ended ctx
+// it returns the ctx error and the stream stays registered with the SDK until
+// the first close ends. With a live ctx it returns the first close result. The
+// connection closes once, after the core.
 func TestCloseContextDuringConnectionClose(t *testing.T) {
 	errConnClose := errors.New("connection close failed")
 	tests := []struct {
@@ -1493,7 +1500,7 @@ func TestCloseContextDuringConnectionClose(t *testing.T) {
 		closeErr   error
 		wantSecond error
 	}{
-		{name: "ctx ends first", ctxEnds: true, wantSecond: context.DeadlineExceeded},
+		{name: "ctx ended", ctxEnds: true, wantSecond: context.Canceled},
 		{name: "live ctx gets the close result", closeErr: errConnClose, wantSecond: errConnClose},
 	}
 	for _, tc := range tests {
@@ -1512,7 +1519,7 @@ func TestCloseContextDuringConnectionClose(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateStreamWithProvider: %v", err)
 			}
-			closer := &stallingCloser{closing: make(chan struct{}), release: make(chan struct{}), result: tc.closeErr}
+			closer := &stallingCloser{stream: st, closing: make(chan struct{}), release: make(chan struct{}), result: tc.closeErr}
 			zerobus.WrapStreamConn(st, func(c io.Closer) io.Closer { closer.Closer = c; return closer })
 			var releaseOnce sync.Once
 			release := func() { releaseOnce.Do(func() { close(closer.release) }) }
@@ -1529,8 +1536,7 @@ func TestCloseContextDuringConnectionClose(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if tc.ctxEnds {
-				ctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
-				defer cancel()
+				cancel()
 			}
 			second := make(chan error, 1)
 			go func() { second <- st.CloseContext(ctx) }()
@@ -1559,10 +1565,86 @@ func TestCloseContextDuringConnectionClose(t *testing.T) {
 			if n := closer.calls.Load(); n != 1 {
 				t.Fatalf("connection Close calls = %d, want 1", n)
 			}
+			if !closer.coreClosed.Load() {
+				t.Fatal("connection closed before the core ended")
+			}
 			if n := sdk.OpenStreamCount(); n != 0 {
 				t.Fatalf("open streams after close = %d, want 0", n)
 			}
 		})
+	}
+}
+
+// SDK.Close during a Close that waits for its last ack leaves the stream to
+// that close. The ack still arrives, so the close returns nil, and the
+// connection closes once, after the core ended, so a recovery cannot dial a
+// connection that nobody closes.
+func TestSDKCloseDuringFlushingClose(t *testing.T) {
+	srv := &echoServer{streamID: "stream-sdk-close", ingests: make(chan *zerobuspb.EphemeralStreamRequest)}
+	conn := dialEcho(t, srv)
+	sdk, err := zerobus.NewWithDial(func() (*transport.Conn, error) { return conn, nil },
+		"https://ws.zerobus.databricks.com", "https://ws.databricks.com",
+		zerobus.WithConnectionPerStream(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+		zerobus.WithJSON())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	closer := &stallingCloser{stream: st, closing: make(chan struct{}), release: make(chan struct{})}
+	close(closer.release)
+	zerobus.WrapStreamConn(st, func(c io.Closer) io.Closer { closer.Closer = c; return closer })
+	rec := zerobus.JSONRecord([]byte(`{"id":1}`))
+	if _, err := st.IngestRecordOffset(rec); err != nil {
+		t.Fatal(err)
+	}
+	// The server holds each ack until the test reads the request.
+	first := make(chan error, 1)
+	go func() { first <- st.Close() }()
+	// Wait until the close owns the stream: a later ingest is rejected.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, err := st.IngestRecordOffset(rec); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("close did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	sdkDone := make(chan error, 1)
+	go func() { sdkDone <- sdk.Close() }()
+	for sdk.OpenStreamCount() != 0 {
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-closer.closing:
+		t.Fatal("SDK.Close closed the connection under the flushing close")
+	case <-time.After(100 * time.Millisecond):
+	}
+	var closeErr error
+	for done := false; !done; {
+		select {
+		case <-srv.ingests:
+		case closeErr = <-first:
+			done = true
+		case <-time.After(10 * time.Second):
+			t.Fatal("close did not return")
+		}
+	}
+	if closeErr != nil {
+		t.Fatalf("close = %v, want nil", closeErr)
+	}
+	if err := <-sdkDone; err != nil {
+		t.Fatalf("SDK.Close = %v, want nil", err)
+	}
+	if n := closer.calls.Load(); n != 1 {
+		t.Fatalf("connection Close calls = %d, want 1", n)
+	}
+	if !closer.coreClosed.Load() {
+		t.Fatal("connection closed before the core ended")
 	}
 }
 

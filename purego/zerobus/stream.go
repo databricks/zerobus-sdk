@@ -22,11 +22,12 @@ type Stream struct {
 	maxBatchRecords         int
 	maxBufferedPayloadBytes int64
 	streamConn              io.Closer
-	connCloseOnce           sync.Once
-	// connClosed is closed when the first closeStreamConn caller has closed
-	// streamConn; connCloseErr is its result.
-	connClosed   chan struct{}
-	connCloseErr error
+	// closeOnce picks the one caller of CloseContext or terminate that owns
+	// teardown. closeDone is closed when that owner has finished; closeErr is
+	// its result.
+	closeOnce sync.Once
+	closeDone chan struct{}
+	closeErr  error
 	// sdk is the SDK that created this stream. Close deregisters from it so a
 	// long-lived SDK does not retain streams the caller has already closed.
 	sdk *SDK
@@ -130,62 +131,53 @@ func (s *Stream) Close() error {
 }
 
 // CloseContext is Close with a ctx that bounds the final flush wait. If ctx
-// ends first, teardown still runs, and the call can return up to 500 ms later.
-// It returns nil when every record was acknowledged, else the stream's failure
-// or the ctx error; unacknowledged records stay in GetUnackedRecords. Later
-// closes return the same result. One exception: a close that runs during
-// another close returns the ctx error if ctx ends before that close finishes,
-// even when every record is already durable.
+// ends first, teardown still runs: the drain takes up to 500 ms, and closing
+// the dedicated connection can take longer. It returns nil when every record
+// was acknowledged, else the stream's failure or the ctx error; unacknowledged
+// records stay in GetUnackedRecords. Later closes return the same result. One
+// exception: a close that runs during another close returns the ctx error if
+// ctx ends before that close finishes, even when every record is already
+// durable.
 func (s *Stream) CloseContext(ctx context.Context) error {
-	coreErr := s.core.CloseContext(ctx)
-	if !s.core.CloseFinished() {
-		// Another close is still tearing the stream down; it closes the
-		// connection when it ends.
-		return wrapErr("Close", coreErr)
-	}
-	finished, connErr := s.closeStreamConn(ctx)
-	if !finished {
-		// Another close is still closing the connection.
-		return wrapErr("Close", connErr)
-	}
-	err := errors.Join(coreErr, connErr)
-	if s.sdk != nil {
-		s.sdk.forget(s)
-	}
-	return wrapErr("Close", err)
+	return s.shutdown(ctx, func() error { return s.core.CloseContext(ctx) })
 }
 
 // terminate tears down the stream without a final flush (used by SDK.Close).
 func (s *Stream) terminate() error {
-	_, connErr := s.closeStreamConn(context.Background())
-	return wrapErr("Close", errors.Join(s.core.Terminate(), connErr))
+	return s.shutdown(context.Background(), s.core.Terminate)
 }
 
-// closeStreamConn closes the dedicated connection once. The first caller
-// closes it; a later caller waits for that close or for ctx. finished is false
-// only when ctx ended before the close finished; err is then the ctx error.
-func (s *Stream) closeStreamConn(ctx context.Context) (finished bool, err error) {
-	if s.streamConn == nil {
-		return true, nil
-	}
-	first := false
-	s.connCloseOnce.Do(func() { first = true })
-	if first {
-		s.connCloseErr = s.streamConn.Close()
-		close(s.connClosed)
-		return true, s.connCloseErr
+// shutdown runs teardown once. The first caller owns it: it stops the core
+// with stop, then closes the dedicated connection, so a recovery cannot dial a
+// new connection after the close. Every other caller waits for the owner's
+// result or for its own ctx, and never closes the connection itself.
+func (s *Stream) shutdown(ctx context.Context, stop func() error) error {
+	owner := false
+	s.closeOnce.Do(func() { owner = true })
+	if owner {
+		err := stop()
+		if s.streamConn != nil {
+			err = errors.Join(err, s.streamConn.Close())
+		}
+		// Wrap once, so callers share the result without writing to it.
+		s.closeErr = wrapErr("Close", err)
+		if s.sdk != nil {
+			s.sdk.forget(s)
+		}
+		close(s.closeDone)
+		return s.closeErr
 	}
 	select {
-	case <-s.connClosed:
-		return true, s.connCloseErr
+	case <-s.closeDone:
 	case <-ctx.Done():
 		select {
-		case <-s.connClosed:
-			return true, s.connCloseErr
+		case <-s.closeDone:
 		default:
-			return false, ctx.Err()
+			// The owner is still tearing the stream down.
+			return wrapErr("Close", ctx.Err())
 		}
 	}
+	return s.closeErr
 }
 
 // IsClosed reports whether the stream has been closed or has failed terminally.

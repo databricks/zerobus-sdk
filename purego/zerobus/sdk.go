@@ -365,13 +365,13 @@ func (s *SDK) createStreamConfigured(
 	st := &Stream{
 		core:                    core,
 		sdk:                     s,
+		closeDone:               make(chan struct{}),
 		recordType:              sc.recordType,
 		maxBatchRecords:         positiveOrDefault(sc.cfg.MaxBatchRecords, stream.DefaultMaxBatchRecords),
 		maxBufferedPayloadBytes: positiveOrDefault64(sc.cfg.MaxBufferedPayloadBytes, stream.DefaultMaxBufferedPayloadBytes),
 	}
 	if dedicated {
 		st.streamConn = coreConn
-		st.connClosed = make(chan struct{})
 	}
 	if sc.recordType == zerobuspb.RecordType_PROTO {
 		st.jsonConverter, st.jsonConverterErr = dynamicproto.NewFromDescriptorProtoBytes(sc.descriptor)
