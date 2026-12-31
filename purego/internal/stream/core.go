@@ -124,8 +124,9 @@ type Config struct {
 	// StreamPausedMaxWait caps how long the client honors a server-requested
 	// pause before reconnecting: the wait is min(StreamPausedMaxWait, server
 	// duration). Nil means no client cap (wait the full server-requested
-	// duration); an explicit zero means reconnect immediately. A pause carrying
-	// no duration reconnects immediately either way.
+	// duration); an explicit zero skips the wait. A pause carrying no duration
+	// skips it either way. After the wait, acks are still applied until EOF or
+	// the drain timeout.
 	StreamPausedMaxWait *time.Duration
 }
 
@@ -1696,6 +1697,20 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			return handleSendEvent(<-sendEvents)
 		}
 	}
+	// handleQueuedSends handles the send events that are already queued, so an
+	// ack is resolved against every Send that started or completed before it.
+	handleQueuedSends := func() error {
+		for {
+			select {
+			case event := <-sendEvents:
+				if err := handleSendEvent(event); err != nil {
+					return err
+				}
+			default:
+				return nil
+			}
+		}
+	}
 	// drainAfterPause applies acks that arrive after the pause is published,
 	// until EOF, a receive error, or the teardown abort. Rotation half-closes
 	// the stream next, and the server can still ack in-flight records before
@@ -1706,6 +1721,18 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			var ps pauseSignal
 			return err != nil && !errors.As(err, &ps)
 		}
+		// end applies an ack held for an active Send before the drain ends: it
+		// waits for that Send's completion, bounded by DrainTimeout unless
+		// abort is set. The rotation teardown runs on the same deadline, so
+		// the wait does not add to it.
+		end := func(abort bool) {
+			if failed(handleQueuedSends()) {
+				abort = true
+			} else {
+				_ = resolvePendingOnExit(abort)
+			}
+			stopRecv(abort)
+		}
 		for {
 			select {
 			case event := <-sendEvents:
@@ -1714,19 +1741,30 @@ func (cs *CoreStream[Req, Resp]) receiver(
 					return
 				}
 			case <-recvDone:
+				// The pause came with EOF or a receive error, so Recv already
+				// ended.
+				end(false)
 				return
 			case r := <-recvCh:
 				if r.err != nil {
+					end(false)
 					return
 				}
 				classified := cs.ackMdl.classify(r.resp)
-				if classified.failure == unknownResponse ||
-					classified.failure == malformedResponse {
+				if classified.failure == malformedResponse {
+					end(true)
+					return
+				}
+				// A response without an ack, such as another close signal, is skipped.
+				if !classified.hasAck {
+					continue
+				}
+				if failed(handleQueuedSends()) {
 					stopRecv(true)
 					return
 				}
-				if classified.hasAck && failed(applyAck(r.resp, classified.legacyOffset)) {
-					stopRecv(true)
+				if failed(applyAck(r.resp, classified.legacyOffset)) {
+					end(true)
 					return
 				}
 			}
@@ -1834,18 +1872,10 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			return
 		}
 		if classified.hasAck {
-			for {
-				select {
-				case event := <-sendEvents:
-					if err := handleSendEvent(event); err != nil {
-						handleTerminal(err)
-						return
-					}
-				default:
-					goto sendsDrained
-				}
+			if err := handleQueuedSends(); err != nil {
+				handleTerminal(err)
+				return
 			}
-		sendsDrained:
 			if err := applyAck(r.resp, classified.legacyOffset); err != nil {
 				handleTerminal(err)
 				return
@@ -1884,8 +1914,8 @@ func (cs *CoreStream[Req, Resp]) receiver(
 func (cs *CoreStream[Req, Resp]) effectivePauseWait(serverDuration time.Duration) time.Duration {
 	wait := serverDuration
 	// The cap is an upper bound only: min(cap, server duration). An unspecified
-	// server duration stays zero so the stream reconnects immediately, the same as
-	// with no cap set.
+	// server duration stays zero, so the wait is skipped, the same as with no
+	// cap set.
 	if maxWait := cs.cfg.StreamPausedMaxWait; maxWait != nil && *maxWait < wait {
 		wait = *maxWait
 	}

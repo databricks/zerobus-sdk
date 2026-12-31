@@ -2561,9 +2561,9 @@ func TestCoreStreamPauseZeroCapReconnectsImmediately(t *testing.T) {
 	_ = offset
 }
 
-// With a zero pause wait, acks that the server sends after its close signal
-// and before EOF are still applied, so recovery does not send those records
-// again.
+// After a close signal, acks that the server sends after the half-close and
+// before EOF are applied, so recovery does not send those records again. This
+// holds when the pause wait is zero and when a positive wait has ended.
 func TestCoreStreamZeroPauseWaitAppliesAcksBeforeEOF(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -2572,41 +2572,146 @@ func TestCoreStreamZeroPauseWaitAppliesAcksBeforeEOF(t *testing.T) {
 	}{
 		{name: "zero StreamPausedMaxWait", maxWait: durationPtr(0), duration: time.Hour},
 		{name: "zero server duration", duration: 0},
+		{name: "positive wait that ends", duration: 50 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fo := &gracefulThenPlainOpener{first: newGracefulFakeRPC(), second: newFakeRPC()}
+			first, second := newGracefulFakeRPC(), newFakeRPC()
+			fo := pauseDrainStreams(first, second)
 			cfg := testConfig()
 			cfg.DrainTimeout = 2 * time.Second
 			cfg.StreamPausedMaxWait = tc.maxWait
 			cs := newCoreForTest(testParams(), cfg, fo, nil)
 			t.Cleanup(func() { cs.Close() })
 
-			offset, err := cs.Ingest(context.Background(), []byte(`{}`))
-			if err != nil {
-				t.Fatalf("Ingest: %v", err)
-			}
-			<-fo.first.sends
-			fo.first.closeSignalWithDuration(tc.duration)
+			offset := ingestSent(t, cs, first.sends, `{"n":0}`)
+			first.closeSignalWithDuration(tc.duration)
 			select {
-			case <-fo.first.closeSent:
+			case <-first.closeSent:
 			case <-time.After(time.Second):
 				t.Fatal("rotation did not half-close the request stream")
 			}
-			fo.first.ack(offset)
-			fo.first.serverEnd()
+			first.ack(offset)
+			first.serverEnd()
 
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			if err := cs.WaitForOffset(ctx, offset); err != nil {
 				t.Fatalf("ack sent before EOF was not applied: %v", err)
 			}
-			waitCondition(t, func() bool { return fo.openCount() == 2 }, time.Second)
-			time.Sleep(50 * time.Millisecond)
-			if got := len(fo.second.sends); got != 0 {
-				t.Fatalf("replayed %d acknowledged records after rotation", got)
+			expectFirstAfterReopen(t, cs, fo, second, "")
+		})
+	}
+}
+
+// Without EOF, the drain applies the acks that came after the half-close until
+// the drain timeout aborts it; only the records without an ack are sent again.
+func TestCoreStreamPauseDrainWithoutEOFResendsOnlyUnacked(t *testing.T) {
+	first, second := newGracefulFakeRPC(), newFakeRPC()
+	fo := pauseDrainStreams(first, second)
+	cfg := testConfig()
+	cfg.DrainTimeout = 100 * time.Millisecond
+	cfg.StreamPausedMaxWait = durationPtr(0)
+	cs := newCoreForTest(testParams(), cfg, fo, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	acked := ingestSent(t, cs, first.sends, `{"n":0}`)
+	ingestSent(t, cs, first.sends, `{"n":1}`)
+	first.closeSignalWithDuration(0)
+	select {
+	case <-first.closeSent:
+	case <-time.After(time.Second):
+		t.Fatal("rotation did not half-close the request stream")
+	}
+	first.ack(acked)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := cs.WaitForOffset(ctx, acked); err != nil {
+		t.Fatalf("ack sent after the half-close was not applied: %v", err)
+	}
+	expectFirstAfterReopen(t, cs, fo, second, `{"n":1}`)
+}
+
+// A drain that ends on a bad response or a receive error keeps the durability
+// it had, and recovery sends only the records without an ack.
+func TestCoreStreamPauseDrainFailureResendsOnlyUnacked(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(*gracefulFakeRPC)
+	}{
+		{name: "over-ack", fail: func(rpc *gracefulFakeRPC) { rpc.ack(7) }},
+		{name: "malformed ack", fail: (*gracefulFakeRPC).ackWithoutOffset},
+		{name: "receive error", fail: func(rpc *gracefulFakeRPC) {
+			rpc.endErr = status.Error(codes.Unavailable, "server closing")
+			rpc.serverEnd()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := newGracefulFakeRPC(), newFakeRPC()
+			fo := pauseDrainStreams(first, second)
+			cfg := testConfig()
+			cfg.DrainTimeout = 2 * time.Second
+			cfg.StreamPausedMaxWait = durationPtr(0)
+			cs := newCoreForTest(testParams(), cfg, fo, nil)
+			t.Cleanup(func() { cs.Close() })
+
+			acked := ingestSent(t, cs, first.sends, `{"n":0}`)
+			ingestSent(t, cs, first.sends, `{"n":1}`)
+			first.closeSignalWithDuration(0)
+			select {
+			case <-first.closeSent:
+			case <-time.After(time.Second):
+				t.Fatal("rotation did not half-close the request stream")
+			}
+			first.ack(acked)
+			tc.fail(first)
+
+			expectFirstAfterReopen(t, cs, fo, second, `{"n":1}`)
+			if got := cs.wm.current(); got != acked {
+				t.Fatalf("durable offset = %d, want %d", got, acked)
 			}
 		})
 	}
+}
+
+// An ack read in the drain while its Send is still active is kept until that
+// Send completes, also when the server ends the stream first.
+func TestCoreStreamPauseDrainKeepsAckForSlowSend(t *testing.T) {
+	first, second := newControlledSendRPC(), newFakeRPC()
+	fo := pauseDrainStreams(first, second)
+	cfg := testConfig()
+	cfg.DrainTimeout = 2 * time.Second
+	cfg.StreamPausedMaxWait = durationPtr(0)
+	cs := newCoreForTest(testParams(), cfg, fo, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	offset, err := cs.Ingest(context.Background(), []byte(`{"n":0}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	select {
+	case <-first.started:
+	case <-time.After(time.Second):
+		t.Fatal("Send did not start")
+	}
+	first.closeSignalWithDuration(0)
+	first.ack(offset)
+	first.endRecv()
+	select {
+	case <-first.eofRead:
+	case <-time.After(time.Second):
+		t.Fatal("EOF was not read")
+	}
+	// Let the drain take the ack and EOF before the Send completes.
+	time.Sleep(20 * time.Millisecond)
+	first.result <- nil
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := cs.WaitForOffset(ctx, offset); err != nil {
+		t.Fatalf("ack held for the active Send was not applied: %v", err)
+	}
+	expectFirstAfterReopen(t, cs, fo, second, "")
 }
 
 // StreamPausedMaxWait is an upper bound — min(cap, server duration) — so a pause

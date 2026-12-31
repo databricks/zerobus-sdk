@@ -6,12 +6,12 @@
 
 ### Bug Fixes
 
-- When the server asks a stream to close and the pause wait is zero
-  (`WithStreamPausedMaxWait(0)`, or a close signal with no duration), acks that the
-  server sends before it ends the stream are now applied. Before, the stream stopped
-  reading them, and recovery sent those durable records again, so they were written
-  twice. Acks are read until the server ends the stream or the drain timeout
-  (500 ms) passes
+- After the server asks a stream to close, acks that the server sends before it
+  ends the stream are now applied, also after the pause wait ends or when it is
+  zero (`WithStreamPausedMaxWait(0)`, or a close signal with no duration). Before,
+  the stream stopped reading them, and recovery sent those durable records again,
+  so they were written twice. Acks are read until the server ends the stream or
+  the drain timeout passes, at most about 1 s
   ([#1672](https://github.com/databricks/zerobus-sdk/issues/1672)).
 
 - Timeout errors for stream open and unary attempts now report
