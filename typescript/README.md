@@ -854,13 +854,17 @@ const stream = await sdk.createStream(
   '', // client_secret (ignored when headers_provider is provided)
   options,
   {
-    getHeadersCallback: () => [
-      ["authorization", `Bearer ${myToken}`],
+    getHeadersCallback: async () => [
+      ["authorization", `Bearer ${await loadToken()}`],
       ["x-databricks-zerobus-table-name", tableName]
     ]
   }
 );
 ```
+
+The callback runs once, when the stream is created, and may be async. If it throws or rejects, `createStream()` rejects with `Headers callback failed: <message>`, and the error's `cause` is the thrown value. If it returns anything other than an array of string arrays, `createStream()` rejects too. In each pair, elements after the first two are ignored, and a pair with fewer than two elements is skipped.
+
+`createStream()` waits for the callback with no time limit. A callback that fetches a token over the network needs its own timeout, for example `fetch(url, { signal: AbortSignal.timeout(10_000) })`. See [`examples/json/headers_callback.ts`](examples/json/headers_callback.ts).
 
 **Required headers:**
 - `authorization` - Bearer token or other auth header
@@ -901,19 +905,36 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 
 ## Configuration
 
+### Application Name
+
+Pass `applicationName` to the `ZerobusSdk` constructor to name your client and its version,
+conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` of its Zerobus gRPC
+requests, so the server can attribute the traffic to your application. The gRPC library adds its
+own suffix after the SDK value:
+
+```typescript
+const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL, {
+    applicationName: 'my-app/1.0',
+});
+// user-agent: zerobus-sdk-ts/<version> my-app/1.0 <gRPC library suffix>
+```
+
+With a `producerId`, the header is `zerobus-sdk-ts/<version> producer/<id> my-app/1.0`. See
+[ZerobusSdk](#zerobussdk) for both options.
+
 ### Stream Configuration Options
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `recordType` | `RecordType.Proto` | Optional serialization format (`Json` / `Proto` / `Avro`); the schema on `TableProperties` selects it |
-| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. On 32-bit targets, a value above 268,435,455 fails stream creation with a non-retryable error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
+| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. Minimum 1: 0 fails stream creation with a non-retryable error. On 32-bit targets, a value above 268,435,455 fails stream creation with a non-retryable error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
 | `recovery` | true | Enable reconnects after a stream is lost. When false and `createRetries` is unset, the first open also makes only one attempt |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recoveryRetries` | 4 | Maximum number of recovery retries after a stream is lost; also caps first-open retries while `createRetries` is unset and `recovery` is on |
 | `createRetries` | undefined | Maximum retries of a stream's first open, even when `recovery` is off. For both gRPC and Arrow, it must be an integer from 0 to 4294967295 inclusive; otherwise the create call rejects with an invalid-argument error. `recreateStream` and `recreateArrowStream` open new streams using the original stream's options. Reconnects still follow `recovery` and `recoveryRetries`. With `0`, a retryable first-open error fails immediately, and an auth rejection fails without the one-time credential refresh |
 | `flushTimeoutMs` | 300,000 | Timeout for flush operations (ms) |
-| `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms) |
+| `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms). Minimum 1: 0 fails stream creation with a non-retryable error |
 | `streamPausedMaxWaitTimeMs` | undefined | Max wait time during graceful stream close (ms) |
 
 ### Unary Client Options
@@ -1135,6 +1156,13 @@ This method is the **recommended approach** for recovering from stream failures.
 
 **Returns:** Promise resolving to a new `ZerobusStream` with all unacknowledged batches re-ingested
 
+Each stream can be recreated once, so its records are not replayed twice. A second
+recreate of the same stream rejects with `isRetryable: false`; recreate the returned
+stream instead. A recreate that starts while another runs waits for it, then rejects
+the same way if the first one succeeded. A recreate whose new stream fails to open or
+to take the replay can be retried; a failed replay may already have re-sent records, so
+a retry can write them twice.
+
 **Example:**
 ```typescript
 try {
@@ -1181,8 +1209,8 @@ on the first call, so creating the client sends nothing; wrong credentials rejec
 call.
 
 **Rejects at once** for an empty table name, an auth object that does not set exactly one
-variant, an empty `clientId`, `clientSecret` or token, an option out of range (the
-message names the option), or a headers callback that throws or does not return
+variant, an empty or non-string `clientId`, `clientSecret` or token, an option out of range
+(the message names the option), or a headers callback that throws or does not return
 `[name, value]` string pairs that include `authorization` and
 `x-databricks-zerobus-table-name`.
 
@@ -1527,14 +1555,14 @@ Configuration options for stream behavior.
 ```typescript
 interface StreamConfigurationOptions {
     recordType?: RecordType;              // Optional; the schema on TableProperties selects the format. Default: RecordType.Proto
-    maxInflightRequests?: number;         // Default: 1,000,000; at most 268,435,455 on 32-bit targets
+    maxInflightRequests?: number;         // Default: 1,000,000; at least 1; at most 268,435,455 on 32-bit targets
     recovery?: boolean;                   // Default: true
     recoveryTimeoutMs?: number;           // Default: 15,000
     recoveryBackoffMs?: number;           // Default: 2,000
     recoveryRetries?: number;             // Default: 4
     createRetries?: number;               // Integer 0–4294967295; otherwise creation rejects. Default: undefined (follows recovery and recoveryRetries)
     flushTimeoutMs?: number;              // Default: 300,000
-    serverLackOfAckTimeoutMs?: number;    // Default: 60,000
+    serverLackOfAckTimeoutMs?: number;    // Default: 60,000; at least 1
     streamPausedMaxWaitTimeMs?: number;   // Default: undefined (wait for full server duration)
 }
 

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"unicode"
@@ -49,10 +50,22 @@ type HeadersProvider interface {
 	Invalidate(ctx context.Context, tableName string)
 }
 
+type invalidBinaryHeader struct {
+	tableName string
+	key       string
+}
+
+func (e *invalidBinaryHeader) Error() string {
+	return fmt.Sprintf("transport: open %q: header %q is not valid base64", e.tableName, e.key)
+}
+
+func (*invalidBinaryHeader) IsRetryable() bool { return false }
+
 // resolveHeaders fetches the provider's headers for the open attempt and
 // validates that each key and value is safe to send as gRPC metadata, so a
-// malformed header fails loudly here rather than opaquely inside gRPC. It
-// returns nil headers when no provider is set.
+// malformed header fails loudly here rather than opaquely inside gRPC. Binary
+// values in the snapshot hold decoded bytes. It returns nil headers when no
+// provider is set.
 //
 // ctx bounds the GetHeaders call; see HeadersProvider.GetHeaders.
 func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, error) {
@@ -77,10 +90,25 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 		if !isUsableAsHeaderKey(k) {
 			return nil, sdkerrors.Mark(fmt.Errorf("transport: open %q: header key %q is not a valid gRPC metadata key", p.TableName, strings.TrimSpace(k)), sdkerrors.ErrInvalidArgument)
 		}
-		if !isUsableAsHeaderValue(v) {
+		normalized := normalizeHeaderKey(k)
+		if strings.HasSuffix(normalized, "-bin") {
+			// Decode the value as is: surrounding spaces are not base64.
+			value := v
+			// Go's base64 decoder ignores CR and LF; metadata values must not.
+			if strings.ContainsAny(value, "\r\n") {
+				return nil, sdkerrors.Mark(&invalidBinaryHeader{tableName: p.TableName, key: strings.TrimSpace(k)}, sdkerrors.ErrInvalidArgument)
+			}
+			decoded, err := base64.StdEncoding.Strict().DecodeString(value)
+			if err != nil {
+				decoded, err = base64.RawStdEncoding.Strict().DecodeString(value)
+			}
+			if err != nil {
+				return nil, sdkerrors.Mark(&invalidBinaryHeader{tableName: p.TableName, key: strings.TrimSpace(k)}, sdkerrors.ErrInvalidArgument)
+			}
+			snapshot[k] = string(decoded)
+		} else if !isUsableAsHeaderValue(v) {
 			return nil, sdkerrors.Mark(fmt.Errorf("transport: open %q: header %q contains invalid value characters", p.TableName, strings.TrimSpace(k)), sdkerrors.ErrInvalidArgument)
 		}
-		normalized := normalizeHeaderKey(k)
 		if _, exists := seenNormalizedKeys[normalized]; exists {
 			return nil, sdkerrors.Mark(fmt.Errorf("transport: open %q: duplicate header key %q after normalization", p.TableName, normalized), sdkerrors.ErrInvalidArgument)
 		}
@@ -113,7 +141,12 @@ func withStreamMetadataHeaders(ctx context.Context, tableName string, headers ma
 		case mdAuthorization:
 			authValue = value
 		default:
-			md.Set(key, strings.TrimSpace(value))
+			if strings.HasSuffix(key, "-bin") {
+				// Trimming decoded bytes would change the value sent to the server.
+				md.Set(key, value)
+			} else {
+				md.Set(key, strings.TrimSpace(value))
+			}
 		}
 	}
 	md.Set(mdTableName, tableName)

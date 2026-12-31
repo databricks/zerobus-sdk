@@ -60,7 +60,26 @@ public class ZerobusSdkTest {
   void constructsWithApplicationName() {
     assumeNativeLibrary();
     try (ZerobusSdk sdk = new ZerobusSdk(SERVER_ENDPOINT, UNITY_CATALOG_ENDPOINT, "my-app/1.0")) {
-      assertNotNull(sdk);
+      // The native SDK sends this value as the user-agent of its gRPC channels.
+      String userAgent = NativeTestHelper.nativeTestSdkUserAgent(sdk);
+      assertTrue(userAgent.matches("zerobus-sdk-java/\\S+ my-app/1\\.0"), userAgent);
+    }
+  }
+
+  @Test
+  void builderPutsProducerIdBeforeApplicationNameInUserAgent() {
+    assumeNativeLibrary();
+    try (ZerobusSdk sdk =
+        ZerobusSdk.builder()
+            .serverEndpoint(SERVER_ENDPOINT)
+            .unityCatalogEndpoint(UNITY_CATALOG_ENDPOINT)
+            .applicationName("my-app/1.0")
+            .producerId("orders-writer")
+            .build()) {
+      String userAgent = NativeTestHelper.nativeTestSdkUserAgent(sdk);
+      assertTrue(
+          userAgent.matches("zerobus-sdk-java/\\S+ producer/orders-writer my-app/1\\.0"),
+          userAgent);
     }
   }
 

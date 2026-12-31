@@ -10,7 +10,7 @@
 
 #![allow(non_snake_case)]
 
-use crate::async_bridge::{create_completable_future, spawn_and_complete};
+use crate::async_bridge::{create_completable_future, spawn_and_complete, RawHandle, TaskLabel};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::options::{
     apply_persistent_stream_options, extract_stream_options, ExtractedStreamOptions,
@@ -27,11 +27,11 @@ use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use prost_types::DescriptorProto;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 /// Native persistent stream handle stored in Java.
 pub struct NativePersistentStreamHandle {
-    pub stream: Arc<Mutex<PersistentStream>>,
+    pub stream: Arc<RwLock<PersistentStream>>,
     /// Record format, fixed at creation; the ingest paths read it instead of taking it per call.
     pub record_type: RecordType,
     /// The durable stream identity, captured when the stream opens.
@@ -51,29 +51,45 @@ impl NativePersistentStreamHandle {
         })?;
         let resume_watermark = stream.resume_watermark();
         Ok(Self {
-            stream: Arc::new(Mutex::new(stream)),
+            stream: Arc::new(RwLock::new(stream)),
             record_type,
             stream_id,
             resume_watermark,
         })
     }
 
-    pub fn into_raw(self) -> jlong {
-        Box::into_raw(Box::new(self)) as jlong
+    /// A held write lock means a close is running, so it counts as closed. Only close takes the
+    /// write lock.
+    fn is_closed(&self) -> bool {
+        match self.stream.try_read() {
+            Ok(stream) => stream.is_closed(),
+            Err(_) => true,
+        }
     }
 
     /// # Safety
     ///
-    /// The pointer must have been created by `into_raw` and not freed.
+    /// The pointer must have been created by `RawHandle::into_java_handle` and not freed.
     pub unsafe fn from_raw(ptr: jlong) -> Box<Self> {
         Box::from_raw(ptr as *mut Self)
     }
 
     /// # Safety
     ///
-    /// The pointer must have been created by `into_raw` and not freed.
+    /// The pointer must have been created by `RawHandle::into_java_handle` and not freed.
     pub unsafe fn borrow_from_raw(ptr: jlong) -> &'static Self {
         &*(ptr as *const Self)
+    }
+}
+
+impl RawHandle for NativePersistentStreamHandle {
+    fn into_java_handle(self) -> jlong {
+        Box::into_raw(Box::new(self)) as jlong
+    }
+
+    unsafe fn drop_java_handle(raw: jlong) {
+        // Safety: the caller passes an unshared handle from `into_java_handle`.
+        drop(unsafe { Self::from_raw(raw) });
     }
 }
 
@@ -301,34 +317,36 @@ fn native_create_persistent_stream<'local>(
     let sdk = unsafe { NativeSdkHandle::borrow_from_raw(sdk_handle) };
     let sdk_arc = sdk.sdk.clone();
 
-    spawn_and_complete(
-        future_ref,
-        async move {
-            let descriptor_proto = match descriptor_proto_bytes {
-                Some(bytes) => Some(prost::Message::decode(bytes.as_slice()).map_err(|e| {
-                    ZerobusError::InvalidArgument(format!(
-                        "Failed to parse descriptor proto: {}",
-                        e
-                    ))
-                })?),
-                None => None,
-            };
-            let builder = apply_auth(sdk_arc.persistent_stream_builder().table(table_name), auth)?;
-            let builder = match offset_id_seed {
-                Some(seed) => builder.offset_id_seed(seed),
-                None => builder,
-            };
-            open_persistent_stream(
-                builder,
-                format_code,
-                descriptor_proto,
-                extracted_options,
-                resume_stream_id,
-            )
-            .await
+    let label = TaskLabel {
+        operation: if resume_stream_id.is_some() {
+            "resume"
+        } else {
+            "build"
         },
-        |handle| handle.into_raw(),
-    );
+        table: Some(table_name.clone()),
+        stream_id: resume_stream_id.clone(),
+    };
+    spawn_and_complete(label, future_ref, async move {
+        let descriptor_proto = match descriptor_proto_bytes {
+            Some(bytes) => Some(prost::Message::decode(bytes.as_slice()).map_err(|e| {
+                ZerobusError::InvalidArgument(format!("Failed to parse descriptor proto: {}", e))
+            })?),
+            None => None,
+        };
+        let builder = apply_auth(sdk_arc.persistent_stream_builder().table(table_name), auth)?;
+        let builder = match offset_id_seed {
+            Some(seed) => builder.offset_id_seed(seed),
+            None => builder,
+        };
+        open_persistent_stream(
+            builder,
+            format_code,
+            descriptor_proto,
+            extracted_options,
+            resume_stream_id,
+        )
+        .await
+    });
 
     future
 }
@@ -456,7 +474,7 @@ fn native_ingest_record_offset<'local>(
     };
 
     let result = block_on(async {
-        let stream = stream_handle.stream.lock().await;
+        let stream = stream_handle.stream.read().await;
         stream.ingest_record_offset(record).await
     });
 
@@ -508,7 +526,7 @@ fn native_ingest_records_offset<'local>(
     }
 
     let result = block_on(async {
-        let stream = stream_handle.stream.lock().await;
+        let stream = stream_handle.stream.read().await;
         stream.ingest_records_offset(records).await
     });
 
@@ -572,7 +590,7 @@ fn native_wait_for_offset<'local>(
 ) {
     let stream_handle = unsafe { NativePersistentStreamHandle::borrow_from_raw(handle) };
     let result = block_on(async {
-        let stream = stream_handle.stream.lock().await;
+        let stream = stream_handle.stream.read().await;
         stream.wait_for_offset(offset).await
     });
     if let Err(e) = result {
@@ -597,7 +615,7 @@ pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeFl
 fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: jlong) {
     let stream_handle = unsafe { NativePersistentStreamHandle::borrow_from_raw(handle) };
     let result = block_on(async {
-        let stream = stream_handle.stream.lock().await;
+        let stream = stream_handle.stream.read().await;
         stream.flush().await
     });
     if let Err(e) = result {
@@ -622,7 +640,7 @@ pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeCl
 
 fn native_close<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: jlong) {
     let stream_handle = unsafe { NativePersistentStreamHandle::borrow_from_raw(handle) };
-    let result = block_on(async { stream_handle.stream.lock().await.close().await });
+    let result = block_on(async { stream_handle.stream.write().await.close().await });
     if let Err(e) = result {
         throw_from_zerobus_error(&mut env, &e);
     }
@@ -648,7 +666,7 @@ fn native_is_closed<'local>(
     handle: jlong,
 ) -> jboolean {
     let stream_handle = unsafe { NativePersistentStreamHandle::borrow_from_raw(handle) };
-    let is_closed = block_on(async { stream_handle.stream.lock().await.is_closed() });
+    let is_closed = stream_handle.is_closed();
     if is_closed {
         JNI_TRUE
     } else {

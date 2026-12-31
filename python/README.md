@@ -674,14 +674,14 @@ select the format but must match the inferred one, otherwise stream creation rai
 | Option                           | Type            | Default            | Description                                                                                                          |
 | -------------------------------- | --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | `record_type`                    | `RecordType`    | `RecordType.UNSPECIFIED` | Optional; when not `UNSPECIFIED` it must match the format inferred from `TableProperties`                       |
-| `max_inflight_records`           | `int`           | `1000000`          | Maximum number of unacknowledged records. On 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
+| `max_inflight_records`           | `int`           | `1000000`          | Maximum number of unacknowledged records. Minimum 1: 0 makes stream creation raise a non-retryable error. On 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
 | `recovery`                       | `bool`          | `True`             | Enable automatic stream recovery (reconnects after an established stream is lost); with `recovery=False` and `create_retries` unset, a refused first open is not retried |
 | `recovery_timeout_ms`            | `int`           | `15000`            | Timeout for recovery operations (ms)                                                                                 |
 | `recovery_backoff_ms`            | `int`           | `2000`             | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recovery_retries`               | `int`           | `4`                | Maximum number of reconnect attempts after an established stream is lost; while `create_retries` is `None`, also bounds first-open retries when `recovery=True` |
 | `create_retries`                 | `Optional[int]` | `None`             | Maximum retries for a first open, `0` to `4294967295`. `None` = follow `recovery_retries` (retried when `recovery=True`, not when `False`). An integer `n` retries the first open up to `n` times whether or not `recovery` is enabled; other non-retryable errors are not retried. While the first open has at least one retry, one auth rejection is retried once after the credential is refreshed (not with a personal access token, which can't be refreshed), and that retry uses one of the retries; with `0` an auth rejection is not retried. A non-integer value (including `bool`) raises `TypeError`, an integer outside the range raises `ValueError`. Reconnects still follow `recovery` and `recovery_retries`. |
 | `flush_timeout_ms`               | `int`           | `300000`           | Timeout for flush operations (ms)                                                                                    |
-| `server_lack_of_ack_timeout_ms`  | `int`           | `60000`            | Server acknowledgment timeout (ms)                                                                                   |
+| `server_lack_of_ack_timeout_ms`  | `int`           | `60000`            | Server acknowledgment timeout (ms). Minimum 1: 0 makes stream creation raise a non-retryable error |
 | `stream_paused_max_wait_time_ms` | `Optional[int]` | `None`             | Max wait during graceful stream close. `None` = full server duration, `0` = immediate, `x` = min(x, server_duration) |
 | `callback_max_wait_time_ms`      | `Optional[int]` | `5000`             | Max wait for callbacks after `close()`. `None` = wait forever                                                        |
 | `ack_callback`                   | `AckCallback`   | `None`             | Callback invoked once per successfully queued ingest submission that later acknowledges or fails                     |
@@ -727,7 +727,32 @@ failures surface as `ZerobusException` or `NonRetriableException`. `get_unacked_
 and `recreate_stream()` succeed only after the stream has already closed, which a terminal
 failure does. An enqueue failure leaves the stream active, so those calls fail; raise
 the original error and keep the stream. `recreate_stream()` re-queues records that were
-already accepted; it does not retry a payload that failed to enqueue.
+already accepted; it does not retry a payload that failed to enqueue. After a successful
+recreate, a second `recreate_stream()` of the same stream raises `NonRetriableException`,
+so recreate the stream it returned instead. If opening the new stream or replaying the
+records fails, the old stream can be retried, but the retry can write records twice.
+`recreate_arrow_stream()` follows the same rule for batches.
+
+For an async recreate with a timeout, keep the task and shield it from cancellation.
+This lets you await the same recreate instead of sending the records again:
+
+```python
+import asyncio
+
+# sdk and old_stream are already set up.
+task = asyncio.ensure_future(sdk.recreate_stream(old_stream))
+try:
+    new_stream = await asyncio.wait_for(asyncio.shield(task), timeout=30)
+except asyncio.TimeoutError:
+    new_stream = await task
+```
+
+The same pattern works for `recreate_arrow_stream()`. If the recreate task is cancelled,
+the new stream can be lost after records or batches were queued on it, and the old stream
+can be used up. As a fallback, get its unacknowledged records or Arrow batches and ingest
+them into a new stream. This can write data twice because the lost stream may already have
+sent it. For a JSON stream, decode each `bytes` record returned by
+`get_unacked_records()` with `.decode("utf-8")` before ingesting it.
 
 ```python
 from zerobus.sdk.shared import ZerobusException
@@ -946,6 +971,27 @@ TableProperties("catalog.schema.table", avro_schema=json_schema)
 See [Configuration](#configuration) for full parameter list.
 
 ### `AckCallback`
+
+Callbacks run on SDK threads, so do not block them. From a callback, these sync
+calls raise `NonRetriableException`, because they can wait:
+
+- ingests, including `ingest_record_offset()` (it can wait for queue space);
+- `wait_for_offset()`, `wait_for_ack()`, `flush()`, `close()`,
+  `get_unacked_records()` and `get_unacked_batches()`;
+- creating or recreating a stream or unary client, and unary `ingest_record()` and
+  `ingest_records()`.
+
+`zerobus.get_token()` works from a callback, but it blocks the callback thread for
+the whole token request. While it waits, the stream's later callbacks wait too, and
+their acks queue up in memory with no limit (the stream's in-flight limit does not
+cap them). It also holds a runtime thread that the SDK's other streams use.
+
+To write records from a callback, hand them to the thread that owns the stream, for
+example through a `queue.Queue`. In async code, hand them to the event loop with
+`loop.call_soon_threadsafe()` or `asyncio.run_coroutine_threadsafe()`. Getters such
+as `is_closed` and `stream_id` work from a callback. `ingest_record_nowait()` and
+`ingest_records_nowait()` also work, but they drop enqueue errors, and `flush()` can
+return before they queue the record, so a record can be lost with no error.
 
 ```python
 from zerobus.sdk.shared import AckCallback

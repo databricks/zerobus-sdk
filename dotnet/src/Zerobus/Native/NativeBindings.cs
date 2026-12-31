@@ -3,6 +3,7 @@
 
 using System.Reflection;
 using System.Runtime.InteropServices;
+using Apache.Arrow.C;
 
 namespace Databricks.Zerobus.Native;
 
@@ -977,12 +978,12 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream")]
-    public static extern IntPtr SdkRecreateArrowStream(IntPtr sdk, IntPtr stream, ref CResult result);
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream_with_copy")]
+    public static extern IntPtr SdkRecreateArrowStreamWithCopy(IntPtr sdk, IntPtr stream, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream_async")]
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream_with_copy_async")]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool SdkRecreateArrowStreamAsync(
+    public static extern bool SdkRecreateArrowStreamWithCopyAsync(
         IntPtr sdk, IntPtr stream, CreateStreamAsyncCallback callback, IntPtr userData, ref CResult result);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_batch")]
@@ -998,6 +999,23 @@ internal static partial class NativeMethods
         IntPtr stream,
         byte* ipcBytes,
         nuint ipcLen,
+        OffsetAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_c_data")]
+    public static extern unsafe long ArrowStreamIngestCData(
+        IntPtr stream,
+        CArrowArray* array,
+        CArrowSchema* schema,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_c_data_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool ArrowStreamIngestCDataAsync(
+        IntPtr stream,
+        CArrowArray* array,
+        CArrowSchema* schema,
         OffsetAsyncCallback callback,
         IntPtr userData,
         ref CResult result);

@@ -35,12 +35,13 @@ use crate::{
     CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CReconnectReason, CRecord,
     CRecordArray, CRecordType, CResult, CStreamAuth, CStreamConfigurationOptions, CStreamStat,
     CStreamStatCallback, CStreamStatKind, CZerobusToken, CallbackHeadersProvider, ZerobusError,
-    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC,
-    ZEROBUS_FEATURE_AVRO, ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
-    ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
-    ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN,
-    ZEROBUS_STRUCT_LOG_RECORD, ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY,
-    ZEROBUS_STRUCT_RESULT, ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS,
+    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_INVALID_STATE,
+    ZEROBUS_ERROR_PANIC, ZEROBUS_FEATURE_AVRO, ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH,
+    ZEROBUS_FFI_ABI_VERSION, ZEROBUS_STRUCT_ARROW_BATCH_ARRAY,
+    ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_HEADER,
+    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_LOG_RECORD,
+    ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
+    ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS,
     ZEROBUS_STRUCT_STREAM_STAT, ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
@@ -158,7 +159,7 @@ fn create_retries_reaches_grpc_builder() {
             table.as_ptr(),
             ptr::null(),
             0,
-            empty_headers,
+            Some(empty_headers),
             ptr::null_mut(),
             None,
             &opts,
@@ -296,7 +297,7 @@ fn federated_create_retries_cover_legacy_and_auth_based_entry_points() {
                 table.as_ptr(),
                 ptr::null(),
                 0,
-                temporary_idp_error,
+                Some(temporary_idp_error),
                 user_data,
                 None,
                 ptr::null(),
@@ -441,7 +442,7 @@ mod persistent_create_retries {
             table.as_ptr(),
             ptr::null(),
             0,
-            empty_headers,
+            Some(empty_headers),
             ptr::null_mut(),
             None,
             resume_ptr,
@@ -588,7 +589,7 @@ fn temporary_headers_provider_failures_use_first_open_retry_budget() {
             table.as_ptr(),
             ptr::null(),
             0,
-            temporary_error,
+            Some(temporary_error),
             (counts as *const Counts).cast_mut().cast(),
             Some(free_counts),
             &opts,
@@ -646,7 +647,7 @@ fn create_times_out_while_headers_callback_runs() {
         table.as_ptr(),
         ptr::null(),
         0,
-        slow_headers_callback,
+        Some(slow_headers_callback),
         state.user_data(),
         Some(count_slow_headers_free),
         &opts,
@@ -700,7 +701,7 @@ fn recreate_stream_uses_saved_create_retries() {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         ptr::null_mut(),
         None,
         &opts,
@@ -742,6 +743,66 @@ fn recreate_stream_uses_saved_create_retries() {
         1,
         "recreate must use the saved zero retry limit"
     );
+}
+
+#[test]
+fn recreate_stream_rejects_recreating_same_source_twice() {
+    let (server, url, server_task) = start_ffi_mock_server();
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+    assert!(!sdk.is_null());
+
+    let mut opts = default_stream_configuration_options();
+    opts.record_type = 2;
+    opts.recovery_backoff_ms = 0;
+    let table = CString::new("catalog.schema.table").unwrap();
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        Some(empty_headers),
+        ptr::null_mut(),
+        None,
+        &opts,
+        &mut result,
+    );
+    assert!(result.success);
+    assert!(!stream.is_null());
+    assert!(crate::zerobus_stream_close(stream, &mut result));
+    assert!(result.success);
+
+    let recreated = crate::zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+    assert!(!recreated.is_null());
+    assert!(result.success);
+
+    let second_recreated = crate::zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+    assert!(second_recreated.is_null());
+    assert!(!result.success);
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_STATE);
+    assert!(!result.is_retryable);
+    assert!(!result.error_message.is_null());
+    let message = unsafe { CStr::from_ptr(result.error_message) }
+        .to_string_lossy()
+        .into_owned();
+    assert!(message.contains("already recreated"), "{message}");
+    zerobus_free_error_message(result.error_message);
+
+    assert!(crate::zerobus_stream_close(recreated, &mut result));
+    assert!(result.success);
+    crate::zerobus_stream_free(recreated);
+    crate::zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    server_task.abort();
+    let creates = crate::common::RUNTIME
+        .block_on(server.get_create_requests())
+        .len();
+    assert_eq!(creates, 2, "the rejected recreate must not open a stream");
 }
 
 // Helper for c_str_to_string since it's private
@@ -1321,6 +1382,80 @@ fn test_create_stream_options_struct_size_zero_rejected() {
     zerobus_sdk_free(sdk);
 }
 
+// A zero `max_inflight_requests` or `server_lack_of_ack_timeout_ms` can never
+// work, so stream creation must fail with a non-retryable INVALID_ARGUMENT that
+// names the field, before any connection.
+#[test]
+fn test_create_stream_rejects_zero_limits() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let id = CString::new("client-id").unwrap();
+    for field in ["max_inflight_requests", "server_lack_of_ack_timeout_ms"] {
+        let mut options = json_stream_config();
+        match field {
+            "max_inflight_requests" => options.max_inflight_requests = 0,
+            _ => options.server_lack_of_ack_timeout_ms = 0,
+        }
+        let mut result = presumed_success_result();
+        let stream = zerobus_sdk_create_stream(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            id.as_ptr(),
+            &options,
+            &mut result,
+        );
+        assert!(stream.is_null(), "{field}");
+        assert_eq!(
+            result.error_code,
+            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "{field}"
+        );
+        let (success, retryable, message) = drain_result(&mut result);
+        assert!(!success, "{field}");
+        assert!(!retryable, "{message}");
+        assert_eq!(
+            message,
+            format!("Invalid argument: {field} must be greater than 0."),
+        );
+    }
+    zerobus_sdk_free(sdk);
+}
+
+// Arrow streams reject a zero `server_lack_of_ack_timeout_ms` the same way.
+#[test]
+fn test_create_arrow_stream_rejects_zero_ack_timeout() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let id = CString::new("client-id").unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
+    let mut options = default_arrow_config();
+    options.server_lack_of_ack_timeout_ms = 0;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    let (success, retryable, message) = drain_result(&mut result);
+    assert!(!success);
+    assert!(!retryable, "{message}");
+    assert_eq!(
+        message,
+        "Invalid argument: server_lack_of_ack_timeout_ms must be greater than 0."
+    );
+    zerobus_sdk_free(sdk);
+}
+
 // A `max_inflight_requests` above the core crash bound must fail both create
 // entry points with a non-retryable INVALID_ARGUMENT before any connection:
 // a huge value panics the core (`Semaphore::new`) or exceeds what the landing
@@ -1520,7 +1655,7 @@ fn test_create_stream_async_calls_back_on_task_panic() {
             table.as_ptr(),
             ptr::null(),
             0,
-            headers_callback,
+            Some(headers_callback),
             ptr::null_mut(),
             Some(free_user_data),
             &options,
@@ -3168,7 +3303,7 @@ fn tls_connect(builder: *mut crate::CZerobusSdkBuilder) -> CResult {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         ptr::null_mut(),
         None,
         &options,
@@ -3780,7 +3915,7 @@ fn test_async_creates_call_back_after_sdk_free() {
                     table.as_ptr(),
                     ptr::null(),
                     0,
-                    headers_callback,
+                    Some(headers_callback),
                     ptr::null_mut(),
                     None,
                     &opts as *const _,
@@ -4053,7 +4188,7 @@ fn test_arrow_create_empty_schema_is_non_retryable() {
                 table.as_ptr(),
                 schema.as_ptr(),
                 0,
-                empty_headers,
+                Some(empty_headers),
                 ptr::null_mut(),
                 None,
                 ptr::null(),
@@ -4167,7 +4302,7 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         table.as_ptr(),
         ptr::null(),
         0,
-        headers_callback,
+        Some(headers_callback),
         ptr::null_mut(),
         None,
         ptr::null(),
@@ -4767,7 +4902,7 @@ fn test_async_functions_reject_null_callbacks() {
         table.as_ptr(),
         ptr::null(),
         0,
-        headers,
+        Some(headers),
         provider_data,
         Some(free_user_data),
         ptr::null()
@@ -5055,7 +5190,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         table.as_ptr(),
         ptr::null(),
         0,
-        headers_cb,
+        Some(headers_cb),
         ptr::null_mut(),
         None,
         ptr::null(),
@@ -7185,7 +7320,7 @@ fn test_create_stream_with_headers_provider_releases_ack_arc_on_failure() {
         empty_table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         ptr::null_mut(),
         None,
         &options as *const crate::CStreamConfigurationOptions,
@@ -7240,7 +7375,7 @@ fn test_create_stream_with_headers_provider_frees_user_data_on_failure() {
         empty_table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options as *const crate::CStreamConfigurationOptions,
@@ -7290,7 +7425,7 @@ fn test_create_stream_with_headers_provider_async_frees_user_data_on_sync_failur
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options as *const crate::CStreamConfigurationOptions,
@@ -7344,7 +7479,7 @@ fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options,
@@ -7374,7 +7509,7 @@ fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options,
@@ -7428,7 +7563,7 @@ fn test_create_arrow_stream_with_headers_provider_rejects_zero_struct_size() {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options,
@@ -8810,13 +8945,13 @@ fn bad_result_size_still_releases_callback_user_data() {
         result.struct_size = 0;
         let r = &mut result;
         let failed = match entry {
-            0 => headers(s, t, d, 0, h, u, f, o, r).is_null(),
-            1 => !headers_async(s, t, d, 0, h, u, f, o, Some(no_stream), u, r),
-            2 => federated(s, t, d, 0, no_token, u, f, t, t, o, r).is_null(),
-            3 => arrow_headers(s, t, d, 0, h, u, f, ptr::null(), r).is_null(),
-            4 => arrow_federated(s, t, d, 0, no_token, u, f, t, t, ptr::null(), r).is_null(),
+            0 => headers(s, t, d, 0, Some(h), u, f, o, r).is_null(),
+            1 => !headers_async(s, t, d, 0, Some(h), u, f, o, Some(no_stream), u, r),
+            2 => federated(s, t, d, 0, Some(no_token), u, f, t, t, o, r).is_null(),
+            3 => arrow_headers(s, t, d, 0, Some(h), u, f, ptr::null(), r).is_null(),
+            4 => arrow_federated(s, t, d, 0, Some(no_token), u, f, t, t, ptr::null(), r).is_null(),
             #[cfg(feature = "eos")]
-            5 => persistent(s, t, d, 0, h, u, f, t, o, r).is_null(),
+            5 => persistent(s, t, d, 0, Some(h), u, f, t, o, r).is_null(),
             6 => with_auth(s, t, d, 0, &stream_auth, o, r).is_null(),
             7 => !with_auth_async(s, t, d, 0, &stream_auth, o, Some(no_stream), u, r),
             8 => arrow_with_auth(s, t, d, 0, &stream_auth, ptr::null(), r).is_null(),
@@ -8831,6 +8966,92 @@ fn bad_result_size_still_releases_callback_user_data() {
         assert!(failed, "entry {entry}");
         assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
         assert_eq!(result.struct_size, 0, "entry {entry}");
+    }
+}
+
+// A NULL headers or IdP token callback must fail the create, not crash a
+// runtime thread later. The SDK pointer is NULL too, so a callback check that
+// ran after the SDK check would surface as the SDK error instead.
+#[test]
+fn null_auth_callback_fails_create_and_releases_user_data() {
+    #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_headers_provider as persistent;
+    use crate::{
+        zerobus_sdk_create_arrow_stream_with_federated_token as arrow_federated,
+        zerobus_sdk_create_arrow_stream_with_headers_provider as arrow_headers,
+        zerobus_sdk_create_stream_with_federated_token as federated,
+        zerobus_sdk_create_stream_with_headers_provider as headers,
+        zerobus_sdk_create_stream_with_headers_provider_async as headers_async,
+    };
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static FREED: AtomicUsize = AtomicUsize::new(0);
+    static FREED_POINTER: AtomicUsize = AtomicUsize::new(0);
+    static COMPLETED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn free(user_data: *mut c_void) {
+        FREED.fetch_add(1, Ordering::SeqCst);
+        FREED_POINTER.store(user_data as usize, Ordering::SeqCst);
+    }
+    extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {
+        COMPLETED.fetch_add(1, Ordering::SeqCst);
+    }
+    // Never dereferenced: it only shows that `free_user_data` gets `user_data`.
+    const SENTINEL: usize = 0x5e17;
+    let (s, t, d) = (ptr::null_mut(), ptr::null(), ptr::null());
+    let u = SENTINEL as *mut c_void;
+    let (o, f) = (ptr::null(), Some(free as _));
+    let headers_error = "headers_callback must not be NULL";
+    let idp_error = "idp_token_callback must not be NULL";
+    for entry in 0..6 {
+        let mut result = presumed_success_result();
+        let r = &mut result;
+        let (failed, expected) = match entry {
+            0 => (
+                headers(s, t, d, 0, None, u, f, o, r).is_null(),
+                headers_error,
+            ),
+            1 => (
+                !headers_async(s, t, d, 0, None, u, f, o, Some(no_stream), u, r),
+                headers_error,
+            ),
+            2 => (
+                federated(s, t, d, 0, None, u, f, t, t, o, r).is_null(),
+                idp_error,
+            ),
+            3 => (
+                arrow_headers(s, t, d, 0, None, u, f, ptr::null(), r).is_null(),
+                headers_error,
+            ),
+            4 => (
+                arrow_federated(s, t, d, 0, None, u, f, t, t, ptr::null(), r).is_null(),
+                idp_error,
+            ),
+            #[cfg(feature = "eos")]
+            5 => (
+                persistent(s, t, d, 0, None, u, f, t, o, r).is_null(),
+                headers_error,
+            ),
+            #[cfg(not(feature = "eos"))]
+            5 => continue,
+            _ => unreachable!("entry {entry} has no arm"),
+        };
+        assert!(failed, "entry {entry}");
+        assert_eq!(
+            result.error_code, ZEROBUS_ERROR_INVALID_POINTER,
+            "entry {entry}"
+        );
+        assert_eq!(
+            drain_result(&mut result),
+            (false, false, expected.to_string()),
+            "entry {entry}"
+        );
+        assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
+        assert_eq!(
+            FREED_POINTER.swap(0, Ordering::SeqCst),
+            SENTINEL,
+            "entry {entry}"
+        );
+        assert_eq!(COMPLETED.load(Ordering::SeqCst), 0, "entry {entry}");
     }
 }
 
@@ -8934,11 +9155,14 @@ fn arrow_recreate_with_copy_failure_sends_nothing() {
     assert_eq!(outcome.batches.0, outcome.batches.1, "no batch sent");
 }
 
-/// Runs an async copy recreate of a C Data source with one unacknowledged batch,
-/// with `copy` in place of the real copy, then checks that free returns.
-fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopyOutcome {
-    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc, StatsOwner};
-    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
+/// Builds a C Data source with one unacknowledged batch. Batch 0 is acknowledged and
+/// batch 1 stays unacknowledged after the failed flush. The stream is marked as C Data,
+/// so a recreate must reject it or copy batch 1 first.
+fn c_data_source_with_unacked_batch() -> (
+    zerobus_test_support::flight::scripted::MockFlightServer,
+    *mut crate::CZerobusSdk,
+    *mut CArrowStream,
+) {
     use databricks_zerobus_ingest_sdk::internal::mark_arrow_stream_c_data_ingested;
     use zerobus_test_support::flight::scripted::{start_mock_flight_server, MockFlightResponse};
 
@@ -9016,7 +9240,7 @@ fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopy
         table_c.as_ptr(),
         schema_bytes.as_ptr(),
         schema_bytes.len(),
-        no_headers,
+        Some(no_headers),
         ptr::null_mut(),
         None,
         &opts,
@@ -9049,6 +9273,50 @@ fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopy
     // Mark the source as C Data so the copy step runs for its one unacknowledged batch.
     let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
     mark_arrow_stream_c_data_ingested(stream_ref);
+
+    (server, sdk, stream)
+}
+
+// A rejected recreate must leave the C Data source recreatable. The copy recreate
+// that follows succeeds, and only then does a further recreate fail.
+#[test]
+fn arrow_recreate_rejected_c_data_leaves_source_recreatable() {
+    let (_server, sdk, stream) = c_data_source_with_unacked_batch();
+
+    let mut result = unwritten_result();
+    assert!(zerobus_sdk_recreate_arrow_stream(sdk, stream, &mut result).is_null());
+    assert_eq!(
+        (result.success, result.is_retryable, result.error_code),
+        (false, false, ZEROBUS_ERROR_INVALID_ARGUMENT)
+    );
+    zerobus_free_error_message(result.error_message);
+
+    let mut result = unwritten_result();
+    let copied = zerobus_sdk_recreate_arrow_stream_with_copy(sdk, stream, &mut result);
+    assert!(!copied.is_null(), "the copy recreate must open a stream");
+    assert!(result.success, "the copy recreate must succeed");
+
+    let mut result = unwritten_result();
+    assert!(zerobus_sdk_recreate_arrow_stream(sdk, stream, &mut result).is_null());
+    assert_eq!(
+        (result.success, result.is_retryable, result.error_code),
+        (false, false, ZEROBUS_ERROR_INVALID_STATE)
+    );
+    zerobus_free_error_message(result.error_message);
+
+    crate::zerobus_arrow_stream_free(copied);
+    crate::zerobus_arrow_stream_free(stream);
+    zerobus_sdk_free(sdk);
+}
+
+/// Runs an async copy recreate of a C Data source with one unacknowledged batch,
+/// with `copy` in place of the real copy, then checks that free returns.
+fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopyOutcome {
+    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc, StatsOwner};
+    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
+
+    let (server, sdk, stream) = c_data_source_with_unacked_batch();
+    let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
 
     let connections_before = server.connection_count();
     let batches_before = crate::common::RUNTIME.block_on(server.get_batch_count());

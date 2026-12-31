@@ -261,6 +261,7 @@ func (c *UnaryClient) IngestRecord(ctx context.Context, record []byte) (*UnaryIn
 //     Unauthenticated or PermissionDenied rejection invalidates the credential
 //     and uses one retry; a second one is final. A personal access token
 //     provider (zerobus_pat build tag) gets no retry: its rejection is final.
+//     An attempt timeout reports codes.DeadlineExceeded through status.Code.
 //     Retryable reports the classification.
 //   - errors from the headers provider, such as a failed token mint. An
 //     error that implements IsRetryable() bool is retried if it returns true.
@@ -305,6 +306,10 @@ func (e *unaryAttemptTimeout) Error() string {
 }
 
 func (e *unaryAttemptTimeout) IsRetryable() bool { return true }
+
+func (e *unaryAttemptTimeout) GRPCStatus() *status.Status {
+	return stream.TimeoutStatus(e.Error(), nil)
+}
 
 // deniesRetry reports whether err, such as a headers provider's error, marks
 // itself as not retryable.
@@ -379,17 +384,6 @@ func (c *UnaryClient) closedError(attemptErr error) error {
 	return fmt.Errorf("%w (last attempt: %w)", errUnarySDKClosed, attemptErr)
 }
 
-// attemptProvider returns the provider for one attempt. An OAuth provider is
-// shared by concurrent calls, so each attempt gets its own view that
-// invalidates only the token it sent. A custom provider is used as is, and its
-// Invalidate is called as before.
-func (c *UnaryClient) attemptProvider() HeadersProvider {
-	if oauth, ok := c.provider.(*auth.OAuthHeadersProvider); ok {
-		return oauth.ForAttempt()
-	}
-	return c.provider
-}
-
 // sendAttempt makes one attempt, bounded by the per-attempt timeout and ended
 // early by SDK.Close. Getting the headers has half of the timeout, so a stalled
 // token refresh leaves time for the call. After an auth rejection it
@@ -403,7 +397,7 @@ func (c *UnaryClient) sendAttempt(ctx context.Context, body []byte) error {
 	stopOnClose := context.AfterFunc(c.sdk.closeCtx, cancel)
 	defer stopOnClose()
 	attemptDeadline, _ := attemptCtx.Deadline()
-	provider := c.attemptProvider()
+	provider := auth.ForAttempt(c.provider)
 	err := c.conn.InsertRecords(attemptCtx, c.tableName, provider, body, c.cfg.attemptTimeout/2)
 	if err == nil {
 		return nil

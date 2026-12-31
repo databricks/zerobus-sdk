@@ -209,6 +209,8 @@ pub struct ZerobusArrowStream {
     is_closed: Arc<AtomicBool>,
     /// Set when the caller starts closing the stream.
     user_closed: AtomicBool,
+    /// Allows one recreate of this stream to replay its batches.
+    pub(crate) recreate_state: crate::stream::recreate_claim::RecreateState,
     /// Rejects new ingests once terminal finalization or a failed enqueue owns admission.
     admission_closed: Arc<AtomicBool>,
     /// Coordinates one resumable explicit-close request with the recovery supervisor.
@@ -308,6 +310,12 @@ impl ZerobusArrowStream {
         // reject a capacity above `Semaphore::MAX_PERMITS`. The check caps the
         // maximum at it, which matters on 32-bit targets (536,870,911 there).
         crate::stream_options::check_max_inflight_batches(options.max_inflight_batches as u64)?;
+        // The builder rejects it too; recreate reuses the source's options
+        // without a builder.
+        crate::stream_options::check_greater_than_zero(
+            "server_lack_of_ack_timeout_ms",
+            options.server_lack_of_ack_timeout_ms,
+        )?;
 
         let validation_started_at = Instant::now();
         configured_deadline(
@@ -358,6 +366,7 @@ impl ZerobusArrowStream {
             _last_ack_rx,
             is_closed,
             user_closed: AtomicBool::new(false),
+            recreate_state: Default::default(),
             admission_closed,
             close,
             supervisor_task,

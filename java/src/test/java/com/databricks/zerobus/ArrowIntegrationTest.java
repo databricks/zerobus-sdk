@@ -324,6 +324,11 @@ public class ArrowIntegrationTest {
       ZerobusArrowStream newStream = sdk.recreateArrowStream(stream).join();
 
       try {
+        java.util.concurrent.CompletionException again =
+            assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () -> sdk.recreateArrowStream(stream).join());
+        assertEquals(RecreateGuard.CONSUMED_MESSAGE, again.getCause().getMessage());
         try (VectorSchemaRoot batch = VectorSchemaRoot.create(SCHEMA, allocator)) {
           LargeVarCharVector nameVector = (LargeVarCharVector) batch.getVector("device_name");
           IntVector tempVector = (IntVector) batch.getVector("temp");

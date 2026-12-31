@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -349,6 +351,27 @@ func TestCoreStreamWaitForOffsetNoDeadlineStillTimesOut(t *testing.T) {
 	}
 	if time.Since(start) > 500*time.Millisecond {
 		t.Fatalf("WaitForOffset exceeded FlushTimeout hard cap: %v", time.Since(start))
+	}
+}
+
+// endedCallerCtx models a caller context that ends right after FlushTimeout
+// fires: Err already reports the end, but Done was still open when
+// WaitForOffset bounded it.
+type endedCallerCtx struct{ context.Context }
+
+func (endedCallerCtx) Err() error { return context.Canceled }
+
+func TestCoreStreamWaitForOffsetFlushTimeoutKeepsTypeAfterCallerEnds(t *testing.T) {
+	rpc := newFakeRPC()
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+	t.Cleanup(func() { cs.Close() })
+
+	err := cs.WaitForOffset(endedCallerCtx{context.Background()}, 42)
+	var timeout *deadlineExceeded
+	if !errors.As(err, &timeout) {
+		t.Fatalf("want the SDK's own timeout error, got %T %v", err, err)
 	}
 }
 
@@ -1688,6 +1711,43 @@ func TestCoreStreamCloseRacingLiveAuthRejectionStillInvalidates(t *testing.T) {
 	}
 }
 
+// Each open gets its own per-attempt view of the shared OAuth provider, so the
+// transport's handshake-timeout Invalidate drops only the token that attempt
+// sent.
+func TestCoreStreamOpenGetsOwnOAuthAttemptProvider(t *testing.T) {
+	shared, err := auth.NewOAuthHeadersProvider(
+		"id", "secret", "https://ws.zerobus.databricks.com", "https://ws.cloud.databricks.com",
+	)
+	if err != nil {
+		t.Fatalf("NewOAuthHeadersProvider: %v", err)
+	}
+	params := testParams()
+	params.HeadersProvider = shared
+	cfg := testConfig()
+	cfg.CreateRetries = ptrInt(2)
+	cfg.RecoveryBackoff = time.Millisecond
+	opener := &paramsRecordingOpener{err: status.Error(codes.Unavailable, "try again")}
+	cs := newCoreForTest(params, cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, cs.IsClosed, time.Second)
+	providers := opener.openedProviders()
+	if len(providers) != 3 {
+		t.Fatalf("Open attempts = %d, want 3 with CreateRetries = 2", len(providers))
+	}
+	seen := make(map[*auth.OAuthAttemptProvider]bool)
+	for i, p := range providers {
+		view, ok := p.(*auth.OAuthAttemptProvider)
+		if !ok {
+			t.Fatalf("Open %d provider = %T, want *auth.OAuthAttemptProvider", i, p)
+		}
+		if seen[view] {
+			t.Fatalf("Open %d reused an earlier attempt's provider", i)
+		}
+		seen[view] = true
+	}
+}
+
 func TestCoreStreamInitialAuthRejectionRefreshesOnce(t *testing.T) {
 	for _, code := range []codes.Code{codes.Unauthenticated, codes.PermissionDenied} {
 		t.Run(code.String(), func(t *testing.T) {
@@ -2072,6 +2132,46 @@ func TestWatermarkAlreadyCancelledContextReturnsImmediately(t *testing.T) {
 		}
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("waitFor missed context cancellation")
+	}
+}
+
+func TestWatermarkTargetReachedAsContextEndsReturnsNil(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWatermark()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() { done <- w.waitFor(ctx, 5) }()
+		// Wait until the waiter blocks in cond.Wait, then move the watermark to
+		// the target and end the context before the waiter can take the lock
+		// back. The waiter must re-check the offset after it wakes up.
+		synctest.Wait()
+		w.mu.Lock()
+		w.offset = 5
+		cancel()
+		w.mu.Unlock()
+		w.cond.Broadcast()
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("waitFor = %v, want nil for an acknowledged target", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("waitFor did not return")
+		}
+	})
+}
+
+func TestWatermarkEndedContextWithReachedTargetReturnsNil(t *testing.T) {
+	w := newWatermark()
+	w.advance(5)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := w.waitFor(ctx, 5); err != nil {
+		t.Fatalf("waitFor = %v, want nil for an acknowledged target", err)
 	}
 }
 

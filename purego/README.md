@@ -108,6 +108,12 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
 
+For every `HeadersProvider`, on streams and unary calls, give the value of a key
+that ends in `-bin` (in any case) as standard base64, padded or unpadded, with no
+surrounding spaces. The SDK decodes it and sends the bytes. Invalid base64 fails
+stream creation or the unary call without retry. On a stream reconnect, it ends
+the stream.
+
 When the server rejects credentials, the SDK calls the provider's `Invalidate`.
 On the first open, the SDK retries once so a refreshed credential can be sent,
 provided the first-open retry budget has a retry left. The built-in PAT provider
@@ -388,6 +394,24 @@ if err := stream.Flush(); err != nil {
     log.Fatalf("flush (retryable=%t): %v", zerobus.Retryable(err), err)
 }
 ```
+
+When one of the SDK's own timeouts expires, `status.Code(err)` reports
+`codes.DeadlineExceeded`:
+
+- A stream open or reconnect attempt runs past `WithRecoveryTimeout` (retryable).
+- A unary attempt runs past `WithUnaryLackOfAckTimeout` (retryable).
+- A stream gets no acknowledgment within `WithLackOfAckTimeout` (retryable).
+- `Flush`, `WaitForOffset` or `Close` waits past `WithFlushTimeout` (not retryable).
+
+When your own context ends first on a stream call, the error keeps your context's
+error and is not reported as `codes.DeadlineExceeded`. A unary call also wraps its
+last attempt's error, so `status.Code` can report that attempt's code,
+`codes.DeadlineExceeded` included; use `errors.Is(err, ctx.Err())` to detect your own
+deadline. Use `status.Code`, not
+`errors.Is(err, context.DeadlineExceeded)`, to detect these timeouts: the
+lack-of-acknowledgment error does not wrap `context.DeadlineExceeded`. When the
+server's own status arrives as an open attempt times out, `status.Code` reports
+that status instead. Use `Retryable(err)` to check each error.
 
 ## Recovery
 

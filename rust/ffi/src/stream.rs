@@ -122,17 +122,13 @@ pub(crate) enum StreamCreateAuth {
 // checks the result buffer. Providers take the free hook when constructed.
 pub(crate) struct StreamAuthOwner(CStreamAuth);
 
-fn free_stream_auth_user_data(free: HeadersProviderFreeCallback, user_data: *mut std::ffi::c_void) {
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free(user_data))).is_err() {
-        tracing::error!("stream auth free callback panicked; contained at FFI boundary");
-    }
-}
-
 impl Drop for StreamAuthOwner {
     fn drop(&mut self) {
-        if let Some(free) = self.0.free_user_data.take() {
-            free_stream_auth_user_data(free, self.0.user_data);
-        }
+        release_user_data(
+            self.0.user_data,
+            self.0.free_user_data.take(),
+            "stream auth",
+        );
     }
 }
 
@@ -153,9 +149,7 @@ impl StreamAuthOwner {
                             .add(std::mem::offset_of!(CStreamAuth, free_user_data))
                             .cast::<Option<HeadersProviderFreeCallback>>()
                             .read_unaligned();
-                        if let Some(free) = free {
-                            free_stream_auth_user_data(free, user_data);
-                        }
+                        release_user_data(user_data, free, "stream auth");
                     }
                 }
                 Err(error)
@@ -1090,6 +1084,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 ///
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
+///
+/// `headers_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -1111,6 +1109,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: construct the provider Arc *before* any fallible work. It
         // owns `user_data`, so on every error path below its Drop invokes
         // `free_user_data` exactly once. This gives the caller one contract —
@@ -1206,8 +1213,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
 ///
-/// `callback` must not be NULL. A NULL callback returns false with a
-/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+/// `callback` and `headers_callback` must not be NULL. A NULL one returns
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and
+/// schedules no task; `free_user_data` is still called when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
     sdk: *mut CZerobusSdk,
@@ -1231,6 +1239,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         return false;
     }
     ffi_guard(result, false, move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return false;
+        };
         // INVARIANT: construct the provider Arc *before* any fallible work (as the
         // synchronous path does). It owns `user_data`, so its Drop invokes
         // `free_user_data` exactly once on every path — including the synchronous
@@ -1350,6 +1367,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
 ///
 /// The caller must never free `user_data` itself, not even when create fails.
 /// `free_user_data` may run on an internal SDK thread.
+///
+/// `idp_token_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
     sdk: *mut CZerobusSdk,
@@ -1372,6 +1393,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(idp_token_callback) = require_callback(
+            idp_token_callback,
+            "idp_token_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
@@ -1432,6 +1462,13 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
 /// Recreate a stream from an existing stream
 /// This is used for recovery scenarios where the stream needs to be re-established
 ///
+/// Each stream can be recreated once: after success, recover from the new
+/// stream. Recreating the same source again, or while another recreate of it
+/// runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error, so its
+/// records are not replayed twice. A recreate whose new stream fails to open or
+/// to take the replay can be retried; a failed replay may already have re-sent
+/// records, so a retry can write them twice.
+///
 /// Once this call has taken its stream reference, `zerobus_stream_free` drops
 /// only the caller's reference and this call finishes normally. The caller must
 /// not free the handle while this call is starting.
@@ -1487,6 +1524,7 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
 }
 
 /// Recreate a stream from an existing stream on a background task.
+/// Each stream can be recreated once, as for `zerobus_sdk_recreate_stream`.
 /// The callback is invoked exactly once — including when the recreate task
 /// panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
 /// The SDK handle must be valid during this call; free must not race its start.
@@ -3160,6 +3198,8 @@ async fn checked_arrow_recreate(
     stream: &ZerobusArrowStream,
     mode: ArrowRecreateMode,
 ) -> ZerobusResult<ZerobusArrowStream> {
+    // Claim before the snapshot, so two recreates cannot both replay it.
+    let source = capture_arrow_recreate_source(stream)?;
     // Check after the closed snapshot: C Data is marked before batch admission.
     // An earlier check could miss a batch admitted just before closure.
     let mut batches = stream.get_unacked_batches().await?;
@@ -3175,7 +3215,6 @@ async fn checked_arrow_recreate(
             }
         }
     }
-    let source = capture_arrow_recreate_source(stream);
     recreate_arrow_stream_from_source(sdk, source, batches).await
 }
 
@@ -3186,6 +3225,8 @@ pub(crate) async fn checked_arrow_recreate_with_copy_async(
     pending: StatsOwner,
     copy: CopyBatchFn,
 ) -> ZerobusResult<ArrowStreamHandle> {
+    // Claim before the snapshot, as above.
+    let source = capture_arrow_recreate_source(&stream)?;
     // Check the C Data flag only after taking the closed snapshot, as above.
     let mut batches = stream.get_unacked_batches().await?;
     if arrow_stream_has_ingested_c_data(&stream) {
@@ -3210,7 +3251,6 @@ pub(crate) async fn checked_arrow_recreate_with_copy_async(
     } else {
         drop(copy_guard);
     }
-    let source = capture_arrow_recreate_source(&stream);
     drop(stream);
     let recreated = recreate_arrow_stream_from_source(sdk, source, batches).await?;
     Ok(ArrowStreamHandle::new(recreated, pending))
@@ -3251,9 +3291,12 @@ pub(crate) fn schedule_arrow_recreate_with_copy_async(
 /// The recreated stream uses the same stats callback and user data; its offsets
 /// and attempts start over, events carry no stream id, and recreation emits no
 /// `RECONNECTED` event.
-/// After success, recover from the new stream; recreating from the same source
-/// again re-sends its batches. A failed recreate may already have re-sent batches;
-/// retrying can send them twice.
+/// Each stream can be recreated once: after success, recover from the new
+/// stream. Recreating the same source again, or while another recreate of it
+/// runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+/// recreate whose new stream fails to open or to take the replay can be retried;
+/// a failed replay may already have re-sent batches, so a retry can send them
+/// twice.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
     sdk: *mut CZerobusSdk,
@@ -3317,9 +3360,12 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 /// The recreated stream uses the same stats callback and user data; its offsets
 /// and attempts start over, events carry no stream id, and recreation emits no
 /// `RECONNECTED` event.
-/// After success, recover from the new stream; recreating from the same source
-/// again re-sends its batches. A failed recreate may already have re-sent batches;
-/// retrying can send them twice.
+/// Each stream can be recreated once: after success, recover from the new
+/// stream. Recreating the same source again, or while another recreate of it
+/// runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+/// recreate whose new stream fails to open or to take the replay can be retried;
+/// a failed replay may already have re-sent batches, so a retry can send them
+/// twice.
 /// To retry after a failure, keep the source until the callback reports success.
 /// Returns false without a callback on validation failure. Otherwise the callback
 /// runs once on an SDK runtime thread, possibly before return. The SDK handle must be
@@ -3401,9 +3447,12 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
 /// with `zerobus_arrow_stream_free`.
 /// The new stream uses the source's table, options, and auth callback with its
 /// `user_data`; `free_user_data` runs after the last of these streams is freed.
-/// After success, recover from the new stream; recreating from the same source
-/// again re-sends its batches. A failed recreate may already have re-sent batches;
-/// retrying can send them twice.
+/// Each stream can be recreated once: after success, recover from the new
+/// stream. Recreating the same source again, or while another recreate of it
+/// runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+/// recreate whose new stream fails to open or to take the replay can be retried;
+/// a failed replay may already have re-sent batches, so a retry can send them
+/// twice.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
     sdk: *mut CZerobusSdk,
@@ -3468,9 +3517,12 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
 /// `zerobus_arrow_stream_free`.
 /// The new stream uses the source's table, options, and auth callback with its
 /// `user_data`; `free_user_data` runs after the last of these streams is freed.
-/// After success, recover from the new stream; recreating from the same source
-/// again re-sends its batches. A failed recreate may already have re-sent batches;
-/// retrying can send them twice.
+/// Each stream can be recreated once: after success, recover from the new
+/// stream. Recreating the same source again, or while another recreate of it
+/// runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+/// recreate whose new stream fails to open or to take the replay can be retried;
+/// a failed replay may already have re-sent batches, so a retry can send them
+/// twice.
 /// To retry after a failure, keep the source until the callback reports success.
 /// Returns false without a callback on validation failure, including an invalid
 /// SDK or stream pointer. Otherwise the callback runs once on an SDK runtime

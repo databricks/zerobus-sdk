@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -116,7 +117,8 @@ superviseLoop:
 		if !openedOnce {
 			openingCtx = firstOpenCtx
 		}
-		runErr, resetRecoveryBudget := cs.runOnce(lifecycleCtx, openingCtx)
+		provider := auth.ForAttempt(cs.params.HeadersProvider)
+		runErr, resetRecoveryBudget := cs.runOnce(lifecycleCtx, openingCtx, provider)
 
 		// Lifecycle cancellation is a clean exit via Close. Don't treat
 		// server-side EOF as clean.
@@ -124,9 +126,8 @@ superviseLoop:
 			// A definitive rejection still invalidates the credential that
 			// caused it, even when Close raced the completed Open/Recv. The
 			// provider contract requires Invalidate to be non-blocking.
-			if transport.IsAuthRejection(runErr) &&
-				cs.params.HeadersProvider != nil {
-				cs.params.HeadersProvider.Invalidate(
+			if transport.IsAuthRejection(runErr) && provider != nil {
+				provider.Invalidate(
 					context.WithoutCancel(lifecycleCtx), cs.params.TableName,
 				)
 			}
@@ -199,9 +200,8 @@ superviseLoop:
 		if !isOpenFailure {
 			openedOnce = true
 		}
-		if transport.IsAuthRejection(runErr) &&
-			cs.params.HeadersProvider != nil {
-			cs.params.HeadersProvider.Invalidate(lifecycleCtx, cs.params.TableName)
+		if transport.IsAuthRejection(runErr) && provider != nil {
+			provider.Invalidate(lifecycleCtx, cs.params.TableName)
 		}
 
 		err = runErr

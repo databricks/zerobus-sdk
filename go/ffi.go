@@ -625,6 +625,9 @@ func sdkNew(zerobusEndpoint, unityCatalogURL string, opts sdkOptions) (unsafe.Po
 	if err := checkFfiAbi(); err != nil {
 		return nil, err
 	}
+	if err := checkNoNUL(noNUL{"endpoint", zerobusEndpoint}, noNUL{"Unity Catalog URL", unityCatalogURL}); err != nil {
+		return nil, err
+	}
 	builder := C.zerobus_sdk_builder_new()
 	if builder == nil {
 		return nil, &ZerobusError{
@@ -691,6 +694,9 @@ func sdkCreateStream(
 	clientSecret string,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}, noNUL{"client ID", clientID}, noNUL{"client secret", clientSecret}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
 
@@ -830,6 +836,9 @@ func sdkCreateStreamWithHeadersProvider(
 	headersProvider HeadersProvider,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
 
@@ -954,6 +963,9 @@ func sdkCreateStreamWithFederatedToken(
 	token *FederatedToken,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	cClientID, cCacheIdentity := federatedTokenCStrings(token)
 	defer freeCStrings(cTableName, cClientID, cCacheIdentity)
@@ -1043,7 +1055,10 @@ func streamIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, erro
 // streamIngestJSONRecord ingests a JSON record
 // Returns the offset directly
 func streamIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, error) {
-	cJSON := C.CString(jsonData)
+	cJSON, err := cStringNoNUL(jsonData, "JSON record")
+	if err != nil {
+		return -1, err
+	}
 	defer C.free(unsafe.Pointer(cJSON))
 
 	cres := newCResult()
@@ -1081,7 +1096,10 @@ func streamIngestProtoRecordNowait(streamPtr unsafe.Pointer, data []byte) error 
 // streamIngestJSONRecordNowait ingests a JSON record without waiting (fire-and-forget).
 // Returns immediately; ingestion errors are silently ignored by the background task.
 func streamIngestJSONRecordNowait(streamPtr unsafe.Pointer, jsonData string) error {
-	cJSON := C.CString(jsonData)
+	cJSON, err := cStringNoNUL(jsonData, "JSON record")
+	if err != nil {
+		return err
+	}
 	defer C.free(unsafe.Pointer(cJSON))
 
 	cres := newCResult()
@@ -1150,6 +1168,10 @@ func streamIngestProtoRecordsNowait(streamPtr unsafe.Pointer, records [][]byte) 
 func streamIngestJSONRecordsNowait(streamPtr unsafe.Pointer, records []string) error {
 	if len(records) == 0 {
 		return nil
+	}
+
+	if err := checkJSONRecordsNoNUL(records); err != nil {
+		return err
 	}
 
 	ptrSize := C.size_t(unsafe.Sizeof((*C.char)(nil)))
@@ -1247,6 +1269,10 @@ func streamIngestProtoRecords(streamPtr unsafe.Pointer, records [][]byte) (int64
 func streamIngestJSONRecords(streamPtr unsafe.Pointer, records []string) (int64, error) {
 	if len(records) == 0 {
 		return -1, nil // Return special value for empty batch
+	}
+
+	if err := checkJSONRecordsNoNUL(records); err != nil {
+		return -1, err
 	}
 
 	// Allocate the pointer array in C memory so it is invisible to the Go GC:
@@ -1406,7 +1432,10 @@ func persistentIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, 
 // persistentIngestJSONRecord ingests a JSON record
 // Returns the offset directly
 func persistentIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, error) {
-	cJSON := C.CString(jsonData)
+	cJSON, err := cStringNoNUL(jsonData, "JSON record")
+	if err != nil {
+		return -1, err
+	}
 	defer C.free(unsafe.Pointer(cJSON))
 
 	cres := newCResult()
@@ -1490,6 +1519,10 @@ func persistentIngestJSONRecords(streamPtr unsafe.Pointer, records []string) (in
 		return -1, nil // Return special value for empty batch
 	}
 
+	if err := checkJSONRecordsNoNUL(records); err != nil {
+		return -1, err
+	}
+
 	// Allocate the pointer array in C memory so it is invisible to the Go GC:
 	// no pinning needed, and no Go heap allocation pressure per call.
 	ptrSize := C.size_t(unsafe.Sizeof((*C.char)(nil)))
@@ -1546,6 +1579,9 @@ func sdkCreatePersistentStream(
 	resumeStreamID *string,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}, noNUL{"client ID", clientID}, noNUL{"client secret", clientSecret}, noNUL{"resume stream ID", derefOrEmpty(resumeStreamID)}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	cClientID := C.CString(clientID)
 	cClientSecret := C.CString(clientSecret)
@@ -1594,6 +1630,9 @@ func sdkCreatePersistentStreamWithHeadersProvider(
 	resumeStreamID *string,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}, noNUL{"resume stream ID", derefOrEmpty(resumeStreamID)}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	cResume := optionalCString(resumeStreamID)
 	defer freeCStrings(cTableName, cResume)
@@ -1780,4 +1819,38 @@ func cStringNoNUL(s, what string) (*C.char, error) {
 		return nil, &ZerobusError{Message: what + " contains a NUL byte", IsRetryable: false}
 	}
 	return C.CString(s), nil
+}
+
+// noNUL names a string that must reach the FFI whole.
+type noNUL struct{ what, value string }
+
+// checkNoNUL fails if any value has a NUL byte. C.CString would pass on only the
+// part before it: a cut table name or endpoint opens the wrong target, and a cut
+// credential fails late with a misleading error. Call it before any copy or
+// handle is made, so a rejected create has nothing to free.
+func checkNoNUL(values ...noNUL) error {
+	for _, v := range values {
+		if strings.IndexByte(v.value, 0) >= 0 {
+			return &ZerobusError{Message: v.what + " must not contain a NUL byte", IsRetryable: false}
+		}
+	}
+	return nil
+}
+
+func derefOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// checkJSONRecordsNoNUL runs the cStringNoNUL check on every record of a batch
+// before any is copied, so a rejected batch sends nothing.
+func checkJSONRecordsNoNUL(records []string) error {
+	for i, record := range records {
+		if strings.IndexByte(record, 0) >= 0 {
+			return &ZerobusError{Message: fmt.Sprintf("JSON record %d contains a NUL byte", i), IsRetryable: false}
+		}
+	}
+	return nil
 }

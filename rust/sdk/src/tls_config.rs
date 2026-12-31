@@ -462,9 +462,10 @@ impl ResolvedTls<'_> {
         if !self.native_roots && !self.ca_certificates.iter().any(|pem| has_certificate(pem)) {
             return Err(unusable(
                 self.ca_from_files,
-                "TLS settings trust no CA certificates: add a PEM certificate with \
-                 `with_ca_certificate_pem` or `with_ca_certificate_file`, or keep the \
-                 native roots"
+                // Wrappers that pass TLS settings to the core show this text, so it names
+                // settings, not methods.
+                "TLS settings trust no CA certificates: add a PEM CA certificate or keep the \
+                 system CA certificates"
                     .to_string(),
             ));
         }
@@ -694,6 +695,11 @@ OXAXnIE7l91w/88HcoR0
 
         assert!(matches!(err, ZerobusError::InvalidArgument(_)), "{err:?}");
         assert!(!err.is_retryable());
+        assert_eq!(
+            err.to_string(),
+            "Invalid argument: TLS settings trust no CA certificates: add a PEM CA \
+             certificate or keep the system CA certificates."
+        );
     }
 
     /// tonic skips PEM data that holds no certificate. A CA entry like that

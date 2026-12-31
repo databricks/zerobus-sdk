@@ -56,7 +56,7 @@
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
-- While `CloseAsync` runs, other calls on the stream wait until the close ends:
+- While `CloseAsync` runs, calls other than ingests on the stream wait until the close ends:
   sync calls (`IsClosed()` included) block and async calls complete after it.
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
@@ -64,6 +64,13 @@
   `FlushAsync` waits for earlier async calls, so a flush queued behind a
   slow earlier call can time out sooner. Migration: raise `FlushTimeout` if an
   async flush queues behind slow async calls.
+- On JSON, protobuf and Avro streams, new ingests fail immediately with a
+  non-retryable `InvalidState` error while close is in progress. Other operations
+  wait for close to finish. Stop writers before closing. Call `Close()` or
+  `CloseAsync()` to observe delivery errors.
+  `Dispose()` and `DisposeAsync()` log unobserved close failures through the factory
+  set by `SetLoggerFactory` (category `Databricks.Zerobus.Stream`), or to stderr when none is set,
+  and release the stream without throwing those errors.
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Most direct calls keep compiling; method-group conversions and
   calls inside expression trees may not. Migration: recompile, and use a lambda
@@ -172,6 +179,11 @@
 - Building from source now requires Rust 1.89 or newer (was 1.88), because the
   bundled native build enables the FFI's `avro` feature. NuGet consumers are not
   affected. Migration: update the Rust toolchain before running `make build`.
+- On JSON, protobuf and Avro streams, `Close()` and `CloseAsync()` on a stream
+  that failed with unacknowledged records now throw `ZerobusException`; before,
+  they returned without error. Migration: catch the exception and call
+  `GetUnackedRecords()` to recover the records. A later close returns without
+  error.
 
 ### New Features and Improvements
 
@@ -180,12 +192,31 @@
 - Added `ProtoSchema.FetchAsync` and `SchemaFetchOptions` to fetch a table schema from
   Unity Catalog and build its protobuf descriptor, without a separate table JSON request.
 
+- Beta: added `ZerobusArrowStream.IngestCDataBatch` and `IngestCDataBatchAsync` to ingest
+  `RecordBatch` buffers through the Arrow C Data Interface. The batch must use Apache.Arrow's
+  default native allocator and is consumed after export starts, including on errors. An empty batch
+  or a batch whose schema differs from the stream schema is rejected before export and stays usable.
+  Column length, buffer size, layout (offsets, dictionary keys, UTF-8) and non-nullable null
+  checks also run before export. Pre-export `ZerobusException` errors set
+  `Data[ZerobusArrowStream.CDataBatchUsableKey]` (`"Zerobus.CDataBatchUsable"`) to `true` (Beta);
+  errors after export starts do not set it.
+  If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
+  rejects a mismatch after export, which consumes the batch.
+  `RecreateStream` and `RecreateStreamAsync` replay a stream that imported C Data batches,
+  even one whose ingest then failed: they first copy every unacknowledged batch into SDK-owned
+  buffers, IPC batches included, and a copy failure fails with `InvalidArgument` and sends
+  nothing. The copy needs memory for the unacknowledged data and temporary IPC buffers, and
+  more when batches share a dictionary.
+
 - Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
   `TlsDomainName`, and `TlsWithoutNativeRoots`. They add a private CA, set a
   client identity for mutual TLS, override the checked server name, or stop
   trusting the system CA certificates. The PEM methods take the PEM text as a
-  string. The last call between `DisableTls()` and a TLS method wins.
+  string. The last call between `DisableTls()` and a TLS method wins. With
+  `TlsWithoutNativeRoots()` and no CA entry that holds a certificate, stream
+  creation fails with "TLS settings trust no CA certificates: add a PEM CA
+  certificate or keep the system CA certificates".
 
 - `IHeadersProvider` can send binary gRPC metadata. Return the bytes in standard
   base64 (padding optional) under a key that ends in lowercase `-bin`, for example
@@ -215,8 +246,10 @@
   twice. A create canceled after scheduling disposes any stream delivered later.
   Recreate honors cancellation only before native scheduling, including while it
   waits for the source to close; after that it returns a stream or an exception.
-  Disposal waits for canceled native operations and reports a close failure if
-  all close waits were canceled. Except for `CloseAsync`, passing no token adds
+  Disposal waits for canceled native operations. On JSON, protobuf and Avro
+  streams, it logs any unobserved close failure through the factory set by
+  `SetLoggerFactory`, or to stderr when none is set. Except for
+  `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
@@ -248,12 +281,11 @@
   authentication (account federation, and workload identity with a client ID).
   The supplier returns an identity-provider token and must be thread-safe.
   See `examples/JsonFederated`.
-- Added `StreamAuth.Federated(Func<CancellationToken, Task<string>>)` and
-  `StreamAuth.Federated(Func<CancellationToken, Task<string>>, clientId)` for an
-  asynchronous identity-provider token supplier. The SDK starts the task with no
-  synchronization context and blocks a native thread until it ends. It currently
-  passes `CancellationToken.None`, so set a timeout on the IdP request. Errors follow
-  the sync supplier's rules; a null task is a non-retryable error.
+- Added `StreamAuth.Federated` overloads for an asynchronous identity-provider token
+  supplier. The supplier receives the optional `CancellationToken` passed to
+  `Federated`. The SDK starts the task without a synchronization context and blocks a
+  native thread until it ends. Errors follow the sync supplier's rules; a null task is
+  a non-retryable error.
 - Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
   logs into your `Microsoft.Extensions.Logging` pipeline. The factory is
   process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
@@ -310,7 +342,8 @@
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
   synchronous, so an SDK blocking-pool thread waits for the returned value either way. The
-  SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
+  SDK passes the token given to `StreamAuth.Headers(provider, cancellationToken)`, or
+  `CancellationToken.None` with `StreamAuth.Headers(provider)`. Bound your own wait. A timeout is a
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
 
@@ -357,6 +390,13 @@
   without the feature raises a non-retryable `ZerobusException`. Avro streams report
   the gauges and errors counter with stream kind `avro`. See
   `examples/AvroBatch`.
+- Added optional cancellation tokens to asynchronous `StreamAuth.Federated` and
+  `StreamAuth.Headers`; headers pass the token to `IHeadersProvider.GetHeadersAsync`.
+  Cancellation stops new supplier calls; requests needing new credentials fail
+  non-retryably. A still-valid cached federated token can serve creates and recoveries
+  until it expires, or longer while another value with the same workload identity
+  client ID refreshes it. With `TokenCacheEnabled(false)`, creates and recoveries
+  that start after a federated supplier is canceled fail.
 
 ### Deprecations
 
@@ -428,6 +468,13 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): stream creation now fails with a
+  non-retryable `ZerobusException` when `MaxInflightRequests` is 0 or
+  `ServerLackOfAckTimeout` is shorter than 1 ms (including `TimeSpan.Zero`), for
+  JSON, protobuf and Arrow streams. Before, with `MaxInflightRequests` 0 the
+  first ingest waited until the stream closed, and a zero timeout failed every
+  attempt. Migration: set `MaxInflightRequests` to at least 1 and
+  `ServerLackOfAckTimeout` to at least 1 ms.
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
   order, so offsets follow call order. `FlushAsync` covers every earlier async
@@ -443,9 +490,8 @@
   ack callback instead of failing with `Panic`.
 
 - A `null` record in an async batch no longer leaks a native callback handle.
-- An async batch call that waits for a pending close checks for `null` records again
-  when it runs. A record set to `null` after the call now faults the task with
-  `ArgumentNullException` naming its index.
+- An async batch ingest reads each record once, so a record that another thread sets to
+  `null` during the call throws `ArgumentNullException` naming its index.
 - After native recreation is scheduled, the caller receives the replacement even
   if the source is disposed (not for Arrow streams). Use that replacement to avoid
   replaying records twice.
@@ -502,6 +548,10 @@
   starts, with a non-retryable `ZerobusException` (`InvalidState`) and the message
   "The stream must be closed before it can be recreated." A concurrent close can no
   longer race the replacement's snapshot of unacknowledged records.
+- A retry after a close failure calls the idempotent native close, even if the
+  stream already reports closed, so undelivered records can be reported.
+- Fixed a stack overflow for JSON or protobuf batches of 2^28 (268,435,456)
+  records or more in a 64-bit process by checking record counts without multiplying.
 
 ### Documentation
 
@@ -567,6 +617,13 @@
   streams need zerobus-ffi 2.0.0 or later: the Arrow create, recreate and async exports they call
   are new in it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`) naming the
   export and required FFI version.
+- Added `ZerobusArrowStream.IngestCDataBatch` and `IngestCDataBatchAsync` (Beta), which ingest an
+  Apache.Arrow `RecordBatch` through the Arrow C Data Interface. Like every Arrow stream, they need
+  zerobus-ffi 2.0.0 or later: `zerobus_arrow_stream_ingest_c_data_async` is new in it
+  (`zerobus_arrow_stream_ingest_c_data` shipped in 1.6.0). A missing export gives a non-retryable
+  `ZerobusException` (`InvalidArgument`) naming the export and required FFI version.
+- Added `ZerobusArrowStream.CDataBatchUsableKey` (Beta), the `Exception.Data` key that marks a
+  C Data ingest error raised before export, when the batch stays usable.
 - Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
   `StreamConfigurationOptions.AckCallback` and
   `StreamConfigurationOptions.CallbackMaxWaitTime`.
@@ -586,8 +643,8 @@
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
   `StreamAuth.Federated(idpTokenSupplier, clientId)`. Both `Federated`
-  overloads take a `Func<string>` or a `Func<CancellationToken, Task<string>>`
-  supplier.
+  forms take a `Func<string>` or a `Func<CancellationToken, Task<string>>`
+  supplier; the async forms accept an optional cancellation token.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
 - Added static `ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret, options, cancellationToken)`
@@ -641,3 +698,4 @@
 - Added `RecordType.Avro`, `TableProperties.AvroSchema`, `AvroZerobusStream`,
   `ZerobusSdk.CreateAvroStream` / `CreateAvroStreamAsync` with `StreamAuth`, and
   `RecreateStream` / `RecreateStreamAsync` overloads for Avro streams (Beta).
+- Added an optional cancellation token to `StreamAuth.Headers`.

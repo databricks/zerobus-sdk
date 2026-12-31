@@ -313,8 +313,11 @@ class ZerobusSdkBuilderTest {
             .trustSystemRoots(false)
             .addCaCertificatePem(NON_CERTIFICATE_PEM)
             .build();
-    String message = streamCreationFailure(tls).getMessage();
-    assertTrue(message.contains("trust no CA certificates"), message);
+    // The message names settings, not Rust methods that the Java SDK does not have.
+    assertEquals(
+        "Invalid argument: TLS settings trust no CA certificates: add a PEM CA certificate or keep"
+            + " the system CA certificates.",
+        streamCreationFailure(tls).getMessage());
   }
 
   @Test

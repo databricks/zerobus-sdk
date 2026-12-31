@@ -1,5 +1,7 @@
 package com.databricks.zerobus;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * Native test helpers for JNI integration testing.
  *
@@ -65,6 +67,46 @@ public class NativeTestHelper {
   public static native void nativeTestPanic() throws ZerobusException;
 
   /**
+   * Leaves an exception pending in native code, then calls the native throw helpers.
+   *
+   * @throws IllegalStateException always: the pending exception, which the helpers must keep
+   */
+  public static native void nativeTestThrowWithPendingException();
+
+  /**
+   * Starts a native async operation that panics, through the path the SDK's async methods use.
+   *
+   * @param returnsValue {@code true} for an operation that produces a {@code Long}, as {@code
+   *     createStream} does; {@code false} for one that produces {@code Void}
+   * @return the operation's future
+   */
+  public static native CompletableFuture<?> nativeTestSpawnPanic(boolean returnsValue);
+
+  /**
+   * Completes a future through the native path for a failed exception build.
+   *
+   * @param pending whether an {@code IllegalStateException("test pending exception")} is pending
+   *     first
+   * @return the completed future
+   */
+  public static native CompletableFuture<?> nativeTestCompleteWithPendingException(boolean pending);
+
+  /**
+   * Completes a future through the native path for a failed {@code Long} boxing.
+   *
+   * @param pending whether an {@code IllegalStateException("test pending exception")} is pending
+   *     first
+   * @return the completed future
+   */
+  public static native CompletableFuture<?> nativeTestCompleteAfterBoxingFailure(boolean pending);
+
+  /**
+   * Runs a native future completion that leaves an {@code IllegalStateException} pending. The
+   * native side clears it, so nothing is thrown here.
+   */
+  public static native void nativeTestLeaveExceptionInCompletionFrame();
+
+  /**
    * Blocks on the native runtime, as the blocking stream methods do.
    *
    * @throws ZerobusException a {@link NonRetriableException} on a native runtime worker thread
@@ -105,6 +147,12 @@ public class NativeTestHelper {
    * @return {@code "OK"} on success, otherwise an error description
    */
   public static native String nativeTestFederatedProviderSupplierError(IdpTokenSupplier supplier);
+
+  /**
+   * Returns the {@code user-agent} value that the native SDK behind {@code sdk} sends on its gRPC
+   * channels, or an error description that starts with {@code ERROR:}.
+   */
+  static native String nativeTestSdkUserAgent(ZerobusSdk sdk);
 
   /** Shortens one cached account-level token to enter proactive refresh without invalidating it. */
   static native String nativeTestAgeFederatedToken(

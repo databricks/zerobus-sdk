@@ -95,11 +95,6 @@ func TestPublicInvalidArgumentValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer protoStream.Close()
-	badDescriptorStream, err := sdk.CreateStreamWithProvider(ctxT(t), "main.sales.orders", provider, zerobus.WithProto([]byte{0xff}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer badDescriptorStream.Close()
 	client, _, _ := newUnary(t, &unaryServer{})
 	headerError := func(headers map[string]string) error {
 		_, err := sdk.CreateStreamWithProvider(ctxT(t), "main.sales.orders",
@@ -133,7 +128,10 @@ func TestPublicInvalidArgumentValues(t *testing.T) {
 			_, err := protoStream.IngestJSONRecordsOffset([][]byte{[]byte(`{bad`)})
 			return err
 		}, nil, ""},
-		{"proto JSON descriptor", func(*zerobus.SDK) error { _, err := badDescriptorStream.IngestJSONOffset([]byte(`{}`)); return err }, nil, ""},
+		{"proto descriptor bytes", func(s *zerobus.SDK) error {
+			_, err := s.CreateStreamWithProvider(ctxT(t), "main.sales.orders", provider, zerobus.WithProto([]byte{0xff}))
+			return err
+		}, nil, ""},
 		{"columns descriptor", func(*zerobus.SDK) error { _, err := zerobus.ColumnsFromDescriptor([]byte{0xff}); return err }, nil, ""},
 		{"token credentials", func(*zerobus.SDK) error {
 			_, err := zerobus.GetToken(ctxT(t), "https://example.com", "main.sales.orders", "", "secret", "ws")
@@ -190,6 +188,7 @@ func TestPublicInvalidArgumentValues(t *testing.T) {
 		{"unary invalid UTF-8", func(*zerobus.SDK) error { _, err := client.IngestRecord(ctxT(t), []byte{0xff}); return err }, nil, ""},
 		{"header value", func(*zerobus.SDK) error { return headerError(map[string]string{"x-value": "bad\nvalue"}) }, nil, ""},
 		{"header duplicate", func(*zerobus.SDK) error { return headerError(map[string]string{"x-key": "a", "X-Key": "b"}) }, nil, ""},
+		{"header binary value", func(*zerobus.SDK) error { return headerError(map[string]string{"x-test-bin": "not base64!"}) }, nil, ""},
 	}
 	cases = append(cases, extraInvalidArgumentCases...)
 	for _, tc := range cases {

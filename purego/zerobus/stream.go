@@ -95,6 +95,8 @@ func (s *Stream) IngestRecordsOffsetContext(ctx context.Context, records [][]byt
 }
 
 // Flush waits until all queued records are acknowledged or the stream fails.
+// Past WithFlushTimeout it returns a non-retryable error whose status.Code is
+// codes.DeadlineExceeded.
 func (s *Stream) Flush() error {
 	return wrapErr("Flush", s.core.Flush(context.Background()))
 }
@@ -105,6 +107,8 @@ func (s *Stream) FlushContext(ctx context.Context) error {
 }
 
 // WaitForOffset waits until offset is acknowledged or the stream fails.
+// Past WithFlushTimeout it returns a non-retryable error whose status.Code is
+// codes.DeadlineExceeded.
 // Prefer Flush for bulk durability checks.
 func (s *Stream) WaitForOffset(offset int64) error {
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(context.Background(), offset))
@@ -131,7 +135,8 @@ func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 }
 
 // Close flushes queued records, tears down the stream, and releases resources.
-// It is idempotent.
+// It is idempotent. If the flush runs past WithFlushTimeout, it returns a
+// non-retryable error whose status.Code is codes.DeadlineExceeded.
 func (s *Stream) Close() error {
 	err := errors.Join(s.core.Close(), s.closeStreamConn())
 	if s.sdk != nil {

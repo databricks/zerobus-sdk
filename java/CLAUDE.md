@@ -18,9 +18,9 @@ background.
   continuing. Avoid calling it after every record in a tight loop, since that limits
   throughput to one record per round-trip.
 - New code should use `ZerobusProtoStream` / `ZerobusJsonStream` (offset-based) rather than
-  the deprecated `ZerobusStream`. With the deprecated API, keep the last future and `.join()`
-  once after the loop rather than joining per record (the latter is discouraged for the same
-  throughput reason).
+  the deprecated `ZerobusStream`. With the deprecated API, keep every future and join them
+  once after the loop with `CompletableFuture.allOf()` rather than joining per record (the
+  latter is discouraged for the same throughput reason).
 
 ## Structure
 
@@ -88,7 +88,7 @@ JNI is the most manual of all the bindings. Key considerations:
 - **Handle pattern**: Java holds a `long nativeHandle` field — an opaque pointer to the Rust object. All native methods pass this handle. If the handle is invalid (use-after-close), Rust panics or returns an error.
 - **No finalizers**: Unlike Go/Python/TypeScript, Java streams do **not** have GC-triggered cleanup. Users **must** call `close()` explicitly or use try-with-resources. Forgetting this leaks native memory.
 - **AutoCloseable**: SDK and stream classes implement `AutoCloseable`. Always prefer try-with-resources.
-- **Async bridge**: `CompletableFuture` bridges Rust futures to Java. Stream creation and acknowledgment waiting return futures.
+- **Async bridge**: `CompletableFuture` bridges Rust futures to Java. Stream creation and acknowledgment waiting return futures. Start every async operation through `spawn_and_complete*` (`rust/jni/src/async_bridge.rs`): they catch a panic in the spawned task and complete the future with a `NonRetriableException`, which the JNI guard cannot do because the task runs after the entry point returns.
 - **Thread safety**: The Java SDK is **not thread-safe**. Do not share SDK or stream instances across threads without external synchronization.
 - **Native library loading** (`NativeLoader.java`): Detects OS + arch and loads the platform library from `java.library.path` or the SDK's JAR. Relocated copies use their own JAR resource and a unique extracted path.
 - **Native registration**: Add every Java `native` declaration to `rust/jni/src/registration.rs`; `NativeRegistrationTest` checks descriptors and staticness against the table.

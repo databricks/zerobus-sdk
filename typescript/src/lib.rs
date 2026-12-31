@@ -26,9 +26,8 @@ use databricks_zerobus_ingest_sdk::{
     ZerobusResult as RustZerobusResult, ZerobusSdk as RustZerobusSdk,
     ZerobusStream as RustZerobusStream,
 };
-use prost_types;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::Mutex;
 
 /// User-Agent header value for TypeScript SDK requests.
@@ -57,7 +56,8 @@ macro_rules! define_stream_configuration_options {
         #[derive(Default)]
         pub struct StreamConfigurationOptions {
             /// Maximum number of unacknowledged requests that can be in flight.
-            /// Default: 1,000,000. On 32-bit targets, a value above 268,435,455 makes stream creation
+            /// Default: 1,000,000. Minimum 1: 0 makes stream creation reject with a non-retryable
+            /// error. On 32-bit targets, a value above 268,435,455 makes stream creation
             /// reject with a non-retryable error. On any target, so does a value whose memory
             /// cannot be reserved. On Linux, the OS can still kill the process later if it
             /// overcommits memory.
@@ -110,7 +110,8 @@ macro_rules! define_stream_configuration_options {
             pub flush_timeout_ms: Option<u32>,
 
             /// Timeout waiting for server acknowledgments in milliseconds.
-            /// Default: 60,000 (1 minute)
+            /// Default: 60,000 (1 minute). Minimum 1: 0 makes stream creation reject with a
+            /// non-retryable error.
             pub server_lack_of_ack_timeout_ms: Option<u32>,
 
             /// Record serialization format: RecordType.Json, RecordType.Proto, or RecordType.Avro.
@@ -275,12 +276,13 @@ const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
 const MAX_U32: f64 = 4_294_967_295.0;
 
 /// Minimum per-attempt timeout in milliseconds. A value of 0 would time out every
-/// attempt at once; the core accepts it, so the binding rejects it instead.
+/// attempt at once. The core rejects it too; the binding checks first so that the
+/// error names the TS option.
 const MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS: f64 = 1.0;
 
 /// Minimum request body limit in bytes. A value of 0 would reject every batch
-/// (the JSON array brackets alone exceed it); the core accepts it, so the
-/// binding rejects it instead.
+/// (the JSON array brackets alone exceed it). The core rejects it too; the
+/// binding checks first so that the error names the TS option.
 const MIN_MAX_INGEST_PAYLOAD_BYTES: f64 = 1.0;
 
 /// Reads one numeric option of `UnaryClientOptions` (a JS `number`, arriving as
@@ -329,6 +331,40 @@ mod create_retries_tests {
     }
 }
 
+/// Returns the protobuf message class of a record object and its `encode` function:
+/// the record's `constructor`, when that is a function whose `encode` property is a
+/// function. A `constructor` that is a data field (any other value) or missing (a
+/// null-prototype object) means a plain object, which both record converters send
+/// as JSON. Each lookup runs once per record, so callers use the returned `encode`.
+fn protobuf_constructor(obj: &JsObject) -> Result<Option<(JsObject, JsFunction)>> {
+    let constructor: JsUnknown = obj.get_named_property("constructor")?;
+    if constructor.get_type()? != ValueType::Function {
+        return Ok(None);
+    }
+    let constructor_obj = JsObject::from_unknown(constructor)?;
+    let encode: JsUnknown = constructor_obj.get_named_property("encode")?;
+    if encode.get_type()? != ValueType::Function {
+        return Ok(None);
+    }
+    Ok(Some((constructor_obj, JsFunction::from_unknown(encode)?)))
+}
+
+/// Calls the global `JSON.stringify` on `value` and returns its result.
+fn json_stringify(env: &Env, value: JsUnknown) -> Result<JsUnknown> {
+    let global: JsGlobal = env.get_global()?;
+    let json_obj: JsObject = global.get_named_property("JSON")?;
+    let stringify: JsFunction = json_obj.get_named_property("stringify")?;
+    stringify.call::<JsUnknown>(Some(&json_obj), &[value])
+}
+
+/// Copies a JavaScript string into a Rust `String`, once: from_napi_value moves
+/// the UTF-8 buffer straight into the `String`; into_utf8 + to_string would copy
+/// it twice.
+fn js_string_to_string(env: &Env, js_string: JsString) -> Result<String> {
+    // SAFETY: js_string is a live JS string value from this env.
+    unsafe { String::from_napi_value(env.raw(), js_string.raw()) }
+}
+
 /// Converts a JavaScript value to a RustRecordPayload per the stream's `record_type`.
 /// Avro streams take a Buffer (objects are encoded to bytes by the JS wrapper first);
 /// Proto/JSON take a Buffer, string, protobuf message, or plain object.
@@ -360,19 +396,14 @@ fn convert_js_to_record_payload(
 
     match value_type {
         ValueType::Object => {
-            let js_value: JsUnknown = payload.try_into()?;
-            if js_value.is_buffer()? {
-                let buffer: Buffer = Buffer::from_unknown(js_value)?;
+            if payload.is_buffer()? {
+                let buffer: Buffer = Buffer::from_unknown(payload)?;
                 return Ok(RustRecordPayload::Proto(buffer.to_vec()));
             }
 
-            let obj: JsObject = JsObject::from_unknown(js_value)?;
+            let obj: JsObject = JsObject::from_unknown(payload)?;
 
-            let constructor: JsFunction = obj.get_named_property("constructor")?;
-            let constructor_obj = JsObject::from_unknown(constructor.into_unknown())?;
-
-            if constructor_obj.has_named_property("encode")? {
-                let encode_fn: JsFunction = constructor_obj.get_named_property("encode")?;
+            if let Some((constructor_obj, encode_fn)) = protobuf_constructor(&obj)? {
                 let obj_as_unknown = obj.into_unknown();
                 let encode_result: JsUnknown =
                     encode_fn.call::<JsUnknown>(Some(&constructor_obj), &[obj_as_unknown])?;
@@ -390,23 +421,18 @@ fn convert_js_to_record_payload(
                     ))
                 }
             } else {
-                let global: JsGlobal = env.get_global()?;
-                let json_obj: JsObject = global.get_named_property("JSON")?;
-                let stringify: JsFunction = json_obj.get_named_property("stringify")?;
-                let obj_as_unknown = obj.into_unknown();
-                let str_result: JsUnknown =
-                    stringify.call::<JsUnknown>(Some(&json_obj), &[obj_as_unknown])?;
+                let str_result = json_stringify(env, obj.into_unknown())?;
                 let js_string = JsString::from_unknown(str_result)?;
-                let json_string = js_string.into_utf8()?.as_str()?.to_string();
-
-                Ok(RustRecordPayload::Json(json_string))
+                Ok(RustRecordPayload::Json(js_string_to_string(
+                    env, js_string,
+                )?))
             }
         }
         ValueType::String => {
-            let js_value: JsUnknown = payload.try_into()?;
-            let js_string = JsString::from_unknown(js_value)?;
-            let json_string = js_string.into_utf8()?.as_str()?.to_string();
-            Ok(RustRecordPayload::Json(json_string))
+            let js_string = JsString::from_unknown(payload)?;
+            Ok(RustRecordPayload::Json(js_string_to_string(
+                env, js_string,
+            )?))
         }
         _ => Err(Error::from_reason(
             "Payload must be a Buffer, string, protobuf message object, or plain JavaScript object",
@@ -424,13 +450,7 @@ fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<Stri
     let value_type = record.get_type()?;
 
     match value_type {
-        ValueType::String => {
-            let js_string = JsString::from_unknown(record)?;
-            // One copy: from_napi_value moves the UTF-8 buffer straight into a
-            // Rust String; into_utf8 + to_string would copy it twice.
-            // SAFETY: js_string is a live JS string value from this env.
-            Ok(unsafe { String::from_napi_value(env.raw(), js_string.raw()) }?)
-        }
+        ValueType::String => js_string_to_string(env, JsString::from_unknown(record)?),
         ValueType::Object => {
             if record.is_buffer()? {
                 return Err(Error::from_reason(format!(
@@ -439,44 +459,29 @@ fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<Stri
             }
 
             let obj: JsObject = JsObject::from_unknown(record)?;
-            // `constructor` can be any value (a field named "constructor") or
-            // missing (a null-prototype object): check the type before using it.
-            let constructor: JsUnknown = obj.get_named_property("constructor")?;
-            if constructor.get_type()? == ValueType::Function {
-                let constructor_obj = JsObject::from_unknown(constructor)?;
-                if constructor_obj.has_named_property("encode")? {
-                    return Err(Error::from_reason(format!(
-                        "{method} accepts only JSON records: a protobuf message is not supported; pass a JSON string or a plain object"
-                    )));
-                }
+            if protobuf_constructor(&obj)?.is_some() {
+                return Err(Error::from_reason(format!(
+                    "{method} accepts only JSON records: a protobuf message is not supported; pass a JSON string or a plain object"
+                )));
             }
 
-            let global: JsGlobal = env.get_global()?;
-            let json_obj: JsObject = global.get_named_property("JSON")?;
-            let stringify: JsFunction = json_obj.get_named_property("stringify")?;
-            let obj_as_unknown = obj.into_unknown();
-            let str_result: JsUnknown =
-                match stringify.call::<JsUnknown>(Some(&json_obj), &[obj_as_unknown]) {
-                    Ok(result) => result,
-                    // JSON.stringify runs user code (toJSON); napi has already
-                    // cleared the thrown JS exception, so name it ourselves.
-                    Err(e) => {
-                        return Err(Error::from_reason(format!(
-                            "{method} could not JSON.stringify the record: {}",
-                            e.reason
-                        )));
-                    }
-                };
+            let str_result: JsUnknown = match json_stringify(env, obj.into_unknown()) {
+                Ok(result) => result,
+                // JSON.stringify runs user code (toJSON); napi has already
+                // cleared the thrown JS exception, so name it ourselves.
+                Err(e) => {
+                    return Err(Error::from_reason(format!(
+                        "{method} could not JSON.stringify the record: {}",
+                        e.reason
+                    )));
+                }
+            };
             if str_result.get_type()? != ValueType::String {
                 return Err(Error::from_reason(format!(
                     "{method} accepts only JSON records: JSON.stringify returned undefined"
                 )));
             }
-            let js_string = JsString::from_unknown(str_result)?;
-            // One copy: from_napi_value moves the UTF-8 buffer straight into a
-            // Rust String; into_utf8 + to_string would copy it twice.
-            // SAFETY: js_string is a live JS string value from this env.
-            Ok(unsafe { String::from_napi_value(env.raw(), js_string.raw()) }?)
+            js_string_to_string(env, JsString::from_unknown(str_result)?)
         }
         _ => Err(Error::from_reason(format!(
             "{method} accepts only JSON records: pass a JSON string or a plain object"
@@ -1122,7 +1127,7 @@ enum UnaryAuth {
         client_id: String,
         client_secret: String,
     },
-    HeadersProvider(ThreadsafeFunction<(), ErrorStrategy::Fatal>),
+    HeadersProvider(ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>),
     #[cfg(feature = "pat-auth")]
     PersonalAccessToken(String),
 }
@@ -1164,14 +1169,7 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
         // built; checking it here too keeps the rejection before any async work and
         // names the TS property. Like the core, only this check trims: the token is
         // sent as given.
-        // The stream helper's "token must be a string" text does not name the
-        // TS property, so a non-string token gets the same text as an empty one.
-        let token = personal_access_token_from_js(token).map_err(|e| {
-            Error::new(
-                e.status,
-                "auth.personalAccessToken must be a non-empty string".to_string(),
-            )
-        })?;
+        let token = secret_string_from_js(token, "auth.personalAccessToken")?;
         if token.trim().is_empty() {
             return Err(Error::from_reason(
                 "auth.personalAccessToken must be a non-empty string",
@@ -1190,19 +1188,15 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
     unreachable!("exactly one auth variant was set")
 }
 
-/// Reads one unary OAuth credential. napi's own `String` conversion echoes a
-/// non-string value in its error, so the type is checked here; a non-string
-/// value gets the same fixed text as an empty one, which names only the field.
+/// Reads one unary OAuth credential without echoing a non-string value.
 // napi::Error is large; the napi entry points return it as is.
 #[allow(clippy::result_large_err)]
 fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
-    let invalid = || Error::from_reason(format!("{field} must be a non-empty string"));
-    if value.get_type()? != ValueType::String {
-        return Err(invalid());
-    }
-    let value = JsString::from_unknown(value)?.into_utf8()?.into_owned()?;
+    let value = secret_string_from_js(value, field)?;
     if value.is_empty() {
-        return Err(invalid());
+        return Err(Error::from_reason(format!(
+            "{field} must be a non-empty string"
+        )));
     }
     Ok(value)
 }
@@ -1219,7 +1213,7 @@ fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
 /// `producerId`.
 #[napi(object)]
 pub struct JsHeadersProvider {
-    /// JavaScript function: () => Array<[string, string]>
+    /// JavaScript function: () => Array<[string, string]> | Promise<Array<[string, string]>>
     pub get_headers_callback: JsFunction,
 }
 
@@ -1229,14 +1223,30 @@ struct StaticHeadersProvider {
     headers: HashMap<&'static str, String>,
 }
 
+/// Returns a `&'static str` for a header name, which the core's
+/// `HeadersProvider` needs. Each distinct name is leaked once for the life of
+/// the process, so repeated stream and unary-client creates with the same
+/// names do not grow memory.
+fn intern_header_name(name: String) -> &'static str {
+    static NAMES: OnceLock<StdMutex<HashSet<&'static str>>> = OnceLock::new();
+    // A poisoned lock still holds valid names, so keep using it.
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&existing) = names.get(name.as_str()) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(name.into_boxed_str());
+    names.insert(leaked);
+    leaked
+}
+
 impl StaticHeadersProvider {
     fn new(headers: Vec<(String, String)>) -> RustZerobusResult<Self> {
-        // Convert Vec<(String, String)> to HashMap<&'static str, String>
-        // We need to leak strings to get 'static lifetime for keys
         let mut map = HashMap::new();
         for (k, v) in headers {
-            let static_key: &'static str = Box::leak(k.into_boxed_str());
-            map.insert(static_key, v);
+            map.insert(intern_header_name(k), v);
         }
 
         if !map.contains_key("authorization") {
@@ -1261,6 +1271,50 @@ impl RustHeadersProvider for StaticHeadersProvider {
     }
 }
 
+#[cfg(test)]
+mod header_name_tests {
+    use super::{intern_header_name, StaticHeadersProvider};
+
+    #[test]
+    fn interns_each_header_name_once() {
+        let first = intern_header_name("x-test-intern-header".to_string());
+        let second = intern_header_name("x-test-intern-header".to_string());
+        assert_eq!(first, "x-test-intern-header");
+        assert!(std::ptr::eq(first, second));
+
+        let other = intern_header_name("x-test-intern-other".to_string());
+        assert_eq!(other, "x-test-intern-other");
+        assert!(!std::ptr::eq(first, other));
+    }
+
+    fn provider(token: &str) -> StaticHeadersProvider {
+        StaticHeadersProvider::new(vec![
+            ("authorization".to_string(), format!("Bearer {token}")),
+            (
+                "x-databricks-zerobus-table-name".to_string(),
+                "main.default.t".to_string(),
+            ),
+        ])
+        .unwrap()
+    }
+
+    fn name_key(provider: &StaticHeadersProvider, name: &str) -> &'static str {
+        *provider.headers.keys().find(|key| **key == name).unwrap()
+    }
+
+    #[test]
+    fn providers_with_the_same_names_share_them() {
+        let first = provider("first");
+        let first_key = name_key(&first, "authorization");
+        drop(first);
+
+        let second = provider("second");
+
+        assert!(std::ptr::eq(first_key, name_key(&second, "authorization")));
+        assert_eq!(second.headers["authorization"], "Bearer second");
+    }
+}
+
 /// Static headers for a unary client. Unlike `StaticHeadersProvider`, it
 /// reports that it cannot refresh its credential: the headers never change, so
 /// the core's one auth retry would only resend the rejected headers after a
@@ -1278,21 +1332,70 @@ impl RustHeadersProvider for UnaryStaticHeadersProvider {
     }
 }
 
-/// Helper to create a threadsafe function from JavaScript callback
+/// Helper to create a threadsafe function from JavaScript callback.
+///
+/// `CalleeHandled` hands a throw or a wrong return value back to the caller as
+/// an `Err`; `Fatal` would abort the process on either.
 fn create_headers_tsfn(
     js_func: JsFunction,
-) -> Result<ThreadsafeFunction<(), ErrorStrategy::Fatal>> {
+) -> Result<ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>> {
     js_func.create_threadsafe_function(0, |ctx| Ok(vec![ctx.value]))
 }
 
-/// Helper to call headers callback and get result
+const INVALID_HEADERS_MESSAGE: &str =
+    "getHeadersCallback must return an array of [name, value] string pairs, or a Promise of one";
+
+/// The `[name, value]` pairs a headers callback returned.
+struct HeaderPairs(Vec<Vec<String>>);
+
+impl FromNapiValue for HeaderPairs {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> Result<Self> {
+        Vec::<Vec<String>>::from_napi_value(env, value)
+            .map(Self)
+            .map_err(|_| Error::new(Status::InvalidArg, INVALID_HEADERS_MESSAGE))
+    }
+}
+
+/// A headers callback's return value: the pairs, or a Promise of them.
+enum HeadersCallbackResult {
+    Pairs(HeaderPairs),
+    Promise(Promise<HeaderPairs>),
+}
+
+impl FromNapiValue for HeadersCallbackResult {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> Result<Self> {
+        let mut is_promise = false;
+        check_status!(sys::napi_is_promise(env, value, &mut is_promise))?;
+        if is_promise {
+            Promise::from_napi_value(env, value).map(Self::Promise)
+        } else {
+            HeaderPairs::from_napi_value(env, value).map(Self::Pairs)
+        }
+    }
+}
+
+/// A thrown value that can't be converted to a string gives an empty reason.
+fn with_thrown_reason(e: Error) -> Error {
+    if e.reason.is_empty() {
+        Error::new(e.status, "the thrown value cannot be converted to a string")
+    } else {
+        e
+    }
+}
+
+/// Calls the headers callback, awaits it if it returns a Promise, and returns
+/// its pairs. The error's reason is the thrown or rejected value as a string.
 async fn call_headers_tsfn(
-    tsfn: ThreadsafeFunction<(), ErrorStrategy::Fatal>,
+    tsfn: ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>,
 ) -> Result<Vec<(String, String)>> {
-    let raw_headers: Vec<Vec<String>> = tsfn
-        .call_async(())
+    let returned = tsfn
+        .call_async::<HeadersCallbackResult>(Ok(()))
         .await
-        .map_err(|e| Error::from_reason(format!("Failed to call headers callback: {}", e)))?;
+        .map_err(with_thrown_reason)?;
+    let HeaderPairs(raw_headers) = match returned {
+        HeadersCallbackResult::Pairs(pairs) => pairs,
+        HeadersCallbackResult::Promise(promise) => promise.await.map_err(with_thrown_reason)?,
+    };
 
     let headers: Vec<(String, String)> = raw_headers
         .into_iter()
@@ -1546,8 +1649,10 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `table_properties` - Properties of the target table including name and optional schema
-    /// * `client_id` - OAuth 2.0 client ID (ignored if headers_provider is provided)
-    /// * `client_secret` - OAuth 2.0 client secret (ignored if headers_provider is provided)
+    /// * `client_id` - OAuth client ID (ignored if headers_provider is provided).
+    ///   Must be a string even with a headers provider, or rejects with `clientId must be a string` without the value.
+    /// * `client_secret` - OAuth client secret (ignored if headers_provider is provided).
+    ///   Must be a string even with a headers provider, or rejects with `clientSecret must be a string` without the value.
     /// * `options` - Optional stream configuration (timeouts, recovery settings, etc.)
     /// * `headers_provider` - Optional custom headers provider for authentication.
     ///   If not provided, uses OAuth with client_id and client_secret.
@@ -1593,11 +1698,13 @@ impl ZerobusSdk {
         &self,
         env: Env,
         table_properties: TableProperties,
-        client_id: String,
-        client_secret: String,
+        #[napi(ts_arg_type = "string")] client_id: Unknown,
+        #[napi(ts_arg_type = "string")] client_secret: Unknown,
         options: Option<StreamConfigurationOptions>,
         headers_provider: Option<JsHeadersProvider>,
     ) -> Result<JsObject> {
+        let client_id = secret_string_from_js(client_id, "clientId")?;
+        let client_secret = secret_string_from_js(client_secret, "clientSecret")?;
         let request = StreamRequest::new(table_properties, options)?;
 
         let headers_tsfn = match headers_provider {
@@ -1618,8 +1725,10 @@ impl ZerobusSdk {
                 let headers_provider_arc: Arc<dyn RustHeadersProvider> = if let Some(tsfn) =
                     headers_tsfn
                 {
+                    // For a direct native caller, a thrown value stays referenced by the
+                    // native layer. The package entry (wrapper.js) catches it first.
                     let headers = call_headers_tsfn(tsfn).await.map_err(|e| {
-                        napi::Error::from_reason(format!("Headers callback failed: {}", e))
+                        napi::Error::from_reason(format!("Headers callback failed: {}", e.reason))
                     })?;
                     let static_provider = StaticHeadersProvider::new(headers)
                         .map_err(|e| napi::Error::from_reason(format!("Invalid headers: {}", e)))?;
@@ -1667,6 +1776,12 @@ impl ZerobusSdk {
     /// - Failed to retrieve unacknowledged batches from the original stream
     /// - Authentication failures when creating the new stream
     /// - Network connectivity issues during re-ingestion
+    /// - The stream was already recreated (`isRetryable: false`). A recreate that
+    ///   starts while another runs waits for it first. Each stream can be recreated
+    ///   once, so its records are not replayed twice; recreate the returned stream
+    ///   instead. A recreate whose new stream fails to open or to take the replay can
+    ///   be retried; a failed replay may already have re-sent records, so a retry can
+    ///   write them twice.
     ///
     /// # Examples
     ///
@@ -1769,8 +1884,10 @@ impl ZerobusSdk {
                         client_secret,
                     } => sdk.unary_client_builder().oauth(client_id, client_secret),
                     UnaryAuth::HeadersProvider(headers_tsfn) => {
+                        // For a direct native caller, a thrown value stays referenced by
+                        // the native layer. The package entry (wrapper.js) catches it first.
                         let headers = call_headers_tsfn(headers_tsfn).await.map_err(|e| {
-                            Error::from_reason(format!("Headers callback failed: {}", e))
+                            Error::from_reason(format!("Headers callback failed: {}", e.reason))
                         })?;
                         let static_provider = StaticHeadersProvider::new(headers)
                             .map_err(|e| Error::from_reason(format!("Invalid headers: {}", e)))?;
@@ -1899,7 +2016,7 @@ impl ZerobusSdk {
         #[napi(ts_arg_type = "string")] token: Unknown,
         options: Option<StreamConfigurationOptions>,
     ) -> Result<JsObject> {
-        let token = personal_access_token_from_js(token)?;
+        let token = secret_string_from_js(token, "token")?;
         let request = StreamRequest::new(table_properties, options)?;
         let sdk = self.inner.clone();
 
@@ -2096,18 +2213,17 @@ impl StreamRequest {
     }
 }
 
-/// Reads the token argument of `createStreamWithPersonalAccessToken`. napi's own `String`
-/// conversion echoes a non-string value in its error, so the type is checked here to keep a
-/// mistyped token out of the message.
-#[cfg(feature = "pat-auth")]
-fn personal_access_token_from_js(token: Unknown) -> Result<String> {
-    if token.get_type()? != ValueType::String {
+/// Reads a string argument that can hold a secret. napi's own `String` conversion echoes a
+/// non-string value in its error, so the type is checked here to keep a mistyped secret (for
+/// example one wrapped in a config object) out of the message, which names only `name`.
+fn secret_string_from_js(value: Unknown, name: &str) -> Result<String> {
+    if value.get_type()? != ValueType::String {
         return Err(Error::new(
             Status::StringExpected,
-            "token must be a string".to_string(),
+            format!("{name} must be a string"),
         ));
     }
-    JsString::from_unknown(token)?.into_utf8()?.into_owned()
+    JsString::from_unknown(value)?.into_utf8()?.into_owned()
 }
 
 /// Helper function to decode base64 strings.
@@ -2124,14 +2240,19 @@ fn base64_decode(input: &str) -> std::result::Result<Vec<u8>, String> {
 // =============================================================================
 
 #[cfg(feature = "arrow-flight")]
-use arrow_ipc::writer::StreamWriter;
+use databricks_zerobus_ingest_sdk::arrow_ipc::writer::StreamWriter;
+// The SDK's re-exports keep this binding on the SDK's Arrow version.
 #[cfg(feature = "arrow-flight")]
 use bytes::Bytes;
+#[cfg(feature = "arrow-flight")]
+use databricks_zerobus_ingest_sdk::{arrow_ipc, arrow_schema};
 #[cfg(feature = "arrow-flight")]
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowSchema as RustArrowSchema, DataType as RustDataType, Field as RustField,
     RecordBatch as RustRecordBatch, ZerobusArrowStream as RustZerobusArrowStream,
 };
+#[cfg(feature = "arrow-flight")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// IPC compression type for Arrow Flight streams.
 ///
@@ -2203,7 +2324,8 @@ macro_rules! define_arrow_stream_configuration_options {
             pub create_retries: Option<f64>,
 
             /// Timeout waiting for server acknowledgments in milliseconds.
-            /// Default: 60,000 (1 minute)
+            /// Default: 60,000 (1 minute). Minimum 1: 0 makes stream creation reject with a
+            /// non-retryable error.
             pub server_lack_of_ack_timeout_ms: Option<u32>,
 
             /// Timeout for flush operations in milliseconds.
@@ -2429,6 +2551,9 @@ fn build_arrow_schema(
 pub struct ZerobusArrowStream {
     inner: Arc<Mutex<Option<RustZerobusArrowStream>>>,
     schema: Arc<RustArrowSchema>,
+    /// Set by `close()` before it waits for `inner`. `isClosed` reads this flag first,
+    /// then only tries the mutex, so it never waits for another call.
+    closing: AtomicBool,
 }
 
 /// Helper to serialize RecordBatch to Arrow IPC buffer
@@ -2464,6 +2589,8 @@ impl ZerobusArrowStream {
     ///
     /// The offset ID (bigint) assigned to this batch.
     ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
+    ///
     /// # Example
     ///
     /// ```typescript
@@ -2483,9 +2610,15 @@ impl ZerobusArrowStream {
         // against the stream's schema. No need to duplicate any of that here.
         let stream = self.inner.clone();
         let buffer_vec = ipc_buffer.to_vec();
+        // Read in the call: once `close()` was called, its future may not hold
+        // the mutex yet, so this ingest could otherwise run before it.
+        let closing = self.closing.load(Ordering::Acquire);
 
         env.execute_tokio_future(
             async move {
+                if closing {
+                    return Err(napi::Error::from_reason("Arrow stream has been closed"));
+                }
                 let mut guard = stream.lock().await;
                 let stream_ref = guard
                     .as_mut()
@@ -2513,14 +2646,22 @@ impl ZerobusArrowStream {
     /// # Arguments
     ///
     /// * `offset_id` - The offset ID to wait for (returned by ingestBatch)
+    ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn wait_for_offset(&self, env: Env, offset_id: BigInt) -> Result<JsObject> {
         let offset = bigint_to_i64(offset_id)?;
 
         let stream = self.inner.clone();
+        // Read in the call, as `flush` does: a wait called after `close()` must
+        // not take the mutex before close does and hold it for the flush timeout.
+        let closing = self.closing.load(Ordering::Acquire);
 
         env.execute_tokio_future(
             async move {
+                if closing {
+                    return Err(napi::Error::from_reason("Arrow stream has been closed"));
+                }
                 let guard = stream.lock().await;
                 let stream_ref = guard
                     .as_ref()
@@ -2536,39 +2677,77 @@ impl ZerobusArrowStream {
     }
 
     /// Flushes all pending batches and waits for acknowledgments.
-    #[napi]
-    pub async fn flush(&self) -> Result<()> {
-        let guard = self.inner.lock().await;
-        let stream = guard
-            .as_ref()
-            .ok_or_else(|| Error::from_reason("Arrow stream has been closed"))?;
+    ///
+    /// Rejects with "Arrow stream has been closed" once `close()` has been called.
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn flush(&self, env: Env) -> Result<JsObject> {
+        let stream = self.inner.clone();
+        // Read in the call, as `ingest_batch` does: a flush called before
+        // `close()` must not see the flag that `close()` sets later.
+        let closing = self.closing.load(Ordering::Acquire);
 
-        stream
-            .flush()
-            .await
-            .map_err(|e| sdk_error("Failed to flush arrow stream", &e))
+        env.execute_tokio_future(
+            async move {
+                if closing {
+                    return Err(Error::from_reason("Arrow stream has been closed"));
+                }
+                let guard = stream.lock().await;
+                let stream_ref = guard
+                    .as_ref()
+                    .ok_or_else(|| Error::from_reason("Arrow stream has been closed"))?;
+
+                stream_ref
+                    .flush()
+                    .await
+                    .map_err(|e| sdk_error("Failed to flush arrow stream", &e))
+            },
+            |_env, _| Ok(()),
+        )
     }
 
     /// Closes the stream gracefully.
-    #[napi]
-    pub async fn close(&self) -> Result<()> {
-        let mut guard = self.inner.lock().await;
-        if let Some(mut stream) = guard.take() {
-            stream
-                .close()
-                .await
-                .map_err(|e| sdk_error("Failed to close arrow stream", &e))?;
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn close(&self, env: Env) -> Result<JsObject> {
+        // Set in the call itself, not in the spawned future, so `isClosed` is
+        // `true` as soon as `close()` returns its promise.
+        let was_closing = self.closing.swap(true, Ordering::AcqRel);
+        let stream = self.inner.clone();
+
+        let promise = env.execute_tokio_future(
+            async move {
+                let mut guard = stream.lock().await;
+                if let Some(mut stream) = guard.take() {
+                    stream
+                        .close()
+                        .await
+                        .map_err(|e| sdk_error("Failed to close arrow stream", &e))?;
+                }
+                Ok(())
+            },
+            |_env, _| Ok(()),
+        );
+        if promise.is_err() && !was_closing {
+            // No close was started, so the stream stays open.
+            self.closing.store(false, Ordering::Release);
         }
-        Ok(())
+        promise
     }
 
-    /// Returns whether the stream has been closed.
+    /// Returns whether the stream is closed. A close that is in progress counts as closed,
+    /// and so does a stream that failed for good. While another call on the stream runs,
+    /// a failed stream reads `false`.
     #[napi(getter)]
     pub fn is_closed(&self) -> bool {
-        // Check synchronously using try_lock
+        // Only `close()` takes the stream out of `inner`, and it sets the flag first.
+        if self.closing.load(Ordering::Acquire) {
+            return true;
+        }
+        // Never wait for `inner`. While another call holds it, report the stream as
+        // open; most calls then return its terminal error, but `getUnackedBatches`
+        // and `recreateArrowStream` succeed on a failed stream.
         match self.inner.try_lock() {
-            Ok(guard) => guard.is_none(),
-            Err(_) => false, // If we can't acquire lock, assume not closed
+            Ok(guard) => guard.as_ref().is_none_or(|stream| stream.is_closed()),
+            Err(_) => false,
         }
     }
 
@@ -2630,8 +2809,8 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `table_properties` - Properties of the target table including name and Arrow schema
-    /// * `client_id` - OAuth 2.0 client ID
-    /// * `client_secret` - OAuth 2.0 client secret
+    /// * `client_id` - OAuth client ID. Must be a string, or rejects with `clientId must be a string` without the value.
+    /// * `client_secret` - OAuth client secret. Must be a string, or rejects with `clientSecret must be a string` without the value.
     /// * `options` - Optional stream configuration
     ///
     /// # Returns
@@ -2662,10 +2841,12 @@ impl ZerobusSdk {
         &self,
         env: Env,
         table_properties: ArrowTableProperties,
-        client_id: String,
-        client_secret: String,
+        #[napi(ts_arg_type = "string")] client_id: Unknown,
+        #[napi(ts_arg_type = "string")] client_secret: Unknown,
         options: Option<ArrowStreamConfigurationOptions>,
     ) -> Result<JsObject> {
+        let client_id = secret_string_from_js(client_id, "clientId")?;
+        let client_secret = secret_string_from_js(client_secret, "clientSecret")?;
         let schema = build_arrow_schema(
             table_properties.schema_fields.as_deref(),
             table_properties.schema_ipc.as_deref(),
@@ -2743,6 +2924,7 @@ impl ZerobusSdk {
                 Ok(ZerobusArrowStream {
                     inner: Arc::new(Mutex::new(Some(stream))),
                     schema: schema_for_stream,
+                    closing: AtomicBool::new(false),
                 })
             },
             |_env, stream| Ok(stream),
@@ -2754,11 +2936,21 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `stream` - The terminally failed Arrow stream to recreate. The TypeScript wrapper
-    ///   must not have been closed because `close()` releases its native handle.
+    ///   must not have been closed because `close()` releases its native handle. A stream
+    ///   that failed for good can be recreated even though `isClosed` is `true`.
     ///
     /// # Returns
     ///
     /// A Promise that resolves to a new ZerobusArrowStream with all unacknowledged batches re-ingested.
+    ///
+    /// # Errors
+    ///
+    /// Each stream can be recreated once, so its batches are not replayed twice. A second
+    /// recreate of the same stream rejects with `isRetryable: false`; recreate the
+    /// returned stream instead. A recreate that starts while another runs waits for it,
+    /// then rejects the same way if the first one succeeded. A recreate whose new stream
+    /// fails to open or to take the replay can be retried; a failed replay may already
+    /// have re-sent batches, so a retry can write them twice.
     #[napi]
     pub async fn recreate_arrow_stream(
         &self,
@@ -2778,6 +2970,7 @@ impl ZerobusSdk {
         Ok(ZerobusArrowStream {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
             schema: stream.schema.clone(),
+            closing: AtomicBool::new(false),
         })
     }
 }

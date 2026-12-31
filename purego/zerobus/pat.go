@@ -46,7 +46,9 @@ func NewPersonalAccessTokenHeadersProvider(token string) (HeadersProvider, error
 //
 // An empty or whitespace-only token, or one with control or non-ASCII
 // characters, is rejected before any connection is made. Errors never contain
-// the token.
+// the token. A tableName that is not catalog.schema.table (unquoted, three
+// non-empty parts; no part can contain a dot) or a WithProto descriptor that
+// does not parse also fails with a non-retryable *Error before it connects.
 func (s *SDK) CreateStreamWithPersonalAccessToken(
 	ctx context.Context,
 	tableName, token string,

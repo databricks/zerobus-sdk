@@ -67,6 +67,24 @@ class AckCallback:
     so a callback per queued submission is not guaranteed if that budget
     expires.
 
+    Callbacks run on SDK threads, so do not block them. From a callback, these sync
+    calls raise ``NonRetriableException``, because they can wait: ingests, including
+    ``ingest_record_offset()`` (it can wait for queue space); ``wait_for_offset()``,
+    ``wait_for_ack()``, ``flush()``, ``close()``, ``get_unacked_records()`` and
+    ``get_unacked_batches()``; creating or recreating a stream or unary client, and
+    unary ``ingest_record()`` and ``ingest_records()``. ``zerobus.get_token()``
+    works, but it blocks the callback thread for the whole token request. While it
+    waits, the stream's later callbacks wait too, and their acks queue up in memory
+    with no limit (the stream's in-flight limit does not cap them). It also holds a
+    runtime thread that the SDK's other streams use. To write records from a
+    callback, hand them to the thread that owns the stream, for example through a
+    ``queue.Queue``. In async code, hand them to the event loop with
+    ``loop.call_soon_threadsafe()`` or ``asyncio.run_coroutine_threadsafe()``.
+    Getters such as ``is_closed`` and ``stream_id`` work. ``ingest_record_nowait()``
+    and ``ingest_records_nowait()`` also work, but they drop enqueue errors, and
+    ``flush()`` can return before they queue the record, so a record can be lost
+    with no error.
+
     Example:
         class MyCallback(AckCallback):
             def on_ack(self, offset: int):
@@ -106,9 +124,10 @@ class StreamConfigurationOptions:
     max_inflight_records: int
     """Maximum number of records that can be sent to the server before waiting for acknowledgment (default: 1000000).
 
-    On 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable
-    error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS
-    can still kill the process later if it overcommits memory.
+    Minimum 1: 0 makes stream creation raise a non-retryable error. On 32-bit targets, a
+    value above 268,435,455 makes stream creation raise a non-retryable error. On any
+    target, so does a value whose memory cannot be reserved. On Linux, the OS can still
+    kill the process later if it overcommits memory.
     """
 
     recovery: bool
@@ -148,7 +167,10 @@ class StreamConfigurationOptions:
     """
 
     server_lack_of_ack_timeout_ms: int
-    """Number of ms in which, if we do not receive an acknowledgement, the server is considered unresponsive (default: 60000)"""
+    """Number of ms in which, if we do not receive an acknowledgement, the server is considered unresponsive (default: 60000).
+
+    Minimum 1: 0 makes stream creation raise a non-retryable error.
+    """
 
     flush_timeout_ms: int
     """Timeout for flushing the stream in milliseconds (default: 300000)"""
@@ -184,7 +206,7 @@ class StreamConfigurationOptions:
         Create stream configuration options.
 
         Args:
-            max_inflight_records: Maximum number of unacknowledged records (default: 1000000; on 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable error)
+            max_inflight_records: Maximum number of unacknowledged records (default: 1000000; minimum 1, as 0 makes stream creation raise a non-retryable error; on 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable error)
             recovery: Enable automatic stream recovery of established streams; with recovery off and create_retries unset, a refused first open is not retried (default: True)
             recovery_timeout_ms: Recovery operation timeout in ms (default: 15000)
             recovery_backoff_ms: Base delay between retry attempts in ms; plus random
@@ -192,7 +214,7 @@ class StreamConfigurationOptions:
             endpoint's Retry-After after a 408 or 429 (honored up to 60 s), when sent, is
             a minimum. (default: 2000)
             recovery_retries: Maximum number of reconnect attempts; while create_retries is None, also bounds first-open retries when recovery is enabled (default: 4)
-            server_lack_of_ack_timeout_ms: Server acknowledgment timeout in ms (default: 60000)
+            server_lack_of_ack_timeout_ms: Server acknowledgment timeout in ms (default: 60000; minimum 1, as 0 makes stream creation raise a non-retryable error)
             flush_timeout_ms: Flush operation timeout in ms (default: 300000)
             record_type: Optional record format; must match the format inferred from TableProperties when not UNSPECIFIED (default: RecordType.UNSPECIFIED)
             stream_paused_max_wait_time_ms: Max wait time during graceful close in ms (default: None)
@@ -361,6 +383,17 @@ def get_token(
     """Backs ``zerobus.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
     ...
 
+def _run_ack_callback(callback: AckCallback, offset: int, error_message: str) -> None:
+    """TESTING ONLY: calls ``callback.on_ack(offset)`` and then
+    ``callback.on_error(offset, error_message)`` on an SDK thread, the way a stream
+    does. Present only in a wheel built with ``--features testing``."""
+    ...
+
+def _block_on_noop(sdk: sync.ZerobusSdk) -> None:
+    """TESTING ONLY: blocks on a no-op future on ``sdk``'s runtime, the way a sync
+    call does. Present only in a wheel built with ``--features testing``."""
+    ...
+
 # =============================================================================
 # SYNC SDK
 # =============================================================================
@@ -520,8 +553,8 @@ class sync:
             """Close the stream gracefully."""
             ...
 
-        def get_unacked_records(self) -> int:
-            """Get the number of unacknowledged records."""
+        def get_unacked_records(self) -> List[bytes]:
+            """Get the unacknowledged record payloads."""
             ...
 
     class PersistentStream:
@@ -777,11 +810,19 @@ class sync:
             """
             Recreate a closed stream with the same configuration.
 
+            After a successful recreate, recreate the returned stream, not this one
+            again. If opening the new stream or replaying the records fails, the old
+            stream can be retried, but the retry can write records twice.
+
             Args:
                 old_stream: The closed stream to recreate
 
             Returns:
                 A new ZerobusStream
+
+            Raises:
+                NonRetriableException: The stream was already recreated, or another
+                    recreate of it is running.
             """
             ...
 
@@ -905,8 +946,8 @@ class aio:
             """Close the stream gracefully."""
             ...
 
-        def get_unacked_records(self) -> int:
-            """Get the number of unacknowledged records."""
+        async def get_unacked_records(self) -> List[bytes]:
+            """Get the unacknowledged record payloads."""
             ...
 
     class PersistentStream:
@@ -1140,11 +1181,36 @@ class aio:
             """
             Recreate a closed stream with the same configuration.
 
+            After a successful recreate, recreate the returned stream, not this one
+            again. If opening the new stream or replaying the records fails, the old
+            stream can be retried, but the retry can write records twice.
+
+            To apply a timeout without cancelling the recreate, keep its task and shield it::
+
+                import asyncio
+
+                task = asyncio.ensure_future(sdk.recreate_stream(old_stream))
+                try:
+                    new_stream = await asyncio.wait_for(asyncio.shield(task), timeout=30)
+                except asyncio.TimeoutError:
+                    new_stream = await task
+
+            If the task is cancelled, the new stream can be lost after records were
+            queued on it. The old stream can then be used up. As a fallback, ingest
+            records from `await old_stream.get_unacked_records()` into a new stream.
+            This can write records twice because the lost stream may already have sent
+            them. For a JSON stream, decode each returned `bytes` record with
+            `.decode("utf-8")` before ingesting it.
+
             Args:
                 old_stream: The closed stream to recreate
 
             Returns:
                 A new ZerobusStream
+
+            Raises:
+                NonRetriableException: The stream was already recreated, or another
+                    recreate of it is running.
             """
             ...
 
@@ -1227,7 +1293,7 @@ class arrow:
         """
 
         server_lack_of_ack_timeout_ms: int
-        """Server acknowledgment timeout in milliseconds. Default: 60000"""
+        """Server acknowledgment timeout in milliseconds. Default: 60000. Minimum 1: 0 makes stream creation raise a non-retryable error."""
 
         flush_timeout_ms: int
         """Flush timeout in milliseconds. Default: 300000"""
@@ -1266,7 +1332,10 @@ class arrow:
         """Synchronous Arrow Flight stream for ingesting pyarrow RecordBatches."""
 
         @property
-        def is_closed(self) -> bool: ...
+        def is_closed(self) -> bool:
+            """Whether the stream is closed. A close that is in progress counts as closed."""
+            ...
+
         @property
         def table_name(self) -> str: ...
         def ingest_batch(self, ipc_bytes: bytes) -> int:
@@ -1293,7 +1362,17 @@ class arrow:
         """Asynchronous Arrow Flight stream for ingesting pyarrow RecordBatches."""
 
         @property
-        def is_closed(self) -> bool: ...
+        def is_closed(self) -> bool:
+            """Whether the stream is closed. A close that is in progress counts as closed.
+
+            After a cancelled ``close()`` (for example an ``asyncio.wait_for``
+            timeout), this may return ``False``. If the close was still waiting for
+            another call, such as ``flush()``, the stream stays open. Otherwise
+            ingests already fail until the stream's teardown ends. Await ``close()``
+            again to finish closing.
+            """
+            ...
+
         @property
         def table_name(self) -> str: ...
         async def ingest_batch(self, ipc_bytes: bytes) -> int:

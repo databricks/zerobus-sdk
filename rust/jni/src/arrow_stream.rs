@@ -5,6 +5,7 @@
 
 #![allow(non_snake_case)]
 
+use crate::async_bridge::RawHandle;
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::runtime::block_on;
@@ -13,11 +14,11 @@ use jni::objects::{JByteArray, JClass, JObject, JValue};
 use jni::sys::{jboolean, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 /// Native Arrow stream handle stored in Java.
 pub struct NativeArrowStreamHandle {
-    pub stream: Arc<Mutex<Option<ZerobusArrowStream>>>,
+    pub stream: Arc<RwLock<Option<ZerobusArrowStream>>>,
     pub client_id: String,
     pub client_secret: String,
 }
@@ -25,35 +26,51 @@ pub struct NativeArrowStreamHandle {
 impl NativeArrowStreamHandle {
     pub fn new(stream: ZerobusArrowStream, client_id: String, client_secret: String) -> Self {
         Self {
-            stream: Arc::new(Mutex::new(Some(stream))),
+            stream: Arc::new(RwLock::new(Some(stream))),
             client_id,
             client_secret,
         }
     }
 
-    pub fn into_raw(self) -> jlong {
-        Box::into_raw(Box::new(self)) as jlong
+    /// A held write lock means a close is running, so it counts as closed. Only close takes the
+    /// write lock.
+    fn is_closed(&self) -> bool {
+        match self.stream.try_read() {
+            Ok(stream) => stream.as_ref().map_or(true, |stream| stream.is_closed()),
+            Err(_) => true,
+        }
     }
 
     /// # Safety
     ///
-    /// The pointer must have been created by `into_raw` and not freed.
+    /// The pointer must have been created by `RawHandle::into_java_handle` and not freed.
     pub unsafe fn from_raw(ptr: jlong) -> Box<Self> {
         Box::from_raw(ptr as *mut Self)
     }
 
     /// # Safety
     ///
-    /// The pointer must have been created by `into_raw` and not freed.
+    /// The pointer must have been created by `RawHandle::into_java_handle` and not freed.
     pub unsafe fn borrow_from_raw(ptr: jlong) -> &'static Self {
         &*(ptr as *const Self)
+    }
+}
+
+impl RawHandle for NativeArrowStreamHandle {
+    fn into_java_handle(self) -> jlong {
+        Box::into_raw(Box::new(self)) as jlong
+    }
+
+    unsafe fn drop_java_handle(raw: jlong) {
+        // Safety: the caller passes an unshared handle from `into_java_handle`.
+        drop(unsafe { Self::from_raw(raw) });
     }
 }
 
 async fn close_native_stream(
     stream_handle: &NativeArrowStreamHandle,
 ) -> databricks_zerobus_ingest_sdk::ZerobusResult<()> {
-    let mut guard = stream_handle.stream.lock().await;
+    let mut guard = stream_handle.stream.write().await;
     if let Some(stream) = guard.as_mut() {
         stream.close().await?;
     }
@@ -122,8 +139,8 @@ fn native_ingest_batch<'local>(
 
     // Block on the async operation
     let result = block_on(async {
-        let mut guard = stream_handle.stream.lock().await;
-        let stream = guard.as_mut().ok_or_else(|| {
+        let guard = stream_handle.stream.read().await;
+        let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Arrow stream is closed".to_string(),
             )
@@ -198,7 +215,7 @@ fn native_wait_for_offset<'local>(
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Arrow stream is closed".to_string(),
@@ -233,7 +250,7 @@ fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Arrow stream is closed".to_string(),
@@ -282,7 +299,7 @@ fn native_throw_terminal_cause<'local>(
 async fn terminal_cause(
     handle: &NativeArrowStreamHandle,
 ) -> Option<databricks_zerobus_ingest_sdk::ZerobusError> {
-    let guard = handle.stream.lock().await;
+    let guard = handle.stream.read().await;
     match guard.as_ref() {
         Some(stream) => stream.terminal_error().await,
         None => None,
@@ -337,14 +354,7 @@ fn native_is_closed<'local>(
     // Get stream handle
     let stream_handle = unsafe { NativeArrowStreamHandle::borrow_from_raw(handle) };
 
-    // Check both: wrapper cleared (nativeClose called) or stream internally closed (error/shutdown)
-    let is_closed = block_on(async {
-        let guard = stream_handle.stream.lock().await;
-        match guard.as_ref() {
-            None => true,
-            Some(stream) => stream.is_closed(),
-        }
-    });
+    let is_closed = stream_handle.is_closed();
 
     if is_closed {
         JNI_TRUE
@@ -377,7 +387,7 @@ fn native_get_table_name<'local>(
 
     // Block on the async operation to get the table name
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Arrow stream is closed".to_string(),
@@ -428,7 +438,7 @@ fn native_get_unacked_batches<'local>(
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Arrow stream is closed".to_string(),

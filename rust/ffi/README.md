@@ -166,6 +166,10 @@ larger ingest call fails with a non-retryable error before any send; the
 false, the core default of 10,420,224 bytes applies. A value above the default
 passes this check, but the server rejects a request above 10 MiB.
 
+`max_inflight_requests` and `server_lack_of_ack_timeout_ms` must be at least 1: 0 fails
+stream creation with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`, on Arrow streams
+too for the timeout.
+
 `max_inflight_requests` above 576,460,752,303,423,487 on 64-bit targets (268,435,455 on
 32-bit targets) fails stream creation with a non-retryable
 `ZEROBUS_ERROR_INVALID_ARGUMENT`, and so does a value below the maximum whose memory cannot
@@ -303,9 +307,11 @@ callback; the pending recreate keeps its own reference. The caller must still fr
 source. The new stream uses the source's table, options, and auth callback with its
 `user_data`; `free_user_data` runs after the last of these streams is freed. Success means
 the re-sent batches are queued, not necessarily durable; flush the new stream to confirm
-durability. After success, recover from the new stream; recreating from the same source
-again re-sends its batches. A failed recreation can have re-sent batches already; a retry
-can send them twice. To retry after a failure, keep the source until the callback reports
+durability. Each stream can be recreated once: after success, recover from the new stream.
+Recreating the same source again, or while another recreate of it runs, fails with a
+non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A recreate whose new stream fails to open
+or to take the replay can be retried; a failed replay can have re-sent batches already, so
+a retry can send them twice. To retry after a failure, keep the source until the callback reports
 success. The callback runs on an SDK runtime thread. Blocking FFI calls, such as flush,
 close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand
 that work to another thread.
@@ -627,6 +633,10 @@ has only a synchronous one; for async federated auth, use
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 | Federated token | `zerobus_sdk_create_stream_with_federated_token` |
 
+The headers provider callback must not be NULL: a NULL one fails the create
+with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data`
+is still called when set.
+
 A headers provider callback receives a pointer to a zeroed `CHeaders` whose
 `struct_size` is the available buffer size. Write only complete fields within
 that size. Set `struct_size` to the size written, at most the supplied size;
@@ -715,17 +725,21 @@ callback does not block a runtime worker. It holds one blocking-pool thread
 until it returns. A stream runs one callback at a time: a call that starts
 while an earlier one still runs waits for it. The SDK cannot interrupt a
 callback, so one that does not return blocks later header fetches for that
-stream and delays `free_user_data`; put a timeout inside the callback.
+stream and delays `free_user_data`; put a timeout inside the callback. Don't make
+blocking calls, such as flush or close, on the stream a headers or IdP token
+callback authenticates: they can wait for a recovery that is waiting for the callback.
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
 `zerobus_sdk_create_stream_with_auth`, its `_async` variant,
-`zerobus_sdk_create_arrow_stream_with_auth`, or its `_async` variant. Its token
-callback fills a zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the
-buffer size. Write only complete
-fields that fit, and set `struct_size` to the size written, at most the supplied
-size; leaving it unchanged means the full buffer was written. The minimum is the
-end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
+`zerobus_sdk_create_arrow_stream_with_auth`, or its `_async` variant. The token
+callback must not be NULL: a NULL one fails the create with a non-retryable
+`ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called when
+set. The callback fills a zeroed `CIdpToken` output buffer. The SDK sets
+`struct_size` to the buffer size. Write only complete fields that fit, and set
+`struct_size` to the size written, at most the supplied size; leaving it
+unchanged means the full buffer was written. The minimum is the end of
+`is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
 byte within the returned size fails the call. An invalid returned size fails
 with a non-retryable error; cleanup uses only complete fields covered by the
 returned size, capped at the supplied size.
@@ -802,7 +816,10 @@ stream's saved retry options. For persistent streams, the limit applies to both
 create and resume. A retried create is not idempotent: the request carries no
 client-supplied ID, so a lost response can leave an orphaned stream. Set
 `has_create_retries = true` and `create_retries = 0` to keep create to one
-attempt; a resume retry reuses its stream ID and is safe.
+attempt; a resume retry reuses its stream ID and is safe. Each gRPC or Arrow stream
+can be recreated once; a second recreate of the same source fails with a
+non-retryable `ZEROBUS_ERROR_INVALID_STATE` error, so its records are not replayed
+twice.
 
 The `has_create_retries` and `create_retries` fields are appended to the
 configuration structs. A caller built against an older header continues to work

@@ -138,7 +138,8 @@ func WithJSON() StreamOption {
 }
 
 // WithProto selects Protocol Buffer record encoding. descriptorProto must be a
-// serialized DescriptorProto.
+// serialized DescriptorProto; stream creation rejects bytes that do not parse as
+// one with a non-retryable error, before it connects.
 func WithProto(descriptorProto []byte) StreamOption {
 	return func(c *streamConfig) {
 		c.recordType = zerobuspb.RecordType_PROTO
@@ -262,8 +263,8 @@ func WithLackOfAckTimeout(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.LackOfAckTimeout = d }
 }
 
-// WithFlushTimeout sets the upper bound on how long Flush and WaitForOffset wait
-// for acknowledgement. A caller context may shorten this budget but cannot
+// WithFlushTimeout bounds how long Flush, WaitForOffset and Close wait for
+// acknowledgement. A caller context may shorten this budget but cannot
 // extend it. A non-positive value keeps the default (5 minutes).
 func WithFlushTimeout(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.FlushTimeout = d }

@@ -2,9 +2,9 @@
 /* eslint-disable */
 'use strict';
 
-// Public entry point: a thin JS wrapper over the native NAPI binding. For a unary client,
-// it resolves a headersProvider callback once at create and turns every throw into a
-// rejection.
+// Public entry point: a thin JS wrapper over the native NAPI binding. For createStream()
+// and a unary client, it resolves a headersProvider callback once at create; for a unary
+// client, it also turns every throw into a rejection.
 
 const native = require('./index.js');
 const { makeEncoder } = require('./avro.js');
@@ -84,13 +84,15 @@ class UnaryClient {
   async ingestRecords(records) { return withRetryable(this._native.ingestRecords(records)); }
 }
 
-// Calls a unary headers callback once and checks its result. In the native layer
-// a callback that throws, returns a Promise or returns other values aborts the
-// process, so the native side only gets a callback that returns these headers.
-async function resolveUnaryHeaders(provider) {
+// Calls a headers callback once and checks its result. `getHeaders` is the
+// provider's callback, read once by the caller. Its errors keep the thrown value as
+// `cause` and name the TS property (`property`). With `strictPairs`, each pair must
+// be exactly two strings. Without it, the rule that createStream has always had
+// applies: a pair shorter than two is skipped and extra elements are ignored.
+async function resolveHeaders(getHeaders, provider, property, strictPairs) {
   let headers;
   try {
-    headers = await provider.getHeadersCallback();
+    headers = await getHeaders.call(provider);
   } catch (err) {
     // String() itself can throw (a null-prototype object, a throwing getter);
     // keep the prefix and the cause even then.
@@ -103,7 +105,7 @@ async function resolveUnaryHeaders(provider) {
     throw new Error(`Headers callback failed: ${message}`, { cause: err });
   }
   const invalid = () => new Error(
-    'auth.headersProvider.getHeadersCallback must return an array of [name, value] string pairs'
+    `${property}.getHeadersCallback must return an array of [name, value] string pairs`
   );
   if (!Array.isArray(headers)) {
     throw invalid();
@@ -113,15 +115,21 @@ async function resolveUnaryHeaders(provider) {
   const copy = [];
   for (let i = 0; i < headers.length; i++) {
     const pair = headers[i];
-    if (!Array.isArray(pair) || pair.length !== 2) {
+    if (!Array.isArray(pair) || (strictPairs && pair.length !== 2)) {
       throw invalid();
     }
-    const name = pair[0];
-    const value = pair[1];
-    if (typeof name !== 'string' || typeof value !== 'string') {
-      throw invalid();
+    // Every element must be a string, as the native layer has always required.
+    const values = [];
+    for (let j = 0; j < pair.length; j++) {
+      const element = pair[j];
+      if (typeof element !== 'string') {
+        throw invalid();
+      }
+      values.push(element);
     }
-    copy.push([name, value]);
+    if (values.length >= 2) {
+      copy.push([values[0], values[1]]);
+    }
   }
   return copy;
 }
@@ -134,13 +142,34 @@ class ZerobusSdk {
   // forwards it to the server); makeEncoder returns null for non-Avro streams.
   async createStream(tableProperties, clientId, clientSecret, options, headersProvider) {
     const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
+    // The native layer calls the callback after it checks the options. Its own
+    // error would lose the thrown value, so the wrapper's error is kept.
+    let callbackError;
+    let nativeProvider = headersProvider;
+    if (headersProvider != null) {
+      // Read once: the native layer calls the callback later, and a caller may
+      // change the property in the meantime (for example, per table).
+      const getHeaders = headersProvider.getHeadersCallback;
+      if (typeof getHeaders !== 'function') {
+        throw new Error('headersProvider.getHeadersCallback must be a function');
+      }
+      nativeProvider = {
+        // Resolve to null instead of rethrowing: the native layer then rejects with
+        // its own error, while an error thrown from JS would stay referenced by the
+        // native layer.
+        getHeadersCallback: () => resolveHeaders(getHeaders, headersProvider, 'headersProvider', false).catch((err) => {
+          callbackError = err;
+          return null;
+        }),
+      };
+    }
     try {
       const nativeStream = await this._native.createStream(
-        tableProperties, clientId, clientSecret, options, headersProvider
+        tableProperties, clientId, clientSecret, options, nativeProvider
       );
       return new ZerobusStream(nativeStream, encoder);
     } catch (err) {
-      throw normalizeSdkError(err);
+      throw callbackError || normalizeSdkError(err);
     }
   }
   async recreateStream(stream) {
@@ -172,11 +201,12 @@ class ZerobusSdk {
       // Any lone provider is resolved, not only a plain object: a class with a
       // static getHeadersCallback is a function, and it must reach the guard too.
       if (provider != null && nativeAuth.oauth == null && nativeAuth.personalAccessToken == null) {
-        // The native layer aborts the process on a callback that is not a function.
-        if (typeof provider.getHeadersCallback !== 'function') {
+        // The error names the TS property.
+        const getHeaders = provider.getHeadersCallback;
+        if (typeof getHeaders !== 'function') {
           throw new Error('auth.headersProvider.getHeadersCallback must be a function');
         }
-        const headers = await resolveUnaryHeaders(provider);
+        const headers = await resolveHeaders(getHeaders, provider, 'auth.headersProvider', true);
         nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
       }
     }
@@ -197,6 +227,14 @@ class OAuthToken {
 }
 
 async function getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId) {
+  // Match the message and code in secret_string_from_js in src/lib.rs; never echo the value.
+  for (const [name, value] of [['clientId', clientId], ['clientSecret', clientSecret]]) {
+    if (typeof value !== 'string') {
+      const error = new Error(`${name} must be a string`);
+      error.code = 'StringExpected';
+      throw error;
+    }
+  }
   let raw;
   try {
     raw = await native.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);

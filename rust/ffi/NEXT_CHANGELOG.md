@@ -12,7 +12,10 @@
 - Added TLS setters to the SDK builder: CA certificates and a client identity
   (PEM bytes or files), the TLS domain name, and turning off the system CA
   certificates ([#1130](https://github.com/databricks/zerobus-sdk/issues/1130)).
-  Certificate files are read again on each connect.
+  Certificate files are read again on each connect. With the system CA
+  certificates turned off and no CA entry that holds a certificate, stream
+  creation fails with "TLS settings trust no CA certificates: add a PEM CA
+  certificate or keep the system CA certificates".
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
   non-retryable. Stream creation fails after one attempt and a lost stream is
   not reconnected when the server answers with `FailedPrecondition` ("the system
@@ -176,10 +179,28 @@
 
 ### Bug Fixes
 
+- The released `libzerobus_ffi.a` static archives (Linux glibc and musl, macOS, and
+  MinGW Windows) no longer carry LLVM bitcode sections (`.llvmbc`, `.llvmcmd`, or
+  `__LLVM,__bitcode` and `__LLVM,__cmdline` on macOS). Go 1.27.4 refuses to link an
+  archive with them (`disallowed LTO section ".llvmbc"`). The MSVC `zerobus_ffi.lib`
+  is unchanged
+  ([#1108](https://github.com/databricks/zerobus-sdk/issues/1108)).
+
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
   ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The
   `zerobus.h` signatures do not change.
+- The create functions that take a headers provider or IdP token callback
+  (`zerobus_sdk_create_stream_with_headers_provider[_async]`,
+  `zerobus_sdk_create_arrow_stream_with_headers_provider`,
+  `zerobus_sdk_create_persistent_stream_with_headers_provider`,
+  `zerobus_sdk_create_stream_with_federated_token` and
+  `zerobus_sdk_create_arrow_stream_with_federated_token`) now reject a NULL callback
+  with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and still call
+  `free_user_data`. Before, the create called the NULL callback on an SDK thread
+  while it opened the stream, which crashed the process
+  ([#1516](https://github.com/databricks/zerobus-sdk/issues/1516)). The `zerobus.h`
+  signatures do not change.
 
 - `zerobus_stream_flush[_async]`, `zerobus_stream_wait_for_offset[_async]`,
   `zerobus_arrow_stream_flush[_async]`, `zerobus_arrow_stream_wait_for_offset[_async]`,
@@ -317,6 +338,28 @@
   reaches this path today. No ABI change; `zerobus.h` is unchanged.
 
 ### Behavior Changes
+
+- Behavior change (no API change): `zerobus_sdk_recreate_stream`,
+  `zerobus_sdk_recreate_arrow_stream`, their `_async` forms and the Arrow
+  `_with_copy` forms now allow one recreate per source stream
+  ([#1506](https://github.com/databricks/zerobus-sdk/issues/1506)). A second
+  recreate of the same source, or one that starts while another runs, fails with a
+  non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. Before, each recreate replayed
+  the same unacknowledged records again, so they were written twice. A recreate
+  whose new stream fails to open or to take the replay leaves the source
+  recreatable; a failed replay may already have re-sent records, so a retry can
+  write them twice.
+
+  Migration: recreate the stream that the recreate returned instead of the source
+  again.
+
+- A stream create with `max_inflight_requests` or `server_lack_of_ack_timeout_ms`
+  set to 0 now fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT` error
+  that names the field ([#1514](https://github.com/databricks/zerobus-sdk/issues/1514),
+  [#1378](https://github.com/databricks/zerobus-sdk/issues/1378)). Before, with
+  `max_inflight_requests` 0 the first ingest waited until the stream closed, and
+  a zero timeout failed every attempt. Arrow streams reject a zero
+  `server_lack_of_ack_timeout_ms` too. Migration: set both fields to at least 1.
 
 - Sequential async gRPC calls on one stream are admitted in submission order, as the
   Arrow async calls are. This covers `zerobus_stream_ingest_{json,proto}_record_async`,

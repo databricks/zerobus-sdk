@@ -24,17 +24,24 @@ pub(crate) struct ArrowRecreateSource {
     headers_provider: Arc<dyn crate::HeadersProvider>,
     options: crate::ArrowStreamConfigurationOptions,
     stats_exporter: Option<Arc<dyn crate::stats::StatsExporter>>,
+    claim: crate::stream::recreate_claim::RecreateClaim,
 }
 
 #[cfg(feature = "arrow-flight")]
 impl ArrowRecreateSource {
-    pub(crate) fn capture(stream: &ZerobusArrowStream) -> Self {
-        Self {
+    /// Claims the stream for one recreate and captures its configuration.
+    ///
+    /// Call it before the unacknowledged-batch snapshot, so two recreates
+    /// cannot both replay the same batches.
+    pub(crate) fn capture(stream: &ZerobusArrowStream) -> ZerobusResult<Self> {
+        let claim = stream.recreate_state.claim()?;
+        Ok(Self {
             table_properties: stream.table_properties.clone(),
             headers_provider: stream.headers_provider(),
             options: stream.options().clone(),
             stats_exporter: stream.stats_exporter(),
-        }
+            claim,
+        })
     }
 }
 
@@ -262,9 +269,18 @@ impl ZerobusSdk {
     ///
     /// A new `ZerobusStream` with unacknowledged records already submitted.
     ///
+    /// Each stream can be recreated once. Recreate the stream that this method
+    /// returns, not the source again: a second recreate of the source would
+    /// replay the same records twice. If the new stream fails to open or to take
+    /// the replay, or this future is dropped before it completes, the source
+    /// stays recreatable, so the call can be retried. A failed or dropped replay
+    /// may already have re-sent records, so a retry can write them twice.
+    ///
     /// # Errors
     ///
-    /// Returns any errors from stream creation or re-ingestion.
+    /// * `InvalidStateError` - If the source was already recreated, or another
+    ///   recreate of it is running. This error is not retryable.
+    /// * Any error from stream creation or re-ingestion.
     ///
     /// # Examples
     ///
@@ -284,6 +300,8 @@ impl ZerobusSdk {
     /// ```
     #[instrument(level = "debug", skip_all)]
     pub async fn recreate_stream(&self, stream: &ZerobusStream) -> ZerobusResult<ZerobusStream> {
+        // Claim before the snapshot, so two recreates cannot both replay it.
+        let claim = stream.recreate_state.claim()?;
         let batches = stream.get_unacked_batches().await?;
         let channel = self.stream_channel_source();
         let new_stream = ZerobusStream::new_stream(
@@ -320,6 +338,8 @@ impl ZerobusSdk {
                     }
                 }
 
+                // Only now: a failed or dropped replay leaves the records in the source.
+                claim.complete();
                 Ok(new_stream)
             }
             Err(e) => {
@@ -349,9 +369,18 @@ impl ZerobusSdk {
     /// A new `ZerobusArrowStream` with the same configuration, with unacked batches
     /// already queued for ingestion.
     ///
+    /// Each stream can be recreated once. Recreate the stream that this method
+    /// returns, not the source again: a second recreate of the source would
+    /// replay the same batches twice. If the new stream fails to open or to take
+    /// the replay, or this future is dropped before it completes, the source
+    /// stays recreatable, so the call can be retried. A failed or dropped replay
+    /// may already have re-sent batches, so a retry can write them twice.
+    ///
     /// # Errors
     ///
-    /// * `InvalidStateError` - If the source stream is still active
+    /// * `InvalidStateError` - If the source stream is still active, was already
+    ///   recreated, or another recreate of it is running. This error is not
+    ///   retryable.
     /// * `CreateStreamError` - If stream creation fails
     ///
     /// # Examples
@@ -384,18 +413,9 @@ impl ZerobusSdk {
         &self,
         stream: &ZerobusArrowStream,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        let source = ArrowRecreateSource::capture(stream)?;
         let batches = stream.get_unacked_batches().await?;
-        self.recreate_arrow_stream_from_batches(stream, batches)
-            .await
-    }
-
-    #[cfg(feature = "arrow-flight")]
-    pub(crate) async fn recreate_arrow_stream_from_batches(
-        &self,
-        stream: &ZerobusArrowStream,
-        batches: Vec<crate::RecordBatch>,
-    ) -> ZerobusResult<ZerobusArrowStream> {
-        self.recreate_arrow_stream_from_source(ArrowRecreateSource::capture(stream), batches)
+        self.recreate_arrow_stream_from_source(source, batches)
             .await
     }
 
@@ -405,6 +425,7 @@ impl ZerobusSdk {
         source: ArrowRecreateSource,
         batches: Vec<crate::RecordBatch>,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        let claim = source.claim;
         let new_stream = ZerobusArrowStream::new(
             &self.zerobus_endpoint,
             Arc::clone(&self.tls_config),
@@ -433,6 +454,8 @@ impl ZerobusSdk {
                     }
                 }
 
+                // Only now: a failed or dropped replay leaves the batches in the source.
+                claim.complete();
                 Ok(new_stream)
             }
             Err(e) => {
@@ -483,6 +506,15 @@ impl ZerobusSdk {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+impl ZerobusSdk {
+    /// Test-only hook: the `user-agent` value this SDK's gRPC channels send.
+    #[doc(hidden)]
+    pub fn test_user_agent(&self) -> &str {
+        &self.sdk_identifier
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,5 +544,93 @@ mod tests {
             assert!(Arc::ptr_eq(&first, &second));
             assert!(sdk.shared_stream_channel.get().is_none());
         }
+    }
+
+    struct NoHeaders;
+
+    #[async_trait::async_trait]
+    impl crate::HeadersProvider for NoHeaders {
+        async fn get_headers(
+            &self,
+        ) -> ZerobusResult<std::collections::HashMap<&'static str, String>> {
+            Ok(std::collections::HashMap::new())
+        }
+    }
+
+    fn invalid_argument<T>(result: ZerobusResult<T>) -> String {
+        match result {
+            Err(crate::ZerobusError::InvalidArgument(message)) => message,
+            Err(other) => panic!("expected InvalidArgument, got {other}"),
+            Ok(_) => panic!("expected InvalidArgument, got a stream"),
+        }
+    }
+
+    /// Recreate opens its stream from the source's options without a builder,
+    /// so the stream constructor rejects a zero limit itself, before it connects.
+    #[tokio::test]
+    async fn stream_constructor_rejects_zero_limits() {
+        let sdk = test_sdk(true);
+        for (name, options) in [
+            (
+                "server_lack_of_ack_timeout_ms",
+                crate::StreamConfigurationOptions {
+                    server_lack_of_ack_timeout_ms: 0,
+                    ..Default::default()
+                },
+            ),
+            (
+                "max_ingest_payload_bytes",
+                crate::StreamConfigurationOptions {
+                    max_ingest_payload_bytes: 0,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let table_properties = crate::TableProperties {
+                table_name: "catalog.schema.table".to_string(),
+                descriptor_proto: None,
+                message_descriptor: None,
+                #[cfg(feature = "avro")]
+                avro_schema: None,
+            };
+            let result = ZerobusStream::new_stream(
+                sdk.stream_channel_source(),
+                table_properties,
+                Arc::new(NoHeaders),
+                options,
+            )
+            .await;
+            assert_eq!(
+                invalid_argument(result),
+                format!("{name} must be greater than 0")
+            );
+        }
+    }
+
+    #[cfg(feature = "arrow-flight")]
+    #[tokio::test]
+    async fn arrow_stream_constructor_rejects_a_zero_ack_timeout() {
+        let options = crate::ArrowStreamConfigurationOptions {
+            server_lack_of_ack_timeout_ms: 0,
+            ..Default::default()
+        };
+        let result = ZerobusArrowStream::new(
+            "http://localhost:1234",
+            Arc::new(crate::tls_config::SecureTlsConfig::new()),
+            None,
+            crate::stream::ArrowTableProperties {
+                table_name: "catalog.schema.table".to_string(),
+                schema: Arc::new(crate::ArrowSchema::empty()),
+            },
+            Arc::new(NoHeaders),
+            options,
+            Arc::from(crate::DEFAULT_SDK_IDENTIFIER),
+            None,
+        )
+        .await;
+        assert_eq!(
+            invalid_argument(result),
+            "server_lack_of_ack_timeout_ms must be greater than 0"
+        );
     }
 }

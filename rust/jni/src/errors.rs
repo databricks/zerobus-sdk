@@ -64,19 +64,23 @@ pub(crate) fn throw_from_panic(env: &mut JNIEnv, payload: &(dyn Any + Send)) {
         }
         return;
     }
+    let message = panic_message(payload);
+    tracing::error!(panic = %message, "native call panicked; contained at JNI boundary");
+    if env.exception_check().unwrap_or(false) {
+        return;
+    }
+    throw_non_retriable_exception(env, &message);
+}
+
+/// Returns the message of the `NonRetriableException` that reports a caught
+/// panic to Java. The caller logs the panic, with what it knows of the call.
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     let detail = payload
         .downcast_ref::<&str>()
         .map(|message| message.to_string())
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "unknown panic".to_string());
-    tracing::error!("Panic in Zerobus native code: {detail}");
-    if env.exception_check().unwrap_or(false) {
-        return;
-    }
-    throw_non_retriable_exception(
-        env,
-        &format!("Internal error in Zerobus native code: {detail}"),
-    );
+    format!("Internal error in Zerobus native code: {detail}")
 }
 
 /// A Java exception taken off the current thread by [`take_java_exception`].
@@ -138,7 +142,14 @@ fn extract_throwable_string(env: &mut JNIEnv<'_>, throwable: &JObject<'_>) -> Op
 /// Throw a ZerobusException in Java.
 ///
 /// This function creates and throws a Java ZerobusException with the given message.
+/// If a Java exception is already pending (a failed JNI call leaves one), it
+/// throws nothing and leaves that exception for the caller: JNI allows no other
+/// call until it is cleared.
 pub fn throw_zerobus_exception(env: &mut JNIEnv, message: &str) {
+    if env.exception_check().unwrap_or(false) {
+        tracing::debug!("Not throwing ZerobusException, an exception is pending: {message}");
+        return;
+    }
     let cache = get_class_cache();
     match create_exception(env, &cache.zerobus_exception_class, message) {
         Some(exc) => {
@@ -155,7 +166,13 @@ pub fn throw_zerobus_exception(env: &mut JNIEnv, message: &str) {
 /// Throw a NonRetriableException in Java.
 ///
 /// This function creates and throws a Java NonRetriableException with the given message.
+/// Like [`throw_zerobus_exception`], it leaves an already pending Java exception
+/// in place and throws nothing.
 pub fn throw_non_retriable_exception(env: &mut JNIEnv, message: &str) {
+    if env.exception_check().unwrap_or(false) {
+        tracing::debug!("Not throwing NonRetriableException, an exception is pending: {message}");
+        return;
+    }
     let cache = get_class_cache();
     match create_exception(env, &cache.non_retriable_exception_class, message) {
         Some(exc) => {
@@ -172,7 +189,8 @@ pub fn throw_non_retriable_exception(env: &mut JNIEnv, message: &str) {
 /// Convert a ZerobusError to a Java exception and throw it.
 ///
 /// This function maps Rust error types to appropriate Java exception types
-/// based on whether the error is retryable or not.
+/// based on whether the error is retryable or not. If a Java exception is
+/// already pending, it throws nothing and leaves that exception in place.
 pub fn throw_from_zerobus_error(env: &mut JNIEnv, error: &ZerobusError) {
     let message = error.to_string();
 

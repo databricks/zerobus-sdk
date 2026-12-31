@@ -150,6 +150,8 @@ pub struct ZerobusStream {
     is_closed: Arc<AtomicBool>,
     /// Set when the caller starts closing the stream.
     user_closed: AtomicBool,
+    /// Allows one recreate of this stream to replay its records.
+    pub(crate) recreate_state: crate::stream::recreate_claim::RecreateState,
     /// Wakes capacity waiters when user close starts.
     user_close_token: CancellationToken,
     /// Sync mutex to ensure that offset generation and record ingestion happen atomically.
@@ -305,6 +307,16 @@ impl ZerobusStream {
         stream_type: StreamType,
         kind: GrpcConnectionMode,
     ) -> ZerobusResult<Self> {
+        // The builders reject these too; recreate reuses the source's options
+        // without a builder, so check them on every path here.
+        crate::stream_options::check_greater_than_zero(
+            "server_lack_of_ack_timeout_ms",
+            options.server_lack_of_ack_timeout_ms,
+        )?;
+        crate::stream_options::check_greater_than_zero(
+            "max_ingest_payload_bytes",
+            options.max_ingest_payload_bytes as u64,
+        )?;
         // The landing zone reserves this many slots (32 bytes each), and a huge
         // value panics `Semaphore::new`. Reject before allocating, on every path
         // that builds a landing zone (builder, multiplexed lanes, persistent
@@ -434,6 +446,7 @@ impl ZerobusStream {
             failed_records,
             is_closed,
             user_closed: AtomicBool::new(false),
+            recreate_state: Default::default(),
             user_close_token: CancellationToken::new(),
             sync_mutex,
             terminal_token,

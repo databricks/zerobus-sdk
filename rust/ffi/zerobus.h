@@ -458,6 +458,10 @@ typedef struct CArrowStreamConfigurationOptions {
    * and recovery is enabled. Default: 4.
    */
   uint32_t recovery_retries;
+  /**
+   * Must be greater than 0: 0 fails with a non-retryable
+   * `ZEROBUS_ERROR_INVALID_ARGUMENT` error before any connection is opened.
+   */
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
   uint64_t connection_timeout_ms;
@@ -568,6 +572,10 @@ typedef struct CResult {
  * it returns. A call from a failed create can still be running when a later
  * create passes the same `user_data`, so calls can overlap; make the callback
  * safe for concurrent calls.
+ *
+ * A create that takes this callback as an argument fails when it is NULL,
+ * with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and still calls
+ * `free_user_data` when it is set.
  */
 typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
 
@@ -621,6 +629,10 @@ typedef struct CIdpToken {
  * internal blocking thread, may run concurrently for streams on different
  * tables, and may perform a network call, so it must be thread-safe. It must
  * not unwind across the FFI boundary.
+ *
+ * A create that takes this callback as an argument fails when it is NULL,
+ * with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and still calls
+ * `free_user_data` when it is set.
  */
 typedef void (*IdpTokenSupplierCallback)(void *user_data, struct CIdpToken *out);
 
@@ -804,6 +816,9 @@ typedef struct CStreamConfigurationOptions {
    * Maximum number of requests that can be sending or pending
    * acknowledgement at any given time. Default 1,000,000.
    *
+   * Minimum 1: 0 fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`
+   * error before any connection is opened.
+   *
    * Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
    * targets: a larger value fails with a non-retryable error before any
    * connection is opened, and so does a value below the maximum whose
@@ -824,6 +839,10 @@ typedef struct CStreamConfigurationOptions {
    * unset and recovery is enabled. Default: 4.
    */
   uint32_t recovery_retries;
+  /**
+   * Must be greater than 0: 0 fails with a non-retryable
+   * `ZEROBUS_ERROR_INVALID_ARGUMENT` error before any connection is opened.
+   */
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
   /**
@@ -1273,6 +1292,10 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
  * create returns. The caller must never free `user_data` itself. A null hook
  * gives no signal that the last callback has returned, so `user_data` and the
  * callback must then stay valid for the life of the process.
+ *
+ * `headers_callback` must not be NULL: a NULL one fails the create with a non-retryable
+ * `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+ * when set.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                            const char *table_name,
@@ -1294,6 +1317,10 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struc
  * `user_data` / `free_user_data`: once called the FFI owns `user_data` and
  * invokes `free_user_data` exactly once on every path, possibly just after a
  * failed create returns. The caller must never free `user_data` itself.
+ *
+ * `idp_token_callback` must not be NULL: a NULL one fails the create with a non-retryable
+ * `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+ * when set.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct CZerobusSdk *sdk,
                                                                           const char *table_name,
@@ -2052,6 +2079,10 @@ bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
  *
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.
+ *
+ * `headers_callback` must not be NULL: a NULL one fails the create with a non-retryable
+ * `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+ * when set.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                        const char *table_name,
@@ -2092,8 +2123,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZ
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.
  *
- * `callback` must not be NULL. A NULL callback returns false with a
- * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+ * `callback` and `headers_callback` must not be NULL. A NULL one returns
+ * false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and
+ * schedules no task; `free_user_data` is still called when set.
  */
 bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *sdk,
                                                            const char *table_name,
@@ -2136,6 +2168,10 @@ bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *s
  *
  * The caller must never free `user_data` itself, not even when create fails.
  * `free_user_data` may run on an internal SDK thread.
+ *
+ * `idp_token_callback` must not be NULL: a NULL one fails the create with a non-retryable
+ * `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+ * when set.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZerobusSdk *sdk,
                                                                       const char *table_name,
@@ -2153,6 +2189,13 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZe
  * Recreate a stream from an existing stream
  * This is used for recovery scenarios where the stream needs to be re-established
  *
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error, so its
+ * records are not replayed twice. A recreate whose new stream fails to open or
+ * to take the replay can be retried; a failed replay may already have re-sent
+ * records, so a retry can write them twice.
+ *
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
  * not free the handle while this call is starting.
@@ -2163,6 +2206,7 @@ struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
 
 /**
  * Recreate a stream from an existing stream on a background task.
+ * Each stream can be recreated once, as for `zerobus_sdk_recreate_stream`.
  * The callback is invoked exactly once — including when the recreate task
  * panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
  * The SDK handle must be valid during this call; free must not race its start.
@@ -2624,9 +2668,12 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
  * The recreated stream uses the same stats callback and user data; its offsets
  * and attempts start over, events carry no stream id, and recreation emits no
  * `RECONNECTED` event.
- * After success, recover from the new stream; recreating from the same source
- * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice.
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+ * recreate whose new stream fails to open or to take the replay can be retried;
+ * a failed replay may already have re-sent batches, so a retry can send them
+ * twice.
  */
 struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
                                                        struct CArrowStream *stream,
@@ -2653,9 +2700,12 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * The recreated stream uses the same stats callback and user data; its offsets
  * and attempts start over, events carry no stream id, and recreation emits no
  * `RECONNECTED` event.
- * After success, recover from the new stream; recreating from the same source
- * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice.
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+ * recreate whose new stream fails to open or to take the replay can be retried;
+ * a failed replay may already have re-sent batches, so a retry can send them
+ * twice.
  * To retry after a failure, keep the source until the callback reports success.
  * Returns false without a callback on validation failure. Otherwise the callback
  * runs once on an SDK runtime thread, possibly before return. The SDK handle must be
@@ -2691,9 +2741,12 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
  * with `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
- * After success, recover from the new stream; recreating from the same source
- * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice.
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+ * recreate whose new stream fails to open or to take the replay can be retried;
+ * a failed replay may already have re-sent batches, so a retry can send them
+ * twice.
  */
 struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobusSdk *sdk,
                                                                  struct CArrowStream *stream,
@@ -2721,9 +2774,12 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobus
  * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
- * After success, recover from the new stream; recreating from the same source
- * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice.
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+ * recreate whose new stream fails to open or to take the replay can be retried;
+ * a failed replay may already have re-sent batches, so a retry can send them
+ * twice.
  * To retry after a failure, keep the source until the callback reports success.
  * Returns false without a callback on validation failure, including an invalid
  * SDK or stream pointer. Otherwise the callback runs once on an SDK runtime
@@ -2972,6 +3028,10 @@ struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZe
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
  * is set it runs exactly once, on every path, including failure, which can be
  * after this call returns. The caller must not free `user_data` itself.
+ *
+ * `headers_callback` must not be NULL: a NULL one fails the create with a non-retryable
+ * `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+ * when set.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                                             const char *table_name,

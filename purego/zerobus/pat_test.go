@@ -33,6 +33,33 @@ func init() {
 	)
 }
 
+// The personal access token entry point shares the table name check.
+func TestCreateStreamWithPersonalAccessTokenRejectsInvalidTableBeforeDialing(t *testing.T) {
+	var dials atomic.Int64
+	dial := func() (*transport.Conn, error) {
+		dials.Add(1)
+		return nil, errors.New("dial must not be reached")
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	if err != nil {
+		t.Fatalf("NewWithDial: %v", err)
+	}
+	defer sdk.Close()
+
+	st, err := sdk.CreateStreamWithPersonalAccessToken(context.Background(), "orders", testPAT, zerobus.WithJSON())
+	if err == nil {
+		_ = st.Close()
+		t.Fatal("CreateStreamWithPersonalAccessToken succeeded, want a validation error")
+	}
+	const want = `table name must be catalog.schema.table, got "orders"`
+	if zerobus.Retryable(err) || !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v, want a permanent %q", err, want)
+	}
+	if n := dials.Load(); n != 0 {
+		t.Errorf("SDK dialed %d times, want 0", n)
+	}
+}
+
 func TestCreateStreamWithPersonalAccessTokenRejectsInvalidTokenBeforeDialing(t *testing.T) {
 	var dials atomic.Int64
 	dial := func() (*transport.Conn, error) {

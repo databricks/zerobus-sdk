@@ -44,6 +44,25 @@ const { AvroEncoder } = require('../avro');
 
 const descriptor = require('protobufjs/ext/descriptor');
 
+// Local test endpoints on 127.0.0.1, for the createRetries and Arrow isClosed tests.
+async function listen(server: net.Server): Promise<string> {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+            server.removeListener('error', reject);
+            const address = server.address();
+            assert.ok(address && typeof address !== 'string');
+            resolve(`http://127.0.0.1:${address.port}`);
+        });
+    });
+}
+
+async function closeServer(server: net.Server): Promise<void> {
+    return new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+    });
+}
+
 describe('ZerobusSdk', () => {
     describe('constructor', () => {
         it('should create SDK instance with valid endpoints', () => {
@@ -172,26 +191,10 @@ describe('ZerobusSdk', () => {
     });
 
     describe('createRetries first-open attempts', () => {
-        async function listen(server: net.Server): Promise<string> {
-            return new Promise((resolve, reject) => {
-                server.once('error', reject);
-                server.listen(0, '127.0.0.1', () => {
-                    server.removeListener('error', reject);
-                    const address = server.address();
-                    assert.ok(address && typeof address !== 'string');
-                    resolve(`http://127.0.0.1:${address.port}`);
-                });
-            });
-        }
-
-        async function close(server: net.Server): Promise<void> {
-            return new Promise((resolve, reject) => {
-                server.close((error) => error ? reject(error) : resolve());
-            });
-        }
-
         async function firstOpenAttempts(
-            kind: 'json' | 'arrow' | 'pat',
+            // 'wrapped' is the JSON case through the package entry, which wraps the
+            // headers callback.
+            kind: 'json' | 'wrapped' | 'arrow' | 'pat',
             options: StreamConfigurationOptions & ArrowStreamConfigurationOptions,
             invalidValue = false,
         ): Promise<number> {
@@ -234,17 +237,24 @@ describe('ZerobusSdk', () => {
 
                 const sdk = new ZerobusSdk(endpoint, workspace);
                 const streamOptions = { ...options, recoveryBackoffMs: 0 };
+                const headersProvider = { getHeadersCallback: (): Array<[string, string]> => {
+                    headerCalls++;
+                    return [
+                        ['authorization', 'Bearer test-token'],
+                        ['x-databricks-zerobus-table-name', 'catalog.schema.table'],
+                    ];
+                } };
                 const creation = kind === 'json'
                     ? sdk.createStream(
                         { tableName: 'catalog.schema.table' }, '', '',
                         { ...streamOptions, recordType: RecordType.Json },
-                        { getHeadersCallback: () => {
-                            headerCalls++;
-                            return [
-                                ['authorization', 'Bearer test-token'],
-                                ['x-databricks-zerobus-table-name', 'catalog.schema.table'],
-                            ];
-                        } },
+                        headersProvider,
+                    )
+                    : kind === 'wrapped'
+                    ? new WrappedZerobusSdk(endpoint, workspace).createStream(
+                        { tableName: 'catalog.schema.table' }, '', '',
+                        { ...streamOptions, recordType: RecordType.Json },
+                        headersProvider,
                     )
                     : kind === 'pat'
                     ? sdk.createStreamWithPersonalAccessToken(
@@ -269,11 +279,15 @@ describe('ZerobusSdk', () => {
                     if (invalidValue) assert.strictEqual(headerCalls, 0, 'invalid options must not invoke the headers callback');
                     else assert.ok(headerCalls > 0, 'JSON must invoke the headers callback');
                 }
+                if (kind === 'wrapped') {
+                    // Once per create, even with retries, and only after the options pass.
+                    assert.strictEqual(headerCalls, invalidValue ? 0 : 1);
+                }
                 return requests;
             } finally {
-                if (oauth?.listening) await close(oauth);
+                if (oauth?.listening) await closeServer(oauth);
                 for (const session of sessions) session.destroy();
-                await close(zerobus);
+                await closeServer(zerobus);
             }
         }
 
@@ -298,22 +312,28 @@ describe('ZerobusSdk', () => {
 
         for (const [kind, method] of [
             ['json', 'createStream'],
+            ['wrapped', 'package entry createStream'],
             ['arrow', 'createArrowStream'],
             ['pat', 'createStreamWithPersonalAccessToken'],
         ] as const) {
-            for (const testCase of cases) {
+            // The package entry forwards to the json create, so one retrying case and one
+            // invalid case are enough to check that its callback runs once per create.
+            const wrapped = kind === 'wrapped';
+            for (const testCase of wrapped ? cases.filter((c) => c.attempts > 1).slice(0, 1) : cases) {
                 it(`${method} ${testCase.name}`, { timeout: 30_000 }, async () => {
                     assert.strictEqual(await firstOpenAttempts(kind, testCase.options), testCase.attempts);
                 });
             }
-            for (const testCase of invalidValues) {
+            for (const testCase of wrapped ? invalidValues.slice(0, 1) : invalidValues) {
                 it(`${method} rejects ${testCase.name} createRetries before any requests`, { timeout: 30_000 }, async () => {
                     assert.strictEqual(await firstOpenAttempts(kind, {
                         recovery: true, recoveryRetries: 2, createRetries: testCase.value,
                     }, true), 0);
                 });
             }
-            for (const value of [null, '2']) {
+            // The package entry's createStream rejects instead of throwing; the native
+            // cases cover the conversion.
+            for (const value of kind === 'wrapped' ? [] : [null, '2']) {
                 it(`${method} rejects ${value === null ? 'null' : 'string'} createRetries at conversion`, { timeout: 30_000 }, () => {
                     const sdk = new ZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
                     const options = { recovery: false, createRetries: value as unknown as number };
@@ -377,6 +397,147 @@ describe('HeadersProvider', () => {
         assert.deepStrictEqual(headers[1], ['x-databricks-zerobus-table-name', 'test-table']);
         assert.deepStrictEqual(headers[2], ['x-custom-header', 'custom-value']);
     });
+});
+
+describe('createStream headers callback', () => {
+    const TABLE = 'catalog.schema.table';
+    const headers = (): Array<[string, string]> => [
+        ['authorization', 'Bearer callback-token'],
+        ['x-databricks-zerobus-table-name', TABLE],
+    ];
+
+    // The callback runs before the SDK connects, so no server is needed.
+    function createWith(getHeadersCallback: () => unknown): Promise<unknown> {
+        const sdk = new ZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
+        return sdk.createStream(
+            { tableName: TABLE }, '', '',
+            { recordType: RecordType.Json, recovery: false },
+            { getHeadersCallback: getHeadersCallback as () => Array<[string, string]> },
+        );
+    }
+
+    const invalidHeaders = /^Headers callback failed: getHeadersCallback must return an array of \[name, value\] string pairs, or a Promise of one$/;
+    const cases: Array<[string, () => unknown, RegExp]> = [
+        ['throws', () => { throw new Error('boom'); }, /^Headers callback failed: Error: boom$/],
+        ['returns a rejected Promise', async () => { throw new Error('no token'); }, /^Headers callback failed: Error: no token$/],
+        ['throws a value with no string form', () => { throw Object.create(null); },
+            /^Headers callback failed: the thrown value cannot be converted to a string$/],
+        ['returns a number', () => 42, invalidHeaders],
+        ['returns pairs of numbers', () => [[1, 2]], invalidHeaders],
+        ['returns a Promise of a number', async () => 42, invalidHeaders],
+    ];
+    for (const [name, callback, message] of cases) {
+        it(`native: rejects when the callback ${name}`, async () => {
+            await assert.rejects(createWith(callback), { message });
+        });
+    }
+
+    // The package entry checks the callback itself, so its errors keep the
+    // thrown value as `cause`.
+    function createWrappedWith(getHeadersCallback: () => unknown): Promise<unknown> {
+        const sdk = new WrappedZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
+        return sdk.createStream(
+            { tableName: TABLE }, '', '',
+            { recordType: RecordType.Json, recovery: false },
+            { getHeadersCallback: getHeadersCallback as () => Array<[string, string]> },
+        );
+    }
+
+    for (const [name, makeError] of [
+        ['throws', (err: Error) => () => { throw err; }],
+        ['returns a rejected Promise', (err: Error) => async () => { throw err; }],
+    ] as const) {
+        it(`package entry: rejects with the cause when the callback ${name}`, async () => {
+            const thrown = new Error('boom');
+            await assert.rejects(createWrappedWith(makeError(thrown)), (err: Error) => {
+                assert.strictEqual(err.message, 'Headers callback failed: boom');
+                assert.strictEqual((err as Error & { cause?: unknown }).cause, thrown);
+                return true;
+            });
+        });
+    }
+
+    it('package entry: rejects a getHeadersCallback that is not a function', async () => {
+        await assert.rejects(createWrappedWith(42 as unknown as () => unknown), {
+            message: 'headersProvider.getHeadersCallback must be a function',
+        });
+    });
+
+    for (const [name, callback] of [
+        ['returns a number', () => 42],
+        ['returns a pair that is not an array', () => ['authorization']],
+        ['returns a pair with a number after its two strings', () => [['authorization', 'Bearer x', 1]]],
+        ['returns a Promise of pairs of numbers', async () => [[1, 2]]],
+    ] as const) {
+        it(`package entry: rejects when the callback ${name}`, async () => {
+            await assert.rejects(createWrappedWith(callback), {
+                message: 'headersProvider.getHeadersCallback must return an array of [name, value] string pairs',
+            });
+        });
+    }
+
+    // A short pair is skipped and extra elements are ignored, as before.
+    const loosePairs = () => [
+        ['authorization', 'Bearer callback-token', 'extra'],
+        ['x-databricks-zerobus-table-name', TABLE],
+        ['short'],
+    ];
+    // The callback is read once, at the call: a later change of the property
+    // (for example, per table) does not reach this stream.
+    const swappedAfterTheCall = (provider: { getHeadersCallback: () => unknown }) => {
+        provider.getHeadersCallback = () => [
+            ['authorization', 'Bearer swapped-token'],
+            ['x-databricks-zerobus-table-name', TABLE],
+        ];
+    };
+    for (const [layer, Sdk] of [['native', ZerobusSdk], ['package entry', WrappedZerobusSdk]] as const)
+    for (const [name, callback, afterCall] of [
+        ['a sync', headers, undefined],
+        ['an async', async () => headers(), undefined],
+        ['a loose-pairs', loosePairs, undefined],
+        ['a later-swapped', headers, swappedAfterTheCall],
+    ] as const) {
+        it(`${layer}: sends the headers of ${name} callback`, { timeout: 30_000 }, async () => {
+            const authorizations: Array<string | undefined> = [];
+            const sessions = new Set<http2.ServerHttp2Session>();
+            const zerobus = http2.createServer();
+            zerobus.on('session', (session) => {
+                sessions.add(session);
+                session.on('close', () => sessions.delete(session));
+            });
+            zerobus.on('stream', (stream, requestHeaders) => {
+                authorizations.push(requestHeaders['authorization'] as string | undefined);
+                stream.respond({
+                    ':status': 200,
+                    'content-type': 'application/grpc',
+                    'grpc-status': '14',
+                    'grpc-message': 'fixture unavailable',
+                }, { endStream: true });
+            });
+            const endpoint = await new Promise<string>((resolve) => {
+                zerobus.listen(0, '127.0.0.1', () => {
+                    const address = zerobus.address();
+                    assert.ok(address && typeof address !== 'string');
+                    resolve(`http://127.0.0.1:${address.port}`);
+                });
+            });
+            try {
+                const sdk = new Sdk(endpoint, 'http://127.0.0.1:1');
+                const provider = { getHeadersCallback: callback as () => Array<[string, string]> };
+                const created = sdk.createStream(
+                    { tableName: TABLE }, '', '',
+                    { recordType: RecordType.Json, recovery: false },
+                    provider,
+                );
+                afterCall?.(provider);
+                await assert.rejects(created, /fixture unavailable/);
+                assert.deepStrictEqual(authorizations, ['Bearer callback-token']);
+            } finally {
+                for (const session of sessions) session.destroy();
+                await new Promise<void>((resolve) => zerobus.close(() => resolve()));
+            }
+        });
+    }
 });
 
 describe('Descriptor utilities', () => {
@@ -961,6 +1122,136 @@ describe('Arrow Flight exports', () => {
         assert.strictEqual(IpcCompressionType.Zstd, 1);
         assert.strictEqual(typeof ZerobusArrowStream, 'function');
         assert.strictEqual(typeof ZerobusSdk.prototype.createArrowStream, 'function');
+    });
+});
+
+describe('Arrow stream isClosed', () => {
+    // One gRPC message carrying a Flight PutResult with this ack in its app_metadata.
+    // (-1, 0) is the ready signal.
+    function putResult(ackUpToOffset: number, ackUpToRecords: number): Buffer {
+        const metadata = Buffer.from(JSON.stringify({ ack_up_to_offset: ackUpToOffset, ack_up_to_records: ackUpToRecords }));
+        const putResult = Buffer.concat([Buffer.from([0x0a, metadata.length]), metadata]);
+        const frame = Buffer.alloc(5);
+        frame.writeUInt32BE(putResult.length, 1);
+        return Buffer.concat([frame, putResult]);
+    }
+
+    it('reports true from the moment close() is called until it returns, and rejects later ingests', { timeout: 30_000 }, async () => {
+        // The Flight endpoint sends the ready signal, then holds the ack of the first batch
+        // until the test releases it, so close() stays in progress while it flushes.
+        let releaseResponse!: () => void;
+        const responseReleased = new Promise<void>(resolve => { releaseResponse = resolve; });
+        const sessions = new Set<http2.ServerHttp2Session>();
+        const flight = http2.createServer();
+        flight.on('session', (session) => {
+            sessions.add(session);
+            session.on('close', () => sessions.delete(session));
+        });
+        flight.on('stream', (stream) => {
+            stream.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+            stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '0' }));
+            stream.write(putResult(-1, 0));
+            stream.resume();
+            void responseReleased.then(() => {
+                if (!stream.closed) stream.write(putResult(0, 1));
+            });
+            stream.on('end', () => stream.end());
+        });
+        // Local OAuth endpoint with dummy credentials; no external service.
+        const oauth = http.createServer((request, response) => {
+            request.resume();
+            response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+            response.end(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }));
+        });
+        const endpoint = await listen(flight);
+        const workspace = await listen(oauth);
+        try {
+            const sdk = new ZerobusSdk(endpoint, workspace);
+            const stream = await sdk.createArrowStream(
+                { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32, nullable: false }] },
+                'test-client', 'test-secret', { recovery: false },
+            );
+            assert.strictEqual(stream.isClosed, false);
+            const batch = () => Buffer.from(arrow.tableToIPC(arrow.tableFromArrays({ value: Int32Array.of(1) }), 'stream'));
+            const offset = await stream.ingestBatch(batch());
+
+            const closing = stream.close();
+            // An early assertion failure must not leave this rejection unhandled.
+            closing.catch(() => {});
+            assert.strictEqual(stream.isClosed, true);
+            await assert.rejects(stream.ingestBatch(batch()), /Arrow stream has been closed/);
+            await assert.rejects(stream.flush(), /Arrow stream has been closed/);
+            await assert.rejects(stream.waitForOffset(offset), /Arrow stream has been closed/);
+            assert.strictEqual(stream.isClosed, true);
+            // The endpoint holds the batch's ack, so close() must not have returned.
+            const pending = Symbol('pending');
+            const state = await Promise.race([
+                closing.then(() => 'returned'),
+                new Promise(resolve => setImmediate(() => resolve(pending))),
+            ]);
+            assert.strictEqual(state, pending);
+
+            releaseResponse();
+            await closing;
+            assert.strictEqual(stream.isClosed, true);
+        } finally {
+            releaseResponse();
+            for (const session of sessions) session.destroy();
+            await closeServer(flight);
+            await closeServer(oauth);
+        }
+    });
+
+    it('reports true for a stream that failed for good without close()', { timeout: 30_000 }, async () => {
+        // The Flight endpoint sends the ready signal, then ends the call with an
+        // error. Recovery is off, so the stream fails for good.
+        let failStream!: () => void;
+        const streamFailed = new Promise<void>(resolve => { failStream = resolve; });
+        const sessions = new Set<http2.ServerHttp2Session>();
+        const flight = http2.createServer();
+        flight.on('session', (session) => {
+            sessions.add(session);
+            session.on('close', () => sessions.delete(session));
+        });
+        flight.on('stream', (stream) => {
+            stream.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+            stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '3', 'grpc-message': 'test failure' }));
+            stream.write(putResult(-1, 0));
+            stream.resume();
+            void streamFailed.then(() => {
+                if (!stream.closed) stream.end();
+            });
+        });
+        // Local OAuth endpoint with dummy credentials; no external service.
+        const oauth = http.createServer((request, response) => {
+            request.resume();
+            response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+            response.end(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }));
+        });
+        const endpoint = await listen(flight);
+        const workspace = await listen(oauth);
+        try {
+            const sdk = new ZerobusSdk(endpoint, workspace);
+            const stream = await sdk.createArrowStream(
+                { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32, nullable: false }] },
+                'test-client', 'test-secret', { recovery: false },
+            );
+            assert.strictEqual(stream.isClosed, false);
+
+            failStream();
+            const deadline = Date.now() + 10_000;
+            while (!stream.isClosed && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            assert.strictEqual(stream.isClosed, true);
+            await stream.close().catch(() => {});
+            assert.strictEqual(stream.isClosed, true);
+        } finally {
+            failStream();
+            for (const session of sessions) session.destroy();
+            await closeServer(flight);
+            await closeServer(oauth);
+        }
     });
 });
 
@@ -1665,7 +1956,7 @@ describe('Personal access token authentication (Private Preview)', () => {
         }
     });
 
-    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError & { code?: string }> {
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError> {
         try {
             await call();
         } catch (err) {
@@ -1779,6 +2070,92 @@ describe('Personal access token authentication (Private Preview)', () => {
     }
 });
 
+describe('OAuth client credential type validation', () => {
+    const SECRET = 'credential-type-test-secret-value';
+    const badValues = [
+        ['number', 987654321, '987654321'],
+        ['object', { value: SECRET }, SECRET],
+        ['undefined', undefined, SECRET],
+        ['null', null, SECRET],
+        ['Buffer', Buffer.from(SECRET), SECRET],
+        ['String object', new String(SECRET), SECRET],
+    ] as const;
+    const REFUSED_ENDPOINT = 'http://127.0.0.1:1';
+    const tableProperties: TableProperties = { tableName: 'main.default.credential_type_test' };
+    const options: StreamConfigurationOptions = { recordType: RecordType.Json, recovery: false };
+
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError> {
+        try {
+            await call();
+        } catch (err) {
+            assert.ok(err instanceof Error, 'expected an Error');
+            return err;
+        }
+        assert.fail('expected the call to reject');
+    }
+
+    function assertInvalidCredential(err: ZerobusSdkError, name: 'clientId' | 'clientSecret', secret: string) {
+        assert.strictEqual(err.message, `${name} must be a string`);
+        assert.strictEqual(err.code, 'StringExpected');
+        assert.ok(!err.message.includes(secret), 'error message must not contain the secret');
+        assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the secret');
+    }
+
+    for (const [entry, Sdk] of [
+        ['native binding', ZerobusSdk],
+        ['wrapper', WrappedZerobusSdk],
+    ] as const) {
+        const newSdk = () => new Sdk(REFUSED_ENDPOINT, REFUSED_ENDPOINT);
+
+        for (const name of ['clientId', 'clientSecret'] as const) {
+            for (const [kind, value, secret] of badValues) {
+                it(`${entry} createStream rejects ${kind} ${name} without echoing its value`, async () => {
+                    const err = await rejectionOf(() => name === 'clientId'
+                        ? newSdk().createStream(tableProperties, value as any, 'unused-secret', options)
+                        : newSdk().createStream(tableProperties, 'unused-id', value as any, options));
+                    assertInvalidCredential(err, name, secret);
+                });
+
+                if (typeof (ZerobusSdk.prototype as any).createArrowStream === 'function') {
+                    it(`${entry} createArrowStream rejects ${kind} ${name} without echoing its value`, async () => {
+                        const create = (sdk: any) => name === 'clientId'
+                            ? sdk.createArrowStream(
+                                { tableName: 'main.default.credential_type_test', schemaFields: [{ name: 'x', dataType: ArrowDataType.Int32 }] },
+                                value, 'unused-secret', { recovery: false },
+                            )
+                            : sdk.createArrowStream(
+                                { tableName: 'main.default.credential_type_test', schemaFields: [{ name: 'x', dataType: ArrowDataType.Int32 }] },
+                                'unused-id', value, { recovery: false },
+                            );
+                        const err = await rejectionOf(() => create(newSdk()));
+                        assertInvalidCredential(err, name, secret);
+                    });
+                }
+            }
+
+            it(`${entry} createStream validates ${name} with a headers provider`, async () => {
+                const value = { value: SECRET };
+                const provider = { getHeadersCallback: () => [] as Array<[string, string]> };
+                const err = await rejectionOf(() => name === 'clientId'
+                    ? newSdk().createStream(tableProperties, value as any, 'unused-secret', options, provider)
+                    : newSdk().createStream(tableProperties, 'unused-id', value as any, options, provider));
+                assertInvalidCredential(err, name, SECRET);
+            });
+        }
+    }
+
+    for (const name of ['clientId', 'clientSecret'] as const) {
+        for (const [kind, value, secret] of badValues) {
+            it(`getToken rejects ${kind} ${name} without echoing its value`, async () => {
+                const err = await rejectionOf(() => name === 'clientId'
+                    ? getToken(REFUSED_ENDPOINT, 'main.default.credential_type_test', value as any, 'unused-secret', 'test-workspace')
+                    : getToken(REFUSED_ENDPOINT, 'main.default.credential_type_test', 'unused-id', value as any, 'test-workspace'));
+                assertInvalidCredential(err, name, secret);
+            });
+        }
+    }
+});
+
 describe('Unary client', () => {
     // Connections target a refused loopback port, so a call that gets past argument
     // validation fails fast on the connection. The client is created without network
@@ -1810,7 +2187,7 @@ describe('Unary client', () => {
         }
     });
 
-    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError & { code?: string }> {
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError> {
         try {
             await call();
         } catch (err) {
@@ -1964,7 +2341,9 @@ describe('Unary client', () => {
                 const err = await rejectionOf(() =>
                     newSdk().createUnaryClient(TABLE, { oauth: credentials } as unknown as UnaryClientAuth, undefined)
                 );
-                assert.strictEqual(err.message, `auth.oauth.${field} must be a non-empty string`);
+                assert.strictEqual(err.message, `auth.oauth.${field} must be a string`);
+                assert.strictEqual(err.code, 'StringExpected');
+                assert.ok(!err.message.includes(SECRET), 'error message must not contain the value');
                 assert.ok(!String(err.stack).includes(SECRET), 'error stack must not contain the value');
             });
         }
@@ -1995,7 +2374,7 @@ describe('Unary client', () => {
                     newSdk().createUnaryClient(TABLE, { personalAccessToken: value as unknown as string }, undefined)
                 );
                 assert.strictEqual(err.code, 'StringExpected');
-                assert.match(err.message, /^auth\.personalAccessToken must be a non-empty string$/);
+                assert.match(err.message, /^auth\.personalAccessToken must be a string$/);
                 assert.ok(!err.message.includes(secret), 'error message must not contain the value');
                 assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the value');
             });
@@ -2066,7 +2445,7 @@ describe('Unary client', () => {
             assert.match(err.message, /^Headers callback failed: no token$/);
         });
 
-        // The native layer aborts the process on these, so the wrapper must reject first.
+        // The wrapper rejects these first, with a message that names the TS property.
         for (const [kind, callback] of [
             ['a number', 5],
             ['a string', 'x'],
@@ -2104,8 +2483,8 @@ describe('Unary client', () => {
             assert.strictEqual(err.message, 'auth.headersProvider.getHeadersCallback must be a function');
         });
 
-        // A class as the auth object is a function too; without the guard, the
-        // native layer aborts the process on a throwing callback.
+        // A class as the auth object is a function too; its callback must still be
+        // resolved by the wrapper.
         it('rejects a throwing headers callback on a class used as the auth object', async () => {
             class Auth {
                 static headersProvider = {
@@ -2121,7 +2500,7 @@ describe('Unary client', () => {
         });
 
         // TS lets a variable with extra fields pass the auth union; an extra key
-        // must not skip the wrapper checks, or the native layer aborts the process.
+        // must not skip the wrapper checks.
         it('rejects a non-function headers callback next to an extra auth property', async () => {
             const auth = { headersProvider: { getHeadersCallback: 5 }, label: 'prod' };
             const err = await rejectionOf(() =>
@@ -2212,7 +2591,7 @@ describe('Unary client', () => {
         it('passes a copy of the validated headers to the native layer', async () => {
             // A value that changes after its first read stands for a caller that
             // changes its array after validation; a getter makes that deterministic.
-            // Without the copy, the native layer would read 42 and abort the process.
+            // Without the copy, the native layer would read 42.
             let reads = 0;
             const authorization = ['authorization', ''];
             Object.defineProperty(authorization, 1, {
@@ -2323,6 +2702,19 @@ describe('Unary client', () => {
         it('ingestRecord accepts an object with a non-function constructor field', async () => {
             // "constructor" is a plain data field here, not the protobuf marker.
             const err = await rejectionOf(() => client.ingestRecord({ constructor: 'event', id: 1 }));
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /type mismatch/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+            assert.match(err.message, /Token fetch failed/);
+        });
+
+        it('ingestRecord accepts an object whose class has a non-function encode', async () => {
+            // `encode` is a plain static field here, so this is not a protobuf message.
+            class Row {
+                static encode = 'utf8';
+                id = 1;
+            }
+            const err = await rejectionOf(() => client.ingestRecord(new Row()));
             assert.doesNotMatch(err.message, /accepts only JSON records/);
             assert.doesNotMatch(err.message, /type mismatch/);
             assert.doesNotMatch(err.message, /not a single JSON object/);
