@@ -136,7 +136,7 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 		retryable := errors.As(err, &fetchErr) && fetchErr.IsRetryable()
 		f.logger.WarnContext(callCtx, "failed to mint UC OAuth token",
 			"table", tableFullName, "trigger", "schema_fetch",
-			"reason", fetchFailureReason(err),
+			"reason", logutil.FailureReason(err, 0), // finds FetchError.HTTPStatus
 			"retryable", retryable, "elapsed", elapsed)
 		return nil, err
 	}
@@ -285,19 +285,6 @@ func classifyHTTPError(op string, resp *http.Response) error {
 		retryable:  resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
 		httpStatus: resp.StatusCode,
 	}
-}
-
-// fetchFailureReason names a token mint failure for a log field, the same
-// classes the auth provider's mint failure log uses (see
-// logutil.FailureReason). The endpoint's HTTP status code is the class for an
-// HTTP error response.
-func fetchFailureReason(err error) string {
-	var fe *FetchError
-	httpStatus := 0
-	if errors.As(err, &fe) {
-		httpStatus = fe.httpStatus
-	}
-	return logutil.FailureReason(err, httpStatus)
 }
 
 type responseReadError struct{ cause error }

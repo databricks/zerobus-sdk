@@ -584,6 +584,32 @@ func TestCoreStreamCloseRecordsDrainStatus(t *testing.T) {
 	}
 }
 
+// A server status that the run read before Close cancelled it still reaches
+// LastError: the run waits for a stuck Send while Close cancels.
+func TestCoreStreamCloseRecordsStatusReadBeforeCancel(t *testing.T) {
+	rpc := &stuckSendRPC{blockedSendTerminalRPC: newBlockedSendTerminalRPC(), release: make(chan struct{})}
+	cfg := testConfig()
+	cfg.FlushTimeout = 10 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, &stuckSendOpener{rpc: rpc}, nil)
+	cancelled := make(chan struct{})
+	cancel := cs.cancelSupervisor
+	cs.cancelSupervisor = func() { cancel(); close(cancelled) }
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	<-rpc.started
+	rpc.recvErr <- status.Error(codes.Unavailable, "server closing")
+	<-rpc.aborted // the run took the status and aborts the stream
+	done := make(chan error, 1)
+	go func() { done <- cs.Close() }()
+	<-cancelled
+	close(rpc.release)
+	<-done
+	if got := cs.Counters().LastError; status.Code(got) != codes.Unavailable {
+		t.Fatalf("LastError = %v, want the Unavailable status", got)
+	}
+}
+
 func TestCoreStreamCloseAbortsBlockedGracefulRecv(t *testing.T) {
 	rpc := newGracefulFakeRPC()
 	cfg := testConfig()

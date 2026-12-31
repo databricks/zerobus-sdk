@@ -288,7 +288,7 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 		p.logger.LogAttrs(ctx, slog.LevelWarn, "failed to mint UC OAuth token",
 			slog.String("table", tableName),
 			slog.String("trigger", reason.String()),
-			slog.String("reason", tokenFailureReason(err)),
+			slog.String("reason", logutil.FailureReason(err, 0)), // finds TokenError.HTTPStatus
 			slog.Bool("retryable", isRetryable(err)),
 			slog.Duration("elapsed", elapsed),
 		)
@@ -316,18 +316,6 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 		)
 	}
 	return fetched, err
-}
-
-// tokenFailureReason names a token mint failure for a log field, the shared
-// logutil class (see logutil.FailureReason). A token endpoint's HTTP status
-// code is the class for an HTTP error response.
-func tokenFailureReason(err error) string {
-	var te *TokenError
-	httpStatus := 0
-	if errors.As(err, &te) {
-		httpStatus = te.httpStatus
-	}
-	return logutil.FailureReason(err, httpStatus)
 }
 
 // Invalidate drops the cached token for the given table so the next Token call

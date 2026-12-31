@@ -214,6 +214,24 @@ func (o *blockedSendTerminalOpener) Open(_ context.Context, _ transport.StreamPa
 	return transport.NewFakeStreamForTesting(o.rpc), nil
 }
 
+// stuckSendRPC keeps Send blocked, also after Abort, until release closes.
+type stuckSendRPC struct {
+	*blockedSendTerminalRPC
+	release chan struct{}
+}
+
+func (f *stuckSendRPC) Send(*zerobuspb.EphemeralStreamRequest) error {
+	f.startOnce.Do(func() { close(f.started) })
+	<-f.release
+	return io.ErrClosedPipe
+}
+
+type stuckSendOpener struct{ rpc *stuckSendRPC }
+
+func (o *stuckSendOpener) Open(context.Context, transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+	return transport.NewFakeStreamForTesting(o.rpc), nil
+}
+
 // authOnCloseStream models a live Recv whose authentication rejection becomes
 // observable while Close is tearing the connection down.
 type authOnCloseStream struct {

@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
@@ -188,6 +189,13 @@ superviseLoop:
 				cs.params.HeadersProvider.Invalidate(
 					context.WithoutCancel(lifecycleCtx), cs.params.TableName,
 				)
+			}
+			// A server status read before Close cancelled the run still
+			// reaches Stats, by the same rule as the Close drain.
+			var openErr *openFailure
+			if st, ok := status.FromError(runErr); ok && st.Code() != codes.Canceled &&
+				!errors.As(runErr, &openErr) {
+				cs.recordError(runErr)
 			}
 			return
 		}
