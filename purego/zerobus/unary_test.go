@@ -992,6 +992,12 @@ func TestUnaryClientAttemptTimeoutIncludesTheHeaderFetch(t *testing.T) {
 	if err == nil || !zerobus.Retryable(err) || !strings.Contains(err.Error(), "attempt timed out after 100 ms") {
 		t.Fatalf("got %v, want a retryable attempt timeout", err)
 	}
+	if code := status.Code(err); code != codes.DeadlineExceeded {
+		t.Errorf("status code = %v, want DeadlineExceeded", code)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, authctx.ErrHeadersBudgetExceeded) {
+		t.Errorf("error = %v, want both the deadline and header budget causes", err)
+	}
 	if n := srv.callCount(); n != 0 {
 		t.Fatalf("calls = %d, want 0", n)
 	}

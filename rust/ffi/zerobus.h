@@ -2189,6 +2189,13 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZe
  * Recreate a stream from an existing stream
  * This is used for recovery scenarios where the stream needs to be re-established
  *
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error, so its
+ * records are not replayed twice. A recreate whose new stream fails to open or
+ * to take the replay can be retried; a failed replay may already have re-sent
+ * records, so a retry can write them twice.
+ *
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
  * not free the handle while this call is starting.
@@ -2199,6 +2206,7 @@ struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
 
 /**
  * Recreate a stream from an existing stream on a background task.
+ * Each stream can be recreated once, as for `zerobus_sdk_recreate_stream`.
  * The callback is invoked exactly once — including when the recreate task
  * panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
  * The SDK handle must be valid during this call; free must not race its start.
@@ -2660,9 +2668,12 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
  * The recreated stream uses the same stats callback and user data; its offsets
  * and attempts start over, events carry no stream id, and recreation emits no
  * `RECONNECTED` event.
- * After success, recover from the new stream; recreating from the same source
- * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice.
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+ * recreate whose new stream fails to open or to take the replay can be retried;
+ * a failed replay may already have re-sent batches, so a retry can send them
+ * twice.
  */
 struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
                                                        struct CArrowStream *stream,
@@ -2689,9 +2700,12 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * The recreated stream uses the same stats callback and user data; its offsets
  * and attempts start over, events carry no stream id, and recreation emits no
  * `RECONNECTED` event.
- * After success, recover from the new stream; recreating from the same source
- * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice.
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+ * recreate whose new stream fails to open or to take the replay can be retried;
+ * a failed replay may already have re-sent batches, so a retry can send them
+ * twice.
  * To retry after a failure, keep the source until the callback reports success.
  * Returns false without a callback on validation failure. Otherwise the callback
  * runs once on an SDK runtime thread, possibly before return. The SDK handle must be
@@ -2727,9 +2741,12 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
  * with `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
- * After success, recover from the new stream; recreating from the same source
- * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice.
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+ * recreate whose new stream fails to open or to take the replay can be retried;
+ * a failed replay may already have re-sent batches, so a retry can send them
+ * twice.
  */
 struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobusSdk *sdk,
                                                                  struct CArrowStream *stream,
@@ -2757,9 +2774,12 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobus
  * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
- * After success, recover from the new stream; recreating from the same source
- * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice.
+ * Each stream can be recreated once: after success, recover from the new
+ * stream. Recreating the same source again, or while another recreate of it
+ * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. A
+ * recreate whose new stream fails to open or to take the replay can be retried;
+ * a failed replay may already have re-sent batches, so a retry can send them
+ * twice.
  * To retry after a failure, keep the source until the callback reports success.
  * Returns false without a callback on validation failure, including an invalid
  * SDK or stream pointer. Otherwise the callback runs once on an SDK runtime

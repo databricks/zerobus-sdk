@@ -30,6 +30,18 @@
 - `ZerobusStream::close()` called again after an earlier `close()` was cancelled
   while teardown ran now resumes that teardown and returns its flush result. It used
   to flush again or return `Ok(())` at once, even with records still unacknowledged.
+- Behavior change (no API change): `ZerobusSdk::recreate_stream` and
+  `ZerobusSdk::recreate_arrow_stream` now allow one recreate per source stream
+  ([#1506](https://github.com/databricks/zerobus-sdk/issues/1506)). A second
+  recreate of the same source, or one that starts while another runs, fails with a
+  non-retryable `ZerobusError::InvalidStateError`. Before, each recreate replayed the
+  same unacknowledged records again, so they were written twice. A recreate whose new
+  stream fails to open or to take the replay, or whose future is dropped before it
+  completes, leaves the source recreatable, so it can be retried. A failed or dropped
+  replay may already have re-sent records, so a retry can write them twice.
+
+  Migration: recreate the stream that `recreate_stream` or `recreate_arrow_stream`
+  returned instead of the source again.
 
 ### Documentation
 
@@ -41,7 +53,20 @@
   when the SDK cannot build the Java exception
   ([#1600](https://github.com/databricks/zerobus-sdk/pull/1600)). Release a `jni/v*`
   build from this source before the next Java release.
+- The JNI layer no longer makes JNI calls to build a new exception while a Java
+  exception is pending. Release a `jni/v*` build from this source before the next Java
+  release.
 - Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
+- Added regression tests for closing an idle `MultiplexedStream` with `recovery(false)`.
+  The fix for its "closed by server without errors" close failure shipped in v3.5.0
+  ([#1101](https://github.com/databricks/zerobus-sdk/pull/1101)). The Arrow multiplexed
+  stream was not affected; its test checks `close()` parity
+  ([#1125](https://github.com/databricks/zerobus-sdk/issues/1125)).
+
+- The JNI `isClosed` natives read the stream state with `try_read`, so Java `isClosed()`
+  returns at once, and the deprecated `ingestRecord` native queues its record before it
+  returns. The JNI ABI version is now 10. Release a `jni/v*` build from this source before the
+  next Java release.
 
 ### Breaking Changes
 

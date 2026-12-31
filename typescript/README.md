@@ -905,6 +905,23 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 
 ## Configuration
 
+### Application Name
+
+Pass `applicationName` to the `ZerobusSdk` constructor to name your client and its version,
+conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` of its Zerobus gRPC
+requests, so the server can attribute the traffic to your application. The gRPC library adds its
+own suffix after the SDK value:
+
+```typescript
+const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL, {
+    applicationName: 'my-app/1.0',
+});
+// user-agent: zerobus-sdk-ts/<version> my-app/1.0 <gRPC library suffix>
+```
+
+With a `producerId`, the header is `zerobus-sdk-ts/<version> producer/<id> my-app/1.0`. See
+[ZerobusSdk](#zerobussdk) for both options.
+
 ### Stream Configuration Options
 
 | Option | Default | Description |
@@ -1139,6 +1156,13 @@ This method is the **recommended approach** for recovering from stream failures.
 
 **Returns:** Promise resolving to a new `ZerobusStream` with all unacknowledged batches re-ingested
 
+Each stream can be recreated once, so its records are not replayed twice. A second
+recreate of the same stream rejects with `isRetryable: false`; recreate the returned
+stream instead. A recreate that starts while another runs waits for it, then rejects
+the same way if the first one succeeded. A recreate whose new stream fails to open or
+to take the replay can be retried; a failed replay may already have re-sent records, so
+a retry can write them twice.
+
 **Example:**
 ```typescript
 try {
@@ -1185,8 +1209,8 @@ on the first call, so creating the client sends nothing; wrong credentials rejec
 call.
 
 **Rejects at once** for an empty table name, an auth object that does not set exactly one
-variant, an empty `clientId`, `clientSecret` or token, an option out of range (the
-message names the option), or a headers callback that throws or does not return
+variant, an empty or non-string `clientId`, `clientSecret` or token, an option out of range
+(the message names the option), or a headers callback that throws or does not return
 `[name, value]` string pairs that include `authorization` and
 `x-databricks-zerobus-table-name`.
 

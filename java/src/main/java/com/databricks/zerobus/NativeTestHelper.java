@@ -67,6 +67,13 @@ public class NativeTestHelper {
   public static native void nativeTestPanic() throws ZerobusException;
 
   /**
+   * Leaves an exception pending in native code, then calls the native throw helpers.
+   *
+   * @throws IllegalStateException always: the pending exception, which the helpers must keep
+   */
+  public static native void nativeTestThrowWithPendingException();
+
+  /**
    * Starts a native async operation that panics, through the path the SDK's async methods use.
    *
    * @param returnsValue {@code true} for an operation that produces a {@code Long}, as {@code
@@ -140,6 +147,12 @@ public class NativeTestHelper {
    * @return {@code "OK"} on success, otherwise an error description
    */
   public static native String nativeTestFederatedProviderSupplierError(IdpTokenSupplier supplier);
+
+  /**
+   * Returns the {@code user-agent} value that the native SDK behind {@code sdk} sends on its gRPC
+   * channels, or an error description that starts with {@code ERROR:}.
+   */
+  static native String nativeTestSdkUserAgent(ZerobusSdk sdk);
 
   /** Shortens one cached account-level token to enter proactive refresh without invalidating it. */
   static native String nativeTestAgeFederatedToken(

@@ -50,6 +50,23 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `recreateStream()` and `recreateArrowStream()`
+  now allow one recreate per source stream
+  ([#1506](https://github.com/databricks/zerobus-sdk/issues/1506)). A second recreate
+  of the same stream rejects with `isRetryable: false`. A recreate that starts while
+  another runs waits for it, then rejects the same way if the first one succeeded.
+  Before, each recreate replayed the same unacknowledged
+  records again, so they were written twice. A recreate whose new stream fails to
+  open or to take the replay can be retried; a failed replay may already have
+  re-sent records, so a retry can write them twice.
+
+  Migration: recreate the stream that `recreateStream()` or `recreateArrowStream()`
+  returned instead of the original stream again.
+
+- Creating a stream or a unary client with a custom `headersProvider` no longer
+  leaks memory for its header names on every create. Each distinct header name is
+  now stored once for the life of the process
+  ([#1392](https://github.com/databricks/zerobus-sdk/issues/1392)).
 - Behavior change (no API change): stream creation now rejects with a non-retryable
   error when `StreamConfigurationOptions` sets `maxInflightRequests: 0` or
   `serverLackOfAckTimeoutMs: 0`, or when `ArrowStreamConfigurationOptions` sets
@@ -79,6 +96,30 @@
   not be reserved crashed the process. On 32-bit targets, a `maxInflightRequests` value above
   536,870,911, and any `maxInflightBatches` value above its maximum, made stream creation
   reject with a generic panic error.
+- A non-string `clientId` or `clientSecret` passed to `createStream`, `createArrowStream`, or
+  `getToken` now fails with `clientId must be a string` or `clientSecret must be a string` and
+  code `StringExpected`. The error does not echo the invalid value. Before, these calls rejected
+  with the binding's `Failed to convert JavaScript value ... into rust type String` error, which
+  printed the value. ([#1391](https://github.com/databricks/zerobus-sdk/issues/1391))
+- Behavior change (no API change): a non-string `auth.oauth.clientId` or `auth.oauth.clientSecret`
+  passed to `createUnaryClient` now fails with code `StringExpected` and
+  `auth.oauth.clientId must be a string` or `auth.oauth.clientSecret must be a string`. Before, it
+  failed with `GenericFailure` and `<name> must be a non-empty string`. A non-string
+  `auth.personalAccessToken` keeps code `StringExpected`, and its message is now
+  `auth.personalAccessToken must be a string` instead of
+  `auth.personalAccessToken must be a non-empty string`. An empty string keeps
+  the old error. ([#1391](https://github.com/databricks/zerobus-sdk/issues/1391))
+
+  Migration: a caller that matched `must be a non-empty string` or `GenericFailure` for a
+  non-string credential should check for code `StringExpected`. An empty credential still
+  fails as before, so keep that check.
+
+- Stream ingest calls now ingest JSON records with a non-function `constructor` field or a null
+  prototype as JSON. Before, the ingest calls rejected such a record with
+  `Expect value to be Function`. ([#1393](https://github.com/databricks/zerobus-sdk/issues/1393))
+  A record whose class has a static `encode` that is not a function is also sent as JSON, on a
+  stream and on `UnaryClient`. Before, a stream rejected it with `Expect value to be Function`
+  and `UnaryClient` rejected it as a protobuf message.
 
 ### Documentation
 
@@ -92,8 +133,18 @@
   type — `5` for `int`, `5n` for `long`; otherwise the wrapped form applies to every branch,
   though a logical branch isn't counted in that decision and can force an `ambiguous conversion`),
   in `examples/avro/README.md`. The pre-encoded datum contract was already documented there.
+- Documented the `applicationName` option of the `ZerobusSdk` constructor in a README section,
+  and `examples/json/single.ts` now sets it: the SDK appends it to the `user-agent` header, for
+  example `zerobus-sdk-ts/<version> my-app/1.0`. A test checks the header the server receives
+  ([#383](https://github.com/databricks/zerobus-sdk/issues/383)).
 
 ### Internal Changes
+
+- The native binding takes its Arrow crates from the Rust SDK's re-exports instead of
+  pinning `arrow-array`, `arrow-schema` and `arrow-ipc` itself, so it always builds against
+  the SDK's Arrow version. The SDK's `arrow-flight` feature still enables the IPC `lz4` and
+  `zstd` codecs. `parquet-variant` stays pinned to the SDK's Arrow major
+  ([#1654](https://github.com/databricks/zerobus-sdk/issues/1654)).
 
 ### Breaking Changes
 
@@ -106,6 +157,7 @@
 ### API Changes
 
 - `ZerobusSdkOptions` gains `producerId`.
+- `ZerobusSdkError` declares the optional `code` property, for example `StringExpected` or `GenericFailure`.
 - `StreamConfigurationOptions` and `ArrowStreamConfigurationOptions` gain an optional
   `createRetries?: number` field. Values outside the integer range 0–4294967295
   cause stream creation to reject with an invalid-argument error.

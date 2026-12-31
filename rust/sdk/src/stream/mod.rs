@@ -9,6 +9,7 @@
 #[cfg(feature = "arrow-flight")]
 mod arrow;
 pub(crate) mod grpc;
+pub(crate) mod recreate_claim;
 
 #[cfg(feature = "internal-arrow-c-data")]
 pub(crate) use arrow::c_data as arrow_c_data;

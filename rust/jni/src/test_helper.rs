@@ -493,6 +493,32 @@ fn complete_after_failed_build<'local>(
     future
 }
 
+/// Leaves an `IllegalStateException` pending, as a failed JNI call does, then
+/// calls both throw helpers. They must keep that exception: JNI allows no other
+/// call while one is pending.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestThrowWithPendingException<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    guard(env, |mut env| {
+        let class = &get_class_cache().illegal_state_exception_class;
+        let Some(pending) = crate::errors::create_exception(&mut env, class, "pending exception")
+        else {
+            return;
+        };
+        if env.throw(pending).is_err() {
+            return;
+        }
+        crate::errors::throw_zerobus_exception(&mut env, "must not replace the pending exception");
+        crate::errors::throw_non_retriable_exception(
+            &mut env,
+            "must not replace the pending exception",
+        );
+    })
+}
+
 /// Blocks on the SDK runtime, as the blocking stream methods (`flush`, `close`, ...) do.
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestBlockOn<'local>(
     env: JNIEnv<'local>,
@@ -819,6 +845,43 @@ fn native_test_age_federated_token<'local>(
         }
         .to_string(),
     )
+}
+
+/// Returns the `user-agent` value that the native SDK behind an open Java `ZerobusSdk` sends on
+/// its gRPC channels, or an error description that starts with `ERROR:`.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestSdkUserAgent<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sdk: JObject<'local>,
+) -> JObject<'local> {
+    guard(env, |env| native_test_sdk_user_agent(env, sdk))
+}
+
+fn native_test_sdk_user_agent<'local>(
+    mut env: JNIEnv<'local>,
+    sdk: JObject<'local>,
+) -> JObject<'local> {
+    let handle = match env.get_field(&sdk, "nativeHandle", "J").and_then(|v| v.j()) {
+        Ok(handle) => handle,
+        Err(error) => {
+            if matches!(error, jni::errors::Error::JavaException) {
+                crate::errors::take_java_exception(&mut env);
+            }
+            return test_result(
+                &mut env,
+                format!("ERROR: could not read the SDK handle: {error}"),
+            );
+        }
+    };
+    if handle == 0 {
+        return test_result(&mut env, "ERROR: SDK must be open".to_string());
+    }
+    // SAFETY: the test keeps the open Java SDK alive for this synchronous call.
+    let sdk = unsafe { crate::sdk::NativeSdkHandle::borrow_from_raw(handle) };
+    let user_agent = sdk.sdk.test_user_agent().to_string();
+    test_result(&mut env, user_agent)
 }
 
 /// Return the method names and descriptors registered by this library instance.

@@ -50,7 +50,7 @@ async fn build_captures_stream_id_and_resume_captures_watermark() {
     assert_eq!(handle.record_type, RecordType::Json);
 
     {
-        let mut stream = handle.stream.lock().await;
+        let stream = handle.stream.read().await;
         for i in 0..2 {
             stream
                 .ingest_record_offset(EncodedRecord::Json(format!(r#"{{"id":{}}}"#, i)))
@@ -58,8 +58,8 @@ async fn build_captures_stream_id_and_resume_captures_watermark() {
                 .expect("ingest");
         }
         stream.flush().await.expect("flush");
-        stream.close().await.expect("close");
     }
+    handle.stream.write().await.close().await.expect("close");
     assert_eq!(
         server.persistent_committed_offset(&handle.stream_id).await,
         Some(1)
@@ -77,14 +77,22 @@ async fn build_captures_stream_id_and_resume_captures_watermark() {
     assert_eq!(resumed.stream_id, handle.stream_id);
     assert_eq!(resumed.resume_watermark, Some(1));
 
-    let mut stream = resumed.stream.lock().await;
-    let offset = stream
-        .ingest_record_offset(EncodedRecord::Json(r#"{"id":2}"#.to_string()))
+    {
+        let stream = resumed.stream.read().await;
+        let offset = stream
+            .ingest_record_offset(EncodedRecord::Json(r#"{"id":2}"#.to_string()))
+            .await
+            .expect("ingest after resume");
+        assert_eq!(offset, 2, "offsets continue after the watermark");
+        stream.flush().await.expect("flush resumed stream");
+    }
+    resumed
+        .stream
+        .write()
         .await
-        .expect("ingest after resume");
-    assert_eq!(offset, 2, "offsets continue after the watermark");
-    stream.flush().await.expect("flush resumed stream");
-    stream.close().await.expect("close resumed stream");
+        .close()
+        .await
+        .expect("close resumed stream");
 }
 
 #[tokio::test]
@@ -161,5 +169,38 @@ async fn negative_create_retries_is_rejected_for_build_and_resume() {
         assert!(
             matches!(result, Err(ZerobusError::InvalidArgument(ref m)) if m.contains("createRetries must not be negative")),
         );
+    }
+}
+
+#[tokio::test]
+async fn is_closed_does_not_wait_for_stream_locks() {
+    let (_server, endpoint) = start_mock_server().await.expect("start mock");
+    let sdk = sdk(endpoint);
+    let handle = open_persistent_stream(
+        sdk.persistent_stream_builder().table(TABLE_NAME).no_auth(),
+        RecordType::Json as jint,
+        None,
+        Some(options_without_recovery()),
+        None,
+    )
+    .await
+    .expect("create persistent stream");
+    {
+        let _callback = crate::runtime::CallbackScope::enter();
+        assert!(!handle.is_closed());
+    }
+    assert!(!handle.is_closed());
+    {
+        let _read = handle.stream.read().await;
+        assert!(!handle.is_closed());
+    }
+    {
+        let _write = handle.stream.write().await;
+        assert!(handle.is_closed());
+    }
+    handle.stream.write().await.close().await.expect("close");
+    {
+        let _read = handle.stream.read().await;
+        assert!(handle.is_closed());
     }
 }

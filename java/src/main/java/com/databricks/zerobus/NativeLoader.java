@@ -46,7 +46,7 @@ public final class NativeLoader {
   // Bumped with Rust's NATIVE_ABI_VERSION when native signatures, registration behavior, or Java
   // option members read by native code change. Check the last java/v* release tag before adding to
   // the current version; a shipped version must be bumped. The history is in rust/jni/src/sdk.rs.
-  static final int EXPECTED_NATIVE_ABI = 9;
+  static final int EXPECTED_NATIVE_ABI = 10;
 
   private static volatile boolean loaded = false;
   private static volatile Throwable loadError = null;
@@ -68,7 +68,11 @@ public final class NativeLoader {
   }
 
   private static void verifyAbiVersion() {
-    int actual = nativeAbiVersion();
+    verifyAbiVersion(nativeAbiVersion());
+  }
+
+  // Package-private so a test can check the rejection of an older library's version.
+  static void verifyAbiVersion(int actual) {
     if (actual != EXPECTED_NATIVE_ABI) {
       throw new UnsatisfiedLinkError(
           "zerobus native library ABI "
