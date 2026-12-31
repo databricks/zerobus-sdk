@@ -459,6 +459,70 @@ func TestFlightCoreFailureRecoveryAndTerminalStatus(t *testing.T) {
 	}
 }
 
+func TestFlightCoreSparseUnionSnapshotCanBeReingested(t *testing.T) {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	builder.AppendValues([]int32{10, 20, 30}, nil)
+	child := builder.NewArray()
+	builder.Release()
+	defer child.Release()
+	unionType := arrow.SparseUnionOf(
+		[]arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}},
+		[]arrow.UnionTypeCode{0},
+	)
+	typeIDs := memory.NewBufferBytes([]byte{0, 0, 0})
+	defer typeIDs.Release()
+	column := array.NewSparseUnion(unionType, 3, []arrow.Array{child}, typeIDs, 0)
+	defer column.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "union", Type: unionType}}, nil)
+	batch := array.NewRecordBatch(schema, []arrow.Array{column}, 3)
+	defer batch.Release()
+
+	ctx, first, fake := coreFlightSetupSchema(t, coreConfig(), false, schema)
+	connection := coreConnection(t, ctx, fake)
+	if _, err := first.IngestRecordBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if event := coreEvent(t, ctx, connection); event.err != nil {
+		t.Fatal(event.err)
+	}
+	if err := first.Terminate(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := first.GetUnackedBatches()
+	if err != nil || len(snapshot) != 1 {
+		t.Fatalf("snapshot count = %d, error = %v", len(snapshot), err)
+	}
+	again, err := first.GetUnackedBatches()
+	if err != nil || len(again) != 1 {
+		t.Fatalf("second snapshot count = %d, error = %v", len(again), err)
+	}
+	snapshot[0][0] ^= 0xff
+	if bytes.Equal(snapshot[0], again[0]) {
+		t.Fatal("snapshots share their bytes")
+	}
+
+	replayCtx, replay, replayFake := coreFlightSetupSchema(t, coreConfig(), false, schema)
+	replayConnection := coreConnection(t, replayCtx, replayFake)
+	if _, err := replay.IngestIPC(replayCtx, again[0]); err != nil {
+		t.Fatal(err)
+	}
+	event := coreEvent(t, replayCtx, replayConnection)
+	if event.err != nil {
+		t.Fatal(event.err)
+	}
+	reader := readFlightFrames(t, replay.protocol, []*flight.FlightData{event.frame})
+	if !reader.Next() {
+		t.Fatalf("read replayed batch: %v", reader.Err())
+	}
+	if !array.Equal(reader.RecordBatch().Column(0), column) {
+		t.Fatal("replayed batch differs from the original")
+	}
+	coreAck(replayConnection, 0, 3)
+	if err := replay.Flush(replayCtx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFlightCoreReplaysUnackedRowsAfterMidPayloadFailure(t *testing.T) {
 	cfg := coreConfig()
 	cfg.MaxPayloadBytes = 1 << 20
