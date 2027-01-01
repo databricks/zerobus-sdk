@@ -927,7 +927,8 @@ With a `producerId`, the header is `zerobus-sdk-ts/<version> producer/<id> my-ap
 | Option | Default | Description |
 |--------|---------|-------------|
 | `recordType` | `RecordType.Proto` | Optional serialization format (`Json` / `Proto` / `Avro`); the schema on `TableProperties` selects it |
-| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. Minimum 1: 0 fails stream creation with a non-retryable error. On 32-bit targets, a value above 268,435,455 fails stream creation with a non-retryable error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
+| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. Use an integer from 1 through 4,294,967,295. Zero fails stream creation with a non-retryable error. On 32-bit targets, a value above 268,435,455 fails stream creation with a non-retryable error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
+| `maxInflightBatches` | 1,000 | Maximum number of unacknowledged Arrow Flight batches. Use an integer from 1 through 4,294,967,295. On 32-bit targets, the maximum is 536,870,911 |
 | `recovery` | true | Enable reconnects after a stream is lost. When false and `createRetries` is unset, the first open also makes only one attempt |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |

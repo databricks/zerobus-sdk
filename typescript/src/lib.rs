@@ -56,12 +56,13 @@ macro_rules! define_stream_configuration_options {
         #[derive(Default)]
         pub struct StreamConfigurationOptions {
             /// Maximum number of unacknowledged requests that can be in flight.
-            /// Default: 1,000,000. Minimum 1: 0 makes stream creation reject with a non-retryable
-            /// error. On 32-bit targets, a value above 268,435,455 makes stream creation
+            /// Use an integer from 1 through 4,294,967,295. The default is 1,000,000.
+            /// Zero makes stream creation fail with a non-retryable error.
+            /// On 32-bit targets, a value above 268,435,455 makes stream creation
             /// reject with a non-retryable error. On any target, so does a value whose memory
             /// cannot be reserved. On Linux, the OS can still kill the process later if it
             /// overcommits memory.
-            pub max_inflight_requests: Option<u32>,
+            pub max_inflight_requests: Option<f64>,
 
             /// Enable automatic stream recovery on transient failures.
             ///
@@ -272,7 +273,7 @@ fn bigint_to_i64(value: BigInt) -> Result<i64> {
 /// already lost precision before it reaches Rust.
 const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-/// Upper bound of the core's `recovery_retries` setter, which takes a `u32`.
+/// Largest value of an unsigned 32-bit option.
 const MAX_U32: f64 = 4_294_967_295.0;
 
 /// Minimum per-attempt timeout in milliseconds. A value of 0 would time out every
@@ -285,8 +286,7 @@ const MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS: f64 = 1.0;
 /// binding checks first so that the error names the TS option.
 const MIN_MAX_INGEST_PAYLOAD_BYTES: f64 = 1.0;
 
-/// Reads one numeric option of `UnaryClientOptions` (a JS `number`, arriving as
-/// `f64`) and range-checks it against the range of the core setter's type.
+/// Checks a numeric option while it still holds the original JS `number`.
 /// napi's own integer conversions wrap silently (ToUint32 turns -1 into
 /// 4294967295 and 1.9 into 1), so the value must be checked here: it has to be
 /// a finite integer within `min..=max`. The error names the TS option.
@@ -297,6 +297,21 @@ fn checked_number_option(value: f64, name: &str, min: f64, max: f64) -> Result<u
         )));
     }
     Ok(value as u64)
+}
+
+fn validate_inflight_limit(value: Option<f64>, name: &str) -> Result<Option<usize>> {
+    value
+        .map(|v| {
+            checked_number_option(v, name, 1.0, MAX_U32)
+                .map(|n| n as usize)
+                .map_err(|e| {
+                    sdk_error(
+                        "Failed to create stream",
+                        &RustZerobusError::InvalidArgument(e.reason),
+                    )
+                })
+        })
+        .transpose()
 }
 
 /// Validate before casting so JavaScript's number conversion cannot truncate or wrap retries.
@@ -314,8 +329,19 @@ fn validate_create_retries(value: Option<f64>) -> Result<Option<u32>> {
 }
 
 #[cfg(test)]
-mod create_retries_tests {
-    use super::validate_create_retries;
+mod stream_option_tests {
+    use super::{validate_create_retries, validate_inflight_limit, MAX_U32};
+
+    #[test]
+    fn preserves_inflight_limits_without_allocating_a_stream() {
+        let validate = |value| validate_inflight_limit(value, "maxInflightRequests");
+        assert_eq!(validate(None).unwrap(), None);
+        assert!(validate(Some(0.0)).is_err());
+        assert_eq!(validate(Some(1.0)).unwrap(), Some(1));
+        assert_eq!(validate(Some(MAX_U32)).unwrap(), Some(u32::MAX as usize));
+        assert!(validate(Some(-1.0)).is_err());
+        assert!(validate(Some(MAX_U32 + 1.0)).is_err());
+    }
 
     #[test]
     fn validates_u32_boundaries() {
@@ -1721,7 +1747,7 @@ impl ZerobusSdk {
 
         env.execute_tokio_future(
             async move {
-                let create_retries = validate_create_retries(request.options.create_retries)?;
+                let builder = request.validated_builder(&sdk)?;
                 let headers_provider_arc: Arc<dyn RustHeadersProvider> = if let Some(tsfn) =
                     headers_tsfn
                 {
@@ -1744,10 +1770,7 @@ impl ZerobusSdk {
                 };
 
                 request
-                    .open(
-                        sdk.stream_builder().headers_provider(headers_provider_arc),
-                        create_retries,
-                    )
+                    .open(builder.headers_provider(headers_provider_arc))
                     .await
             },
             |_env, stream| Ok(stream),
@@ -2024,13 +2047,8 @@ impl ZerobusSdk {
         // before connecting.
         env.execute_tokio_future(
             async move {
-                let create_retries = validate_create_retries(request.options.create_retries)?;
-                request
-                    .open(
-                        sdk.stream_builder().personal_access_token(token),
-                        create_retries,
-                    )
-                    .await
+                let builder = request.validated_builder(&sdk)?;
+                request.open(builder.personal_access_token(token)).await
             },
             |_env, stream| Ok(stream),
         )
@@ -2129,15 +2147,22 @@ impl StreamRequest {
         })
     }
 
-    /// Applies the table, options, and record format to `builder`, which already carries
-    /// the authentication, and opens the stream.
-    /// `create_retries` is the validated `createRetries` value; the caller validates it before
-    /// any network work so that an invalid value rejects without a request.
-    async fn open(
-        self,
-        builder: RustStreamBuilder<'_>,
-        create_retries: Option<u32>,
-    ) -> Result<ZerobusStream> {
+    /// Validate the options before either authentication path can make a request.
+    fn validated_builder<'a>(&self, sdk: &'a RustZerobusSdk) -> Result<RustStreamBuilder<'a>> {
+        let mut builder = sdk.stream_builder();
+        if let Some(v) = validate_create_retries(self.options.create_retries)? {
+            builder = builder.create_retries(v);
+        }
+        if let Some(v) =
+            validate_inflight_limit(self.options.max_inflight_requests, "maxInflightRequests")?
+        {
+            builder = builder.max_inflight_requests(v);
+        }
+        Ok(builder)
+    }
+
+    /// Apply the remaining options and open the authenticated stream.
+    async fn open(self, builder: RustStreamBuilder<'_>) -> Result<ZerobusStream> {
         let opts = self.options;
         let mut builder = builder.table(self.table_name);
         // TESTING ONLY: `no_auth()` overrides the auth set by the caller (last wins).
@@ -2146,9 +2171,6 @@ impl StreamRequest {
             builder = builder.no_auth();
         }
 
-        if let Some(v) = opts.max_inflight_requests {
-            builder = builder.max_inflight_requests(v as usize);
-        }
         if let Some(v) = opts.recovery {
             builder = builder.recovery(v);
         }
@@ -2160,9 +2182,6 @@ impl StreamRequest {
         }
         if let Some(v) = opts.recovery_retries {
             builder = builder.recovery_retries(v);
-        }
-        if let Some(v) = create_retries {
-            builder = builder.create_retries(v);
         }
         if let Some(v) = opts.flush_timeout_ms {
             builder = builder.flush_timeout_ms(v as u64);
@@ -2276,9 +2295,10 @@ macro_rules! define_arrow_stream_configuration_options {
         #[derive(Debug, Clone)]
         pub struct ArrowStreamConfigurationOptions {
             /// Maximum number of batches that can be in-flight (sent but not acknowledged).
+            /// The value must be an integer from 1 through 4,294,967,295.
             /// Default: 1,000. On 32-bit targets, a value above 536,870,911 makes stream creation
             /// reject with a non-retryable error.
-            pub max_inflight_batches: Option<u32>,
+            pub max_inflight_batches: Option<f64>,
 
             /// Whether to enable automatic stream recovery on failure.
             ///
@@ -2887,8 +2907,10 @@ impl ZerobusSdk {
                 let builder = builder.oauth(client_id, client_secret);
                 let mut builder = builder.arrow(schema.clone());
 
-                if let Some(v) = opts.max_inflight_batches {
-                    builder = builder.max_inflight_batches(v as usize);
+                if let Some(v) =
+                    validate_inflight_limit(opts.max_inflight_batches, "maxInflightBatches")?
+                {
+                    builder = builder.max_inflight_batches(v);
                 }
                 if let Some(v) = opts.recovery {
                     builder = builder.recovery(v);
