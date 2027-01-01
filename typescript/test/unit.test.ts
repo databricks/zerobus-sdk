@@ -190,13 +190,13 @@ describe('ZerobusSdk', () => {
         });
     });
 
-    describe('createRetries first-open attempts', () => {
+    describe('stream creation options', () => {
         async function firstOpenAttempts(
             // 'wrapped' is the JSON case through the package entry, which wraps the
             // headers callback.
             kind: 'json' | 'wrapped' | 'arrow' | 'pat',
             options: StreamConfigurationOptions & ArrowStreamConfigurationOptions,
-            invalidValue = false,
+            validationError?: RegExp | { message: RegExp; isRetryable: boolean },
         ): Promise<number> {
             let requests = 0;
             const sessions = new Set<http2.ServerHttp2Session>();
@@ -212,7 +212,7 @@ describe('ZerobusSdk', () => {
                 stream.respond({
                     ':status': 200,
                     'content-type': 'application/grpc',
-                    'grpc-status': invalidValue ? '3' : '14',
+                    'grpc-status': validationError ? '3' : '14',
                     'grpc-message': 'fixture unavailable',
                 }, { endStream: true });
             });
@@ -267,21 +267,19 @@ describe('ZerobusSdk', () => {
                     );
                 await assert.rejects(
                     creation,
-                    invalidValue
-                        ? /Invalid argument: createRetries must be an integer between 0 and 4294967295/
-                        : /Failed to create (arrow )?stream:.*code: 'The service is currently unavailable', message: "fixture unavailable"/,
+                    validationError ?? /Failed to create (arrow )?stream:.*code: 'The service is currently unavailable', message: "fixture unavailable"/,
                 );
                 if (kind === 'arrow') {
-                    if (invalidValue) assert.strictEqual(tokenRequests, 0, 'invalid options must not request a token');
+                    if (validationError) assert.strictEqual(tokenRequests, 0, 'invalid options must not request a token');
                     else assert.ok(tokenRequests > 0, 'Arrow must use the local OAuth server');
                 }
                 if (kind === 'json') {
-                    if (invalidValue) assert.strictEqual(headerCalls, 0, 'invalid options must not invoke the headers callback');
+                    if (validationError) assert.strictEqual(headerCalls, 0, 'invalid options must not invoke the headers callback');
                     else assert.ok(headerCalls > 0, 'JSON must invoke the headers callback');
                 }
                 if (kind === 'wrapped') {
                     // Once per create, even with retries, and only after the options pass.
-                    assert.strictEqual(headerCalls, invalidValue ? 0 : 1);
+                    assert.strictEqual(headerCalls, validationError ? 0 : 1);
                 }
                 return requests;
             } finally {
@@ -328,7 +326,19 @@ describe('ZerobusSdk', () => {
                 it(`${method} rejects ${testCase.name} createRetries before any requests`, { timeout: 30_000 }, async () => {
                     assert.strictEqual(await firstOpenAttempts(kind, {
                         recovery: true, recoveryRetries: 2, createRetries: testCase.value,
-                    }, true), 0);
+                    }, /Invalid argument: createRetries must be an integer between 0 and 4294967295/), 0);
+                });
+            }
+            const limit = kind === 'arrow' ? 'maxInflightBatches' : 'maxInflightRequests';
+            it(`${method} accepts an in-flight limit of one`, { timeout: 30_000 }, async () => {
+                assert.strictEqual(await firstOpenAttempts(kind, { recovery: false, [limit]: 1 }), 1);
+            });
+            // Both out-of-range integers wrap to one if the binding converts them to uint32 first.
+            for (const value of [2 ** 32 + 1, 1 - 2 ** 32, 0, 1.9, NaN, Infinity, -Infinity]) {
+                it(`${method} rejects ${limit} = ${value} before any requests`, { timeout: 30_000 }, async () => {
+                    const message = new RegExp(`${limit} must be an integer between 1 and 4294967295`);
+                    const error = wrapped ? { message, isRetryable: false } : message;
+                    assert.strictEqual(await firstOpenAttempts(kind, { recovery: false, [limit]: value }, error), 0);
                 });
             }
             // The package entry's createStream rejects instead of throwing; the native

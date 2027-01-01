@@ -83,6 +83,9 @@
   `serverLackOfAckTimeoutMs: 0`. Before, a zero in-flight limit made the first ingest
   wait until the stream closed, and a zero timeout failed every attempt. Migration:
   use a value of at least 1.
+- Stream creation rejects fractional, non-finite and out-of-range values for
+  `maxInflightRequests` and `maxInflightBatches`. Previously, setting either limit
+  to 4,294,967,297 reduced it to one. Use an integer from 1 through 4,294,967,295.
 - A `getHeadersCallback` passed to `createStream()` that throws, rejects, or returns
   (or resolves to) a value other than `[name, value]` string pairs no longer ends the
   Node process. Now `createStream()` rejects: with `Headers callback failed: <message>`
