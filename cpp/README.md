@@ -429,6 +429,9 @@ canonical version):
 - Callbacks run serialized on a background task, possibly on another thread.
   Keep them light, synchronize any shared state, and **do not call back into the
   owning `Stream`** (that is concurrent use of a non-thread-safe object).
+  **Do not call a synchronous SDK method from a callback, on any stream**: the
+  callback runs on an SDK runtime thread, where a synchronous call can fail or
+  block. Hand that work to another thread instead.
 - `StreamOptions::callback_wait_policy` controls how long `close()` drains the
   callback task — `CallbackWaitPolicy::use_default()` (finite FFI budget),
   `duration(ms)`, or `forever()`. Only `forever()` makes sure every queued

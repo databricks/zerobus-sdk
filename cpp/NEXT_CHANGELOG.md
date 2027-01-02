@@ -150,6 +150,9 @@
 
 ### Documentation
 
+- Documented that an `AckCallback` must not call a synchronous SDK method from
+  a callback, on any stream; hand that work to another thread instead
+  ([#1587](https://github.com/databricks/zerobus-sdk/issues/1587)).
 - Corrected the custom `HeadersProvider` example docs: the SDK uses the returned
   headers and does not require an `authorization` header. The SDK does not add
   `x-databricks-zerobus-table-name` on gRPC streams, so a custom provider includes

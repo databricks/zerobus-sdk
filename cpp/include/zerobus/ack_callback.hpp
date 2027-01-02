@@ -18,7 +18,10 @@ namespace zerobus {
 /// `wait_for_offset()`. Callbacks
 /// run serialized on a background task, possibly on another thread: synchronize
 /// shared state, keep them light, and don't call back into the owning `Stream`
-/// (that is concurrent use of a non-thread-safe object).
+/// (that is concurrent use of a non-thread-safe object). Do not call a
+/// synchronous SDK method from a callback, on any stream: the callback runs on
+/// an SDK runtime thread, where a synchronous call can fail or block. Hand
+/// that work to another thread instead.
 ///
 /// Both methods are `noexcept`: unwinding across the C FFI boundary is UB, so
 /// an escaping exception calls `std::terminate` at the throw site. Handle your
